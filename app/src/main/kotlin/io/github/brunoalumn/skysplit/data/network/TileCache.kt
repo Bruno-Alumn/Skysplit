@@ -410,6 +410,11 @@ class TileCache internal constructor(
         return bmp
     }
 
+    /** Debug-only helper to pre-populate a synthetic demo radar tile without hitting the network. */
+    internal fun putDemoTile(url: String, bitmap: Bitmap) {
+        memory.put(url, bitmap)
+    }
+
     /** Number of currently tracked in-flight downloads (visible in tests for cancellation-leak verification). */
     internal fun inFlightCount(): Int = inFlight.size
 

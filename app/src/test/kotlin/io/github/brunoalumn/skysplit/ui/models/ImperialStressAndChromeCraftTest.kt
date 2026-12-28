@@ -195,4 +195,16 @@ class ImperialStressAndChromeCraftTest {
             bindNonBreakingWeatherUnits("Rain in Minneapolis"),
         )
     }
+
+    @Test
+    fun `SevereAdvisoryStrip keeps multi-advisory source tag and count atomic and expands detail lines at 2x`() {
+        assertEquals("CONSENSUS", formatAdvisorySourceWithCount("CONSENSUS", extraCount = 0))
+        assertEquals("CONSENSUS\u00A0·\u00A0+2", formatAdvisorySourceWithCount("CONSENSUS", extraCount = 2))
+        assertEquals("NWS\u00A0·\u00A0+1", formatAdvisorySourceWithCount("NWS", extraCount = 1))
+
+        assertEquals(5, resolveAdvisoryDetailMaxLines(1.0f))
+        assertEquals(8, resolveAdvisoryDetailMaxLines(1.5f))
+        assertEquals(8, resolveAdvisoryDetailMaxLines(2.0f))
+        assertEquals(5, resolveAdvisoryDetailMaxLines(Float.NaN))
+    }
 }

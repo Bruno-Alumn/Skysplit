@@ -1050,4 +1050,73 @@ class ExtremeDataChartCraftTest {
             Locale.setDefault(original)
         }
     }
+
+    @Test
+    fun `ShareCardRenderer computeFreezingReference enforces unit-aware 0C and 32F thresholds and clean bound omission`() {
+        assertEquals(0.0, ShareCardRenderer.freezingReferenceValue(TempUnit.CELSIUS), 1e-9)
+        assertEquals(32.0, ShareCardRenderer.freezingReferenceValue(TempUnit.FAHRENHEIT), 1e-9)
+        assertEquals("0°", ShareCardRenderer.freezingReferenceLabel(TempUnit.CELSIUS))
+        assertEquals("32°", ShareCardRenderer.freezingReferenceLabel(TempUnit.FAHRENHEIT))
+
+        // Celsius spanning freezing (-12°C to +14°C) -> shown at 0.0, labeled "0°"
+        val cSpanScale = computeChartScale(listOf(-12.0, 14.0), MetricKind.TEMP)
+        val cSpanRef = ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.CELSIUS, cSpanScale)
+        assertTrue(cSpanRef != null)
+        assertEquals(0.0, cSpanRef!!.value, 1e-9)
+        assertEquals("0°", cSpanRef.label)
+        assertTrue(cSpanRef.matchesAxisTick)
+
+        // Fahrenheit spanning freezing (-18°F to 104°F) -> shown at 32.0, labeled "32°"
+        val fSpanScale = computeChartScale(listOf(-18.0, 104.0), MetricKind.TEMP)
+        val fSpanRef = ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.FAHRENHEIT, fSpanScale)
+        assertTrue(fSpanRef != null)
+        assertEquals(32.0, fSpanRef!!.value, 1e-9)
+        assertEquals("32°", fSpanRef.label)
+
+        // Sub-freezing ranges -> omitted cleanly in both units
+        val cSubFreezing = computeChartScale(listOf(-25.0, -4.0), MetricKind.TEMP)
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.CELSIUS, cSubFreezing))
+        val fSubFreezing = computeChartScale(listOf(-15.0, 22.0), MetricKind.TEMP)
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.FAHRENHEIT, fSubFreezing))
+
+        // Above-freezing ranges -> omitted cleanly in both units
+        val cAbove = computeChartScale(listOf(6.0, 24.0), MetricKind.TEMP)
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.CELSIUS, cAbove))
+        val fAbove = computeChartScale(listOf(42.0, 78.0), MetricKind.TEMP)
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.FAHRENHEIT, fAbove))
+
+        // Boundary collision guard: freezing flush near bottom/top Y-axis edge (< 6% clearance) -> omitted
+        val nearBottomEdgeF = ChartScale(lower = 31.0, upper = 100.0, ticks = listOf(31.0, 50.0, 75.0, 100.0), decimals = 0)
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.FAHRENHEIT, nearBottomEdgeF))
+        val nearTopEdgeC = ChartScale(lower = -50.0, upper = 1.0, ticks = listOf(-50.0, -25.0, 0.0), decimals = 0)
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.TEMP, TempUnit.CELSIUS, nearTopEdgeC))
+
+        // Non-temperature metrics never draw a freezing reference line even if values span 0 or 32
+        val windScale = computeChartScale(listOf(0.0, 60.0), MetricKind.WIND)
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.WIND, TempUnit.FAHRENHEIT, windScale))
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.CLOUDS, TempUnit.FAHRENHEIT, windScale))
+        assertNull(ShareCardRenderer.computeFreezingReference(MetricKind.RAIN, TempUnit.CELSIUS, windScale))
+
+        // Tag placement prefers above the dashed line when clear, flips below when trailing curves sit right above
+        assertEquals(
+            192f,
+            ShareCardRenderer.resolveFreezingTagBaselineY(
+                freezingY = 200f,
+                plotTop = 50f,
+                plotBottom = 400f,
+                rightEdgeCurveYs = listOf(110f, 120f),
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            222f,
+            ShareCardRenderer.resolveFreezingTagBaselineY(
+                freezingY = 200f,
+                plotTop = 50f,
+                plotBottom = 400f,
+                rightEdgeCurveYs = listOf(185f, 192f),
+            ),
+            1e-4f,
+        )
+    }
 }

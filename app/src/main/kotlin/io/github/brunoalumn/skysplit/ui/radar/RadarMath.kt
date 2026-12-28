@@ -204,7 +204,7 @@ object RadarMath {
         RadarIntensityStop("Light", "20 dBZ", "0.5", "0.02", 0xFF00A3E0),
         RadarIntensityStop("Mod", "30 dBZ", "2.5", "0.10", 0xFF005588),
         RadarIntensityStop("Heavy", "40 dBZ", "12", "0.5", 0xFFFFAA00),
-        RadarIntensityStop("Storm", "50+ dBZ", "50+", "2+", 0xFFC10000),
+        RadarIntensityStop("Storm", "50+ dBZ", "50+", "2.0+", 0xFFC10000),
     )
 
     fun precipRateUnitLabel(unit: PrecipUnit): String = when (unit) {
@@ -599,6 +599,120 @@ object RadarMath {
     }
 
     /**
+     * Maximum track fraction occupied by past radar frames when forecast frames are present
+     * (reserves 37% of the scrubber track for the forecast segment & 12-hour end timestamp,
+     * matching macOS `RadarScrubberLayout.maxPastFraction`).
+     */
+    const val MAX_SCRUBBER_PAST_FRACTION: Float = 0.63f
+
+    /**
+     * Piecewise linear scrubber track projection placing the `"Now"` divider at most at
+     * [MAX_SCRUBBER_PAST_FRACTION] when forecast frames exist so the `"Now"` tick, thumb, and
+     * caption align cleanly without crowding `12h` endpoint timestamps (`12:30 PM`).
+     */
+    fun scrubberTrackFraction(
+        index: Int,
+        frameCount: Int,
+        latestPastIndex: Int,
+        hasForecast: Boolean,
+    ): Float {
+        if (frameCount <= 1) return 0.5f
+        val last = frameCount - 1
+        val clamped = index.coerceIn(0, last)
+        if (!hasForecast || latestPastIndex <= 0 || latestPastIndex >= last) {
+            return clamped.toFloat() / last.toFloat()
+        }
+        val nowFrac = minOf(latestPastIndex.toFloat() / last.toFloat(), MAX_SCRUBBER_PAST_FRACTION)
+        return if (clamped <= latestPastIndex) {
+            nowFrac * (clamped.toFloat() / latestPastIndex.toFloat())
+        } else {
+            val forecastSpan = (last - latestPastIndex).toFloat()
+            nowFrac + (1f - nowFrac) * ((clamped - latestPastIndex).toFloat() / forecastSpan)
+        }
+    }
+
+    /** Inverse mapping from normalized `[0, 1]` scrubber track fraction back to nearest frame index. */
+    fun scrubberFrameIndexForFraction(
+        fraction: Float,
+        frameCount: Int,
+        latestPastIndex: Int,
+        hasForecast: Boolean,
+    ): Int {
+        if (frameCount <= 1) return 0
+        val safeFrac = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+        val last = frameCount - 1
+        if (!hasForecast || latestPastIndex <= 0 || latestPastIndex >= last) {
+            return (safeFrac * last.toFloat()).roundToInt().coerceIn(0, last)
+        }
+        val nowFrac = minOf(latestPastIndex.toFloat() / last.toFloat(), MAX_SCRUBBER_PAST_FRACTION)
+        return if (safeFrac <= nowFrac) {
+            val ratio = safeFrac / nowFrac.coerceAtLeast(1e-6f)
+            (ratio * latestPastIndex.toFloat()).roundToInt().coerceIn(0, latestPastIndex)
+        } else {
+            val ratio = (safeFrac - nowFrac) / (1f - nowFrac).coerceAtLeast(1e-6f)
+            val offset = (ratio * (last - latestPastIndex).toFloat()).roundToInt()
+            (latestPastIndex + offset).coerceIn(latestPastIndex, last)
+        }
+    }
+
+    /**
+     * Formats a compact scrubber endpoint clock label (`10:00\u00A0AM` in 12h, `10:00` in 24h)
+     * with a non-breaking space before AM/PM so timestamps never wrap or strand meridiem tokens.
+     */
+    fun formatScrubberEndpointClock(
+        epochSeconds: Long,
+        timeZoneId: String,
+        use24Hour: Boolean,
+    ): String {
+        val pattern = if (use24Hour) "HH:mm" else "h:mm\u00A0a"
+        return formatRadarClock(pattern, timeZoneId, epochSeconds * 1000L)
+    }
+
+    /**
+     * Selects the richest non-colliding scrubber endpoint label tier (`0` = offset + clock,
+     * `1` = clock only, `2` = compact offset only) so `12h` AM/PM timestamps appear cleanly
+     * whenever space allows without displacing `"Now"` off its vertical divider tick.
+     */
+    fun selectScrubberLabelTier(
+        trackWidthPx: Float,
+        nowFraction: Float,
+        hasForecast: Boolean,
+        tierWidthsPx: List<Pair<Float, Float>>,
+        nowLabelWidthPx: Float,
+        minGapPx: Float,
+        isRtl: Boolean = false,
+        maxNowShiftPx: Float = 10f,
+    ): Int {
+        if (tierWidthsPx.isEmpty()) return 0
+        if (!trackWidthPx.isFinite() || trackWidthPx <= 0f) return tierWidthsPx.lastIndex
+        val safeGap = if (minGapPx.isFinite()) minGapPx.coerceAtLeast(0f) else 0f
+        val safeMaxShift = if (maxNowShiftPx.isFinite()) maxNowShiftPx.coerceAtLeast(0f) else 10f
+        val targetNowLeft = scrubberXForFraction(nowFraction, trackWidthPx, isRtl) - nowLabelWidthPx / 2f
+
+        for (tier in tierWidthsPx.indices) {
+            val (startW, endW) = tierWidthsPx[tier]
+            if (!startW.isFinite() || !endW.isFinite()) continue
+            if (!hasForecast) {
+                if (startW + endW + safeGap <= trackWidthPx) return tier
+            } else {
+                val placedNowLeft = computeScrubberNowLabelOffsetPx(
+                    trackWidthPx = trackWidthPx,
+                    nowFraction = nowFraction,
+                    startLabelWidthPx = startW,
+                    nowLabelWidthPx = nowLabelWidthPx,
+                    endLabelWidthPx = endW,
+                    minGapPx = safeGap,
+                    isRtl = isRtl,
+                )
+                if (placedNowLeft != null && abs(placedNowLeft - targetNowLeft) <= safeMaxShift) {
+                    return tier
+                }
+            }
+        }
+        return tierWidthsPx.lastIndex
+    }
+
+    /**
      * Returns an adjusted `.sp` font size so floating map HUD / cartographic text scales up
      * accessibly with [systemFontScale] while staying bounded at [maxEffectiveScale] (preserving
      * exact [baseSp] at `1.0x` and preventing map overlays from colliding or clipping at `2.0x`).
@@ -638,11 +752,18 @@ object RadarMath {
         hasWindReadout: Boolean,
         isForecast: Boolean = false,
         maxEffectiveScale: Float = 1.50f,
+        is12Hour: Boolean = false,
     ): Boolean {
         if (!hasWindReadout) return false
         if (!availableWidthDp.isFinite() || availableWidthDp <= 0f) return false
         val effScale = effectiveHudScale(systemFontScale, maxEffectiveScale)
-        val requiredSingleRowDp = (if (isForecast) 296f else 232f) * effScale
+        val baseSingleRowDp = when {
+            isForecast && is12Hour -> 322f
+            isForecast -> 296f
+            is12Hour -> 254f
+            else -> 232f
+        }
+        val requiredSingleRowDp = baseSingleRowDp * effScale
         return availableWidthDp < requiredSingleRowDp
     }
 
@@ -1199,6 +1320,7 @@ object RadarMath {
         edgeInsetPx: Float = 24f,
         topInsetPx: Float = 72f,
         bottomInsetPx: Float = 140f,
+        endInsetPx: Float = edgeInsetPx,
     ): List<PlacedRadarCityPin<T>> {
         if (candidates.isEmpty() ||
             !viewportWidthPx.isFinite() ||
@@ -1207,6 +1329,7 @@ object RadarMath {
             !minSpacingX.isFinite() ||
             !minSpacingY.isFinite() ||
             !edgeInsetPx.isFinite() ||
+            !endInsetPx.isFinite() ||
             !topInsetPx.isFinite() ||
             !bottomInsetPx.isFinite() ||
             !zoom.isFinite() ||
@@ -1224,7 +1347,7 @@ object RadarMath {
         }?.takeIf { it.first.isFinite() && it.second.isFinite() }
         val placed = ArrayList<PlacedRadarCityPin<T>>(candidates.size)
         val minX = edgeInsetPx
-        val maxX = viewportWidthPx - edgeInsetPx
+        val maxX = viewportWidthPx - endInsetPx
         val minY = topInsetPx
         val maxY = viewportHeightPx - bottomInsetPx
         if (minX >= maxX || minY >= maxY) return emptyList()

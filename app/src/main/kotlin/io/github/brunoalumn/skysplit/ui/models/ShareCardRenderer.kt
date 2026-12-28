@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
@@ -21,6 +22,7 @@ import io.github.brunoalumn.skysplit.core.engine.MonotoneHermiteSpline
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.LightSkysplitColors
@@ -330,6 +332,73 @@ object ShareCardRenderer {
         val index: Int,
         val label: String,
     )
+
+    internal data class FreezingReferenceSpec(
+        val value: Double,
+        val label: String,
+        val matchesAxisTick: Boolean,
+    )
+
+    /** Freezing point in the displayed temperature unit (`32.0` °F or `0.0` °C). */
+    internal fun freezingReferenceValue(tempUnit: TempUnit): Double = when (tempUnit) {
+        TempUnit.CELSIUS -> 0.0
+        TempUnit.FAHRENHEIT -> 32.0
+    }
+
+    /** Compact tabular freezing hairline label (`32°` in Fahrenheit, `0°` in Celsius). */
+    internal fun freezingReferenceLabel(tempUnit: TempUnit): String = when (tempUnit) {
+        TempUnit.CELSIUS -> "0°"
+        TempUnit.FAHRENHEIT -> "32°"
+    }
+
+    /**
+     * Resolves the dashed freezing reference hairline specification for Temperature charts
+     * whose Y-axis spans freezing with clean clearance from the top/bottom axis bounds.
+     * Returns `null` for non-temperature metrics, sub-freezing/above-freezing ranges, or ranges
+     * where freezing sits awkwardly flush against the top/bottom plot edge.
+     */
+    internal fun computeFreezingReference(
+        metric: MetricKind,
+        tempUnit: TempUnit,
+        scale: ChartScale,
+    ): FreezingReferenceSpec? {
+        if (metric != MetricKind.TEMP) return null
+        if (!scale.lower.isFinite() || !scale.upper.isFinite()) return null
+        val span = scale.upper - scale.lower
+        if (!span.isFinite() || span <= 0.2) return null
+        val threshold = freezingReferenceValue(tempUnit)
+        if (scale.lower >= threshold - 0.1 || scale.upper <= threshold + 0.1) return null
+        val normalizedPos = (threshold - scale.lower) / span
+        if (normalizedPos < 0.06 || normalizedPos > 0.94) return null
+        val matchesAxisTick = scale.ticks.any { it.isFinite() && abs(it - threshold) < 1e-4 }
+        return FreezingReferenceSpec(
+            value = threshold,
+            label = freezingReferenceLabel(tempUnit),
+            matchesAxisTick = matchesAxisTick,
+        )
+    }
+
+    /**
+     * Picks the clearest baseline Y (above vs below the dashed freezing hairline) for the right-aligned
+     * `"32°"` / `"0°"` tag so trailing model curves near the right plot edge never strike through it.
+     */
+    internal fun resolveFreezingTagBaselineY(
+        freezingY: Float,
+        plotTop: Float,
+        plotBottom: Float,
+        rightEdgeCurveYs: List<Float>,
+    ): Float {
+        val aboveBaseline = freezingY - 8f
+        val belowBaseline = (freezingY + 22f).coerceAtMost(plotBottom - 4f)
+        val fitsAbove = freezingY - plotTop >= 30f
+        val fitsBelow = plotBottom - freezingY >= 26f
+        if (!fitsAbove) return belowBaseline
+        if (!fitsBelow) return aboveBaseline
+
+        val aboveHits = rightEdgeCurveYs.count { y -> y.isFinite() && y in (freezingY - 32f)..(freezingY - 2f) }
+        val belowHits = rightEdgeCurveYs.count { y -> y.isFinite() && y in (freezingY + 4f)..(freezingY + 32f) }
+        return if (aboveHits > belowHits) belowBaseline else aboveBaseline
+    }
 
     /**
      * Formats the hero consensus figure for the Share Card header, rounding Temperature to an
@@ -667,9 +736,20 @@ object ShareCardRenderer {
             color = colors.hairline.toArgb()
             strokeWidth = 2f
         }
-        val zeroGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colors.strongLine.copy(alpha = if (colors.isDark) 0.55f else 0.48f).toArgb()
-            strokeWidth = 2.2f
+        val freezingRef = computeFreezingReference(
+            metric = metric,
+            tempUnit = settings.tempUnit,
+            scale = scale,
+        )
+        val freezingLinePaint = if (freezingRef != null) {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = colors.rainColor.copy(alpha = if (colors.isDark) 0.54f else 0.44f).toArgb()
+                strokeWidth = 2.2f
+                style = Paint.Style.STROKE
+                pathEffect = DashPathEffect(floatArrayOf(8f, 7f), 0f)
+            }
+        } else {
+            null
         }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
@@ -695,7 +775,6 @@ object ShareCardRenderer {
             i > 0 && isChartTimeGap(data.epochMillis[i - 1], data.epochMillis[i])
 
         // Gridlines & unit-aware non-overlapping Y labels
-        val crossesZero = metric == MetricKind.TEMP && minV < -0.5 && maxV > 0.5
         var lastLabelBottom = Float.NEGATIVE_INFINITY
         val minBottomLabelTop = if (formattedTicks.size >= 2) {
             val bottomTick = formattedTicks[0].first
@@ -708,8 +787,10 @@ object ShareCardRenderer {
             val (tick, label) = formattedTicks[idx]
             val rawY = plot.bottom - (plot.height() * ((tick - minV) / span)).toFloat()
             if (rawY < plot.top - 4f || rawY > plot.bottom + 4f) continue
-            val isZeroLine = crossesZero && abs(tick) < 1e-4
-            canvas.drawLine(plot.left, rawY, plot.right, rawY, if (isZeroLine) zeroGridPaint else gridPaint)
+            val isFreezingTick = freezingRef != null && abs(tick - freezingRef.value) < 1e-4
+            if (!isFreezingTick) {
+                canvas.drawLine(plot.left, rawY, plot.right, rawY, gridPaint)
+            }
             val labelTop = rawY - 12f
             val fitsBelowPrev = labelTop >= lastLabelBottom + 6f
             val fitsAboveBottom = idx == 0 || (rawY + 12f + 6f <= minBottomLabelTop)
@@ -719,6 +800,15 @@ object ShareCardRenderer {
                 canvas.drawText(label, plot.left - 16f, rawY + 8f, labelPaint)
                 lastLabelBottom = rawY + 12f
             }
+        }
+
+        // Unit-aware dashed freezing reference hairline (0°C or 32°F) drawn cleanly behind curves
+        val freezingY = if (freezingRef != null && freezingLinePaint != null) {
+            val y = yFor(freezingRef.value)
+            canvas.drawLine(plot.left, y, plot.right, y, freezingLinePaint)
+            y
+        } else {
+            Float.NaN
         }
 
         // Precipitation capsules (full-height for RAIN metric, subtle bottom overlay otherwise)
@@ -879,6 +969,47 @@ object ShareCardRenderer {
             strokeWidth = 5.6f,
             dotRadius = 7f,
         )
+
+        // Discreet right-aligned freezing hairline tag ("32°" or "0°") placed on the clearest side of
+        // the dashed line with a borderless paper halo so curves never obscure it in Light or OLED Dark.
+        if (freezingRef != null && freezingY.isFinite()) {
+            val rightStart = (n - 3).coerceAtLeast(0)
+            val rightEdgeYs = ArrayList<Float>(16)
+            for (i in rightStart until n) {
+                val medV = data.consensusMedian[i]
+                if (medV.isFinite()) rightEdgeYs.add(yFor(medV))
+                for (series in data.modelSeries) {
+                    val mv = series[i]
+                    if (mv.isFinite()) rightEdgeYs.add(yFor(mv))
+                }
+            }
+            val tagBaselineY = resolveFreezingTagBaselineY(
+                freezingY = freezingY,
+                plotTop = plot.top,
+                plotBottom = plot.bottom,
+                rightEdgeCurveYs = rightEdgeYs,
+            )
+            val tagX = plot.right - 4f
+            val freezingTagHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = colors.paper.copy(alpha = 0.90f).toArgb()
+                textSize = 20f
+                this.typeface = emphasisTypeface
+                fontFeatureSettings = "tnum"
+                textAlign = Paint.Align.RIGHT
+                style = Paint.Style.STROKE
+                strokeWidth = 5f
+                strokeJoin = Paint.Join.ROUND
+            }
+            val freezingTagPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = colors.rainColor.copy(alpha = if (colors.isDark) 0.92f else 0.86f).toArgb()
+                textSize = 20f
+                this.typeface = emphasisTypeface
+                fontFeatureSettings = "tnum"
+                textAlign = Paint.Align.RIGHT
+            }
+            canvas.drawText(freezingRef.label, tagX, tagBaselineY, freezingTagHaloPaint)
+            canvas.drawText(freezingRef.label, tagX, tagBaselineY, freezingTagPaint)
+        }
 
         // Day-anchored X-axis time ticks along the reserved bottom gutter
         val xLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {

@@ -129,6 +129,7 @@ fun ModelsTab(
     modifier: Modifier = Modifier,
     posture: FoldPostureState = FoldPostureState(),
     demoExpandPressure: Boolean = false,
+    demoExpandAdvisories: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
@@ -403,6 +404,7 @@ fun ModelsTab(
                         posture = posture,
                         bottomClearance = bottomChromeClearance,
                         demoExpandPressure = demoExpandPressure,
+                        demoExpandAdvisories = demoExpandAdvisories,
                         callbacks = stableCallbacks,
                     )
 
@@ -433,6 +435,7 @@ fun ModelsTab(
                         posture = posture,
                         bottomClearance = bottomChromeClearance,
                         demoExpandPressure = demoExpandPressure,
+                        demoExpandAdvisories = demoExpandAdvisories,
                         callbacks = stableCallbacks,
                     )
 
@@ -463,6 +466,7 @@ fun ModelsTab(
                         use24Hour = use24Hour,
                         bottomClearance = bottomChromeClearance,
                         demoExpandPressure = demoExpandPressure,
+                        demoExpandAdvisories = demoExpandAdvisories,
                         callbacks = stableCallbacks,
                     )
                 }
@@ -509,6 +513,7 @@ private fun CompactModelsContent(
     use24Hour: Boolean,
     bottomClearance: androidx.compose.ui.unit.Dp,
     demoExpandPressure: Boolean,
+    demoExpandAdvisories: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
@@ -545,6 +550,7 @@ private fun CompactModelsContent(
                         timeZoneId = comparison.city.timeZoneId,
                         use24Hour = use24Hour,
                         onJumpToHour = onJumpToHour,
+                        initialExpanded = demoExpandAdvisories,
                         modifier = Modifier.padding(bottom = 12.dp),
                     )
                 }
@@ -728,6 +734,7 @@ private fun WideSplitModelsContent(
     posture: FoldPostureState,
     bottomClearance: androidx.compose.ui.unit.Dp,
     demoExpandPressure: Boolean,
+    demoExpandAdvisories: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
@@ -760,6 +767,7 @@ private fun WideSplitModelsContent(
                     timeZoneId = comparison.city.timeZoneId,
                     use24Hour = use24Hour,
                     onJumpToHour = onJumpToHour,
+                    initialExpanded = demoExpandAdvisories,
                     modifier = Modifier.padding(bottom = 12.dp),
                 )
             }
@@ -962,6 +970,7 @@ private fun TabletopModelsContent(
     posture: FoldPostureState,
     bottomClearance: androidx.compose.ui.unit.Dp,
     demoExpandPressure: Boolean,
+    demoExpandAdvisories: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
@@ -1068,6 +1077,7 @@ private fun TabletopModelsContent(
                         timeZoneId = comparison.city.timeZoneId,
                         use24Hour = use24Hour,
                         onJumpToHour = onJumpToHour,
+                        initialExpanded = demoExpandAdvisories,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                 }

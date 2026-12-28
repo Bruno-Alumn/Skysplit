@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.models.WindArrowGlyph
+import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import kotlin.math.PI
 import kotlin.math.cos
@@ -217,7 +218,7 @@ internal fun WindSummaryContent(
             size = arrowSize,
         )
         Text(
-            text = hudLabel,
+            text = bindNonBreakingWeatherUnits(hudLabel),
             style = MaterialTheme.typography.labelMedium.copy(
                 fontSize = resolvedFontSp,
                 fontWeight = FontWeight.Medium,

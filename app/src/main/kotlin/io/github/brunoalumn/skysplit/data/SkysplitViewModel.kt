@@ -1213,6 +1213,51 @@ class SkysplitViewModel(
     }
 
     /**
+     * Debug-only synthetic Universal-Blue precipitation cell tiles seeded into [tileCache]
+     * for Minneapolis demo frames so Imperial Radar screenshots render crisp echoes deterministically.
+     */
+    private fun seedDemoRadarEchoTiles(radar: io.github.brunoalumn.skysplit.core.model.RadarState) {
+        if (!BuildConfig.DEBUG || radar.host.isBlank() || radar.frames.isEmpty()) return
+        val activeFrame = radar.activeFrame ?: return
+        val center = GeoPoint(DebugDemoSeeding.MINNEAPOLIS.latitude, DebugDemoSeeding.MINNEAPOLIS.longitude)
+        val (centerTile, px, py) = RadarMath.geoToTilePixel(
+            point = center,
+            tileZoom = RadarMath.RAINVIEWER_MAX_ZOOM,
+            tileSizePx = 256,
+        )
+        val tileBmp = createBitmap(256, 256, Bitmap.Config.ARGB_8888)
+        val c = Canvas(tileBmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        // Organic feathered southwest-to-northeast frontal rainband kept cleanly inside tile bounds
+        val bandCx = (px - 34f).coerceIn(72f, 172f)
+        val bandCy = (py + 18f).coerceIn(68f, 184f)
+        p.shader = android.graphics.RadialGradient(
+            bandCx,
+            bandCy,
+            68f,
+            intArrayOf(0xD6FFAA00.toInt(), 0xC4005588.toInt(), 0xA000A3E0.toInt(), 0x5888DDEE.toInt(), 0x0088DDEE),
+            floatArrayOf(0.0f, 0.28f, 0.56f, 0.80f, 1.0f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+        c.drawCircle(bandCx, bandCy, 68f, p)
+        // Secondary trailing light-moderate cell to the southwest
+        val cell2X = (bandCx - 34f).coerceIn(48f, 200f)
+        val cell2Y = (bandCy + 24f).coerceIn(48f, 204f)
+        p.shader = android.graphics.RadialGradient(
+            cell2X,
+            cell2Y,
+            46f,
+            intArrayOf(0xB4005588.toInt(), 0x8E00A3E0.toInt(), 0x4488DDEE.toInt(), 0x0088DDEE),
+            floatArrayOf(0.0f, 0.45f, 0.78f, 1.0f),
+            android.graphics.Shader.TileMode.CLAMP,
+        )
+        c.drawCircle(cell2X, cell2Y, 46f, p)
+
+        val url = RadarMath.rainViewerTileUrl(radar.host, activeFrame.path, centerTile)
+        tileCache.putDemoTile(url, tileBmp)
+    }
+
+    /**
      * Debug-only launch extra hook for deterministic visual verification of populated Accuracy
      * trends, scrubbed tooltips, Spain AEMET CTA states, secondary sheets, and Share Cards.
      * Strictly gated by [BuildConfig.DEBUG] so release APKs are 100% untouched.
@@ -1235,9 +1280,30 @@ class SkysplitViewModel(
             forecastRefreshJob?.cancel()
             missingModelsJob?.cancel()
             recomputeJob?.cancel()
-            val imperialComp = DebugDemoSeeding.buildImperialStressComparison(System.currentTimeMillis())
+            val nowMillis = System.currentTimeMillis()
+            val imperialComp = DebugDemoSeeding.buildImperialStressComparison(nowMillis)
             val imperialCity = imperialComp.city
             val clampedScrub = config.scrubHourIndex?.coerceIn(0, (imperialComp.hourly.size - 1).coerceAtLeast(0))
+            val seedImperialRadar = config.targetTab == SkysplitTab.RADAR
+            val seededRadarState = if (seedImperialRadar) {
+                radarRefreshJob?.cancel()
+                radarManifestFetchedAtMillis = nowMillis
+                val radar = DebugDemoSeeding.buildImperialRadarState(nowMillis)
+                seedDemoRadarEchoTiles(radar)
+                radar
+            } else {
+                null
+            }
+            val demoCities = if (seedImperialRadar) {
+                listOf(imperialCity, DebugDemoSeeding.ROCHESTER_MN, DebugDemoSeeding.DULUTH_MN)
+            } else {
+                listOf(imperialCity)
+            }
+            val demoGlances = if (seedImperialRadar) {
+                DebugDemoSeeding.buildImperialRadarGlances(nowMillis)
+            } else {
+                emptyMap()
+            }
             _uiState.update { state ->
                 state.copy(
                     settings = state.settings.copy(
@@ -1248,13 +1314,15 @@ class SkysplitViewModel(
                         clockFormat = ClockFormat.H12,
                     ),
                     activeCity = imperialCity,
-                    savedCities = (listOf(imperialCity) + state.savedCities).distinctBy { it.id },
+                    savedCities = (demoCities + state.savedCities).distinctBy { it.id },
+                    cityGlances = state.cityGlances + demoGlances,
                     isUsingCurrentLocation = false,
                     comparisonData = imperialComp,
                     isRefreshing = false,
                     errorMessage = null,
                     selectedDayIndex = 0,
                     selectedHourIndex = clampedScrub,
+                    radarState = seededRadarState ?: state.radarState,
                 )
             }
         } else if (config.stressHero || config.cityPreset.equals("stress", ignoreCase = true)) {
@@ -1506,6 +1574,13 @@ class SkysplitViewModel(
                     }
                 }
                 val stressComp = DebugDemoSeeding.buildStressComparison(System.currentTimeMillis())
+                val celsiusSettings = AppSettings(
+                    tempUnit = TempUnit.CELSIUS,
+                    windUnit = WindUnit.KMH,
+                    precipUnit = PrecipUnit.MM,
+                    pressureUnit = PressureUnit.HPA,
+                    clockFormat = ClockFormat.H24,
+                )
                 for ((name, dark) in listOf(
                     "demo-share-stress-light.png" to false,
                     "demo-share-stress-dark.png" to true,
@@ -1515,7 +1590,7 @@ class SkysplitViewModel(
                         comparison = stressComp,
                         metric = MetricKind.TEMP,
                         selectedDayIndex = 0,
-                        settings = state.settings,
+                        settings = celsiusSettings,
                         isDark = dark,
                         use24Hour = true,
                     )

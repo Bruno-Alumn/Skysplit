@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -117,6 +118,7 @@ import io.github.brunoalumn.skysplit.ui.models.RefreshGlyph
 import io.github.brunoalumn.skysplit.ui.models.StormDirectionGlyph
 import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
 import io.github.brunoalumn.skysplit.ui.models.WindFlowGlyph
+import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.Job
@@ -473,8 +475,9 @@ fun RadarTab(
                             center = cameraCenter,
                             zoom = cameraZoom,
                             tileDrawSizePx = tileDrawSizePx,
-                            topInsetDp = 64f,
-                            bottomInsetDp = 24f,
+                            topInsetDp = 76f,
+                            bottomInsetDp = 32f,
+                            usesSideRail = usesSideRail,
                             onSelectCity = { city ->
                                 if (city.isCurrentLocation) {
                                     actions.useCurrentLocation()
@@ -496,6 +499,7 @@ fun RadarTab(
                     windSpeedMs = null, // Displayed cleanly in bottom tabletop deck
                     windDirectionDeg = null,
                     windUnit = state.settings.windUnit,
+                    is12Hour = !use24Hour,
                     showWindOverlay = state.radarState.showWindOverlay,
                     showRangeRings = state.radarState.showRangeRings,
                     showCityPins = state.radarState.showCityPins,
@@ -547,7 +551,7 @@ fun RadarTab(
                         )
                         if (timestampLabel != null) {
                             Text(
-                                text = timestampLabel.primaryText,
+                                text = bindNonBreakingWeatherUnits(timestampLabel.primaryText),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
                                 modifier = Modifier.semantics {
@@ -597,6 +601,8 @@ fun RadarTab(
                 ) {
                     RadarScrubberControls(
                         radarState = state.radarState,
+                        timeZoneId = activeCity?.timeZoneId ?: "UTC",
+                        use24Hour = use24Hour,
                         onTogglePlay = {
                             resumePlayingOnForeground = false
                             actions.setRadarPlaying(!state.radarState.isPlaying)
@@ -655,14 +661,19 @@ fun RadarTab(
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (state.radarState.showCityPins && otherCityPins.isNotEmpty()) {
+                    val pinsBottomInsetDp = RadarMath.bottomScrubberClearanceDp(
+                        systemFontScale = density.fontScale,
+                        usesSideRail = usesSideRail,
+                    ) + 162f
                     RadarCityPinsOverlay(
                         candidates = otherCityPins,
                         activeMarkerPoint = cityGeo,
                         center = cameraCenter,
                         zoom = cameraZoom,
                         tileDrawSizePx = tileDrawSizePx,
-                        topInsetDp = 96f,
-                        bottomInsetDp = 188f,
+                        topInsetDp = 112f,
+                        bottomInsetDp = pinsBottomInsetDp,
+                        usesSideRail = usesSideRail,
                         onSelectCity = { city ->
                             if (city.isCurrentLocation) {
                                 actions.useCurrentLocation()
@@ -690,6 +701,7 @@ fun RadarTab(
                 windSpeedMs = if (state.radarState.showWindOverlay) windSpeedMs else null,
                 windDirectionDeg = if (state.radarState.showWindOverlay) windDirectionDeg else null,
                 windUnit = state.settings.windUnit,
+                is12Hour = !use24Hour,
                 showWindOverlay = state.radarState.showWindOverlay,
                 showRangeRings = state.radarState.showRangeRings,
                 showCityPins = state.radarState.showCityPins,
@@ -770,6 +782,8 @@ fun RadarTab(
                     ) {
                         RadarScrubberControls(
                             radarState = state.radarState,
+                            timeZoneId = activeCity?.timeZoneId ?: "UTC",
+                            use24Hour = use24Hour,
                             onTogglePlay = {
                                 resumePlayingOnForeground = false
                                 actions.setRadarPlaying(!state.radarState.isPlaying)
@@ -807,6 +821,7 @@ private fun RadarTopOverlayRow(
     windSpeedMs: Double?,
     windDirectionDeg: Double?,
     windUnit: WindUnit,
+    is12Hour: Boolean,
     showWindOverlay: Boolean,
     showRangeRings: Boolean,
     showCityPins: Boolean,
@@ -832,8 +847,8 @@ private fun RadarTopOverlayRow(
     val hudMaxScale = 1.50f
     val hudEffectiveScale = RadarMath.effectiveHudScale(density.fontScale, hudMaxScale)
     val hudPrimaryFontSp = RadarMath.scaledHudFontSp(13f, density.fontScale, hudMaxScale).sp
-    val hudBadgeFontSp = RadarMath.scaledHudFontSp(9f, density.fontScale, hudMaxScale).sp
-    val hudPillFontSp = RadarMath.scaledHudFontSp(12f, density.fontScale, hudMaxScale).sp
+    val hudBadgeFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, hudMaxScale).sp
+    val hudSecondaryFontSp = RadarMath.scaledHudFontSp(11.5f, density.fontScale, hudMaxScale).sp
     val hudCapsuleCd = remember(timestampLabel, isLoading, cityName, windSpeedMs, windDirectionDeg, windUnit) {
         RadarMath.buildRadarHudA11ySummary(
             timestampLabel = timestampLabel,
@@ -854,224 +869,234 @@ private fun RadarTopOverlayRow(
             hasWindReadout = hasWindReadout,
             isForecast = timestampLabel?.isForecast == true,
             maxEffectiveScale = hudMaxScale,
+            is12Hour = is12Hour,
         )
-        val hudShape = if (stackTopHud) RoundedCornerShape(18.dp) else CircleShape
-        val secondaryPillShape = if (density.fontScale > 1.25f) RoundedCornerShape(18.dp) else CircleShape
+        val hasSecondaryRows = rainNowcast != null || stormTrack != null
+        val hudShape = if (stackTopHud || hasSecondaryRows) RoundedCornerShape(16.dp) else CircleShape
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.Top,
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                val timestampBlock: @Composable (Modifier) -> Unit = { blockModifier ->
-                    Row(
-                        modifier = blockModifier,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        when {
-                            isLoading && timestampLabel == null -> {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size((12f * hudEffectiveScale.coerceAtMost(1.3f)).dp),
-                                    strokeWidth = 1.5.dp,
-                                    color = colors.ink,
-                                )
-                                Text(
-                                    text = "Loading radar…",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = hudPrimaryFontSp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            timestampLabel != null -> {
-                                val dotColor = when {
-                                    timestampLabel.isNow -> colors.positive
-                                    timestampLabel.isForecast -> colors.caution
-                                    else -> colors.softInk
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.5.dp)
-                                        .clip(CircleShape)
-                                        .background(dotColor),
-                                )
-                                if (timestampLabel.isForecast) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(colors.caution.copy(alpha = if (colors.isDark) 0.22f else 0.14f))
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.radar_forecast_badge).uppercase(),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontSize = hudBadgeFontSp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                letterSpacing = 0.5.sp,
-                                            ),
-                                            color = colors.caution,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = timestampLabel.primaryText,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = hudPrimaryFontSp,
-                                        fontWeight = FontWeight.Medium,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-
-                            else -> {
-                                Text(
-                                    text = cityName ?: "Radar",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = hudPrimaryFontSp,
-                                        fontWeight = FontWeight.Medium,
-                                    ),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Single calm frosted hairline-divided HUD capsule: 1-row when wide, 2-row stacked at 2x on narrow phones.
-                GlassSurface(
-                    backdrop = backdrop,
-                    shape = hudShape,
-                    modifier = Modifier.semantics(mergeDescendants = true) {
-                        contentDescription = hudCapsuleCd
-                    },
+            val timestampBlock: @Composable (Modifier) -> Unit = { blockModifier ->
+                Row(
+                    modifier = blockModifier,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (stackTopHud && hasWindReadout) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                            horizontalAlignment = Alignment.Start,
-                        ) {
-                            timestampBlock(Modifier)
-                            WindSummaryContent(
-                                windSpeedMs = windSpeedMs,
-                                windDirectionDeg = windDirectionDeg,
-                                windUnit = windUnit,
-                                maxFontScale = hudMaxScale,
+                    when {
+                        isLoading && timestampLabel == null -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size((12f * hudEffectiveScale.coerceAtMost(1.3f)).dp),
+                                strokeWidth = 1.5.dp,
+                                color = colors.ink,
                             )
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            timestampBlock(Modifier.weight(1f, fill = false))
-
-                            if (hasWindReadout) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(1.dp)
-                                        .height((14f * hudEffectiveScale.coerceAtMost(1.3f)).dp)
-                                        .background(colors.strongLine.copy(alpha = if (colors.isDark) 0.58f else 0.48f)),
-                                )
-                                WindSummaryContent(
-                                    windSpeedMs = windSpeedMs,
-                                    windDirectionDeg = windDirectionDeg,
-                                    windUnit = windUnit,
-                                    maxFontScale = hudMaxScale,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (rainNowcast != null) {
-                    val countdown = ConsensusEngine.formatNowcastCountdown(
-                        minutesUntilStart = rainNowcast.minutesUntilStart,
-                        approximate = rainNowcast.source == RainNowcastSource.MODELS,
-                    )
-                    val nowcastText = "${stringResource(R.string.rain_approaching)} $countdown"
-                    GlassSurface(
-                        backdrop = backdrop,
-                        shape = secondaryPillShape,
-                        modifier = Modifier.semantics(mergeDescendants = true) {
-                            contentDescription = nowcastText
-                        },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RainDropGlyph(color = colors.rainColor, filled = true, size = 11.dp)
                             Text(
-                                text = nowcastText,
+                                text = "Loading radar…",
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = hudPillFontSp,
+                                    fontSize = hudPrimaryFontSp,
                                     fontWeight = FontWeight.Medium,
                                 ),
                                 color = colors.ink,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    }
-                }
 
-                if (stormTrack != null) {
-                    val cardinal = RadarMath.windDirectionCardinal(stormTrack.bearingToDegrees)
-                    val speedText = RadarMath.formatWindSpeed(stormTrack.speedMs, windUnit)
-                    val spokenTrack = RadarMath.buildStormTrackA11ySummary(
-                        bearingToDegrees = stormTrack.bearingToDegrees,
-                        speedMs = stormTrack.speedMs,
-                        windUnit = windUnit,
-                    )
-                    GlassSurface(
-                        backdrop = backdrop,
-                        shape = secondaryPillShape,
-                        modifier = Modifier.semantics(mergeDescendants = true) {
-                            contentDescription = spokenTrack
-                        },
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            StormDirectionGlyph(
-                                bearingToDegrees = stormTrack.bearingToDegrees,
-                                color = colors.caution,
-                                size = 12.dp,
+                        timestampLabel != null -> {
+                            val dotColor = when {
+                                timestampLabel.isNow -> colors.positive
+                                timestampLabel.isForecast -> colors.caution
+                                else -> colors.softInk
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(7.5.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
                             )
+                            if (timestampLabel.isForecast) {
+                                Text(
+                                    text = stringResource(R.string.radar_forecast_badge).uppercase(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = hudBadgeFontSp,
+                                        fontWeight = FontWeight.Bold,
+                                        letterSpacing = 0.4.sp,
+                                    ),
+                                    color = colors.caution,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                             Text(
-                                text = "Cells $cardinal · $speedText",
+                                text = bindNonBreakingWeatherUnits(timestampLabel.primaryText),
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = hudPillFontSp,
+                                    fontSize = hudPrimaryFontSp,
                                     fontWeight = FontWeight.Medium,
                                     fontFeatureSettings = "tnum",
                                 ),
                                 color = colors.ink,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+
+                        else -> {
+                            Text(
+                                text = cityName ?: "Radar",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = hudPrimaryFontSp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = colors.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Single unified top-left frosted HUD consolidating frame time, wind readout,
+            // approaching-rain nowcast, and storm track with hairline dividers (zero stacked pills).
+            Box(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(end = 12.dp),
+            ) {
+                GlassSurface(
+                    backdrop = backdrop,
+                    shape = hudShape,
+                    modifier = Modifier.widthIn(max = availableHudWidthDp.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.width(IntrinsicSize.Max),
+                        horizontalAlignment = Alignment.Start,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = hudCapsuleCd
+                                },
+                        ) {
+                            if (stackTopHud && hasWindReadout) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    horizontalAlignment = Alignment.Start,
+                                ) {
+                                    timestampBlock(Modifier)
+                                    WindSummaryContent(
+                                        windSpeedMs = windSpeedMs,
+                                        windDirectionDeg = windDirectionDeg,
+                                        windUnit = windUnit,
+                                        maxFontScale = hudMaxScale,
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    timestampBlock(Modifier.weight(1f, fill = false))
+
+                                    if (hasWindReadout) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height((14f * hudEffectiveScale.coerceAtMost(1.3f)).dp)
+                                                .background(colors.strongLine.copy(alpha = if (colors.isDark) 0.58f else 0.48f)),
+                                        )
+                                        WindSummaryContent(
+                                            windSpeedMs = windSpeedMs,
+                                            windDirectionDeg = windDirectionDeg,
+                                            windUnit = windUnit,
+                                            maxFontScale = hudMaxScale,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (rainNowcast != null) {
+                            val countdown = ConsensusEngine.formatNowcastCountdown(
+                                minutesUntilStart = rainNowcast.minutesUntilStart,
+                                approximate = rainNowcast.source == RainNowcastSource.MODELS,
+                            )
+                            val nowcastText = "${stringResource(R.string.rain_approaching)} $countdown"
+                            HorizontalDivider(
+                                modifier = Modifier.fillMaxWidth(),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = nowcastText
+                                    },
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RainDropGlyph(color = colors.rainColor, filled = true, size = 10.5.dp)
+                                Text(
+                                    text = bindNonBreakingWeatherUnits(nowcastText),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = hudSecondaryFontSp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = colors.ink,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+
+                        if (stormTrack != null) {
+                            val cardinal = RadarMath.windDirectionCardinal(stormTrack.bearingToDegrees)
+                            val speedText = RadarMath.formatWindSpeed(stormTrack.speedMs, windUnit)
+                            val spokenTrack = RadarMath.buildStormTrackA11ySummary(
+                                bearingToDegrees = stormTrack.bearingToDegrees,
+                                speedMs = stormTrack.speedMs,
+                                windUnit = windUnit,
+                            )
+                            HorizontalDivider(
+                                modifier = Modifier.fillMaxWidth(),
+                                thickness = 0.75.dp,
+                                color = colors.hairline,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = spokenTrack
+                                    },
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                StormDirectionGlyph(
+                                    bearingToDegrees = stormTrack.bearingToDegrees,
+                                    color = colors.caution,
+                                    size = 11.dp,
+                                )
+                                Text(
+                                    text = bindNonBreakingWeatherUnits("Cells → $cardinal · $speedText"),
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = hudSecondaryFontSp,
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = colors.ink,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -1181,6 +1206,7 @@ private fun RadarCityPinsOverlay(
     tileDrawSizePx: Float,
     topInsetDp: Float,
     bottomInsetDp: Float,
+    usesSideRail: Boolean,
     onSelectCity: (City) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1194,9 +1220,11 @@ private fun RadarCityPinsOverlay(
         val heightPx = with(density) { maxHeight.toPx() }
         val minSpacingXPx = with(density) { (88f * pinScale).dp.toPx() }
         val minSpacingYPx = with(density) { (36f * pinScale).dp.toPx() }
-        val edgeInsetPx = with(density) { (44f * pinScale).dp.toPx() }
+        val startInsetPx = with(density) { ((if (usesSideRail) 96f else 48f) * pinScale).dp.toPx() }
+        // Reserve right-edge Maps control pills (48dp + 16dp edge margin) + pin half-width + breathing gap.
+        val endInsetPx = with(density) { (72f + 50f * pinScale).dp.toPx() }
         val topInsetPx = with(density) { (topInsetDp * pinScale).dp.toPx() }
-        val bottomInsetPx = with(density) { (bottomInsetDp * pinScale).dp.toPx() }
+        val bottomInsetPx = with(density) { bottomInsetDp.dp.toPx() }
 
         val placed = remember(
             candidates,
@@ -1206,6 +1234,8 @@ private fun RadarCityPinsOverlay(
             widthPx,
             heightPx,
             tileDrawSizePx,
+            startInsetPx,
+            endInsetPx,
             topInsetPx,
             bottomInsetPx,
         ) {
@@ -1219,9 +1249,10 @@ private fun RadarCityPinsOverlay(
                 tileDrawSizePx = tileDrawSizePx,
                 minSpacingX = minSpacingXPx,
                 minSpacingY = minSpacingYPx,
-                edgeInsetPx = edgeInsetPx,
+                edgeInsetPx = startInsetPx,
                 topInsetPx = topInsetPx,
                 bottomInsetPx = bottomInsetPx,
+                endInsetPx = endInsetPx,
             )
         }
 
@@ -1352,6 +1383,8 @@ private fun RadarControlButton(
 @Composable
 private fun RadarScrubberControls(
     radarState: RadarState,
+    timeZoneId: String,
+    use24Hour: Boolean,
     onTogglePlay: () -> Unit,
     onSeekFrame: (Int) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
@@ -1386,8 +1419,44 @@ private fun RadarScrubberControls(
         val offsetMins = ((last.epochSeconds - latestPastEpoch) / 60L).toInt()
         RadarMath.formatCompactRelativeOffset(offsetMins)
     }
-    val nowLabelFraction = remember(latestPastIndex, frameCount) {
-        RadarMath.computeScrubberNowLabelFraction(latestPastIndex = latestPastIndex, frameCount = frameCount)
+    val startClockLabel = remember(radarState.frames, timeZoneId, use24Hour) {
+        val first = radarState.frames.firstOrNull() ?: return@remember "–"
+        RadarMath.formatScrubberEndpointClock(first.epochSeconds, timeZoneId, use24Hour)
+    }
+    val endClockLabel = remember(radarState.frames, timeZoneId, use24Hour) {
+        val last = radarState.frames.lastOrNull() ?: return@remember "–"
+        RadarMath.formatScrubberEndpointClock(last.epochSeconds, timeZoneId, use24Hour)
+    }
+    val endpointTiers = remember(startOffsetLabel, endOffsetLabel, startClockLabel, endClockLabel) {
+        listOf(
+            "$startOffsetLabel · $startClockLabel" to "$endOffsetLabel · $endClockLabel",
+            startClockLabel to endClockLabel,
+            startOffsetLabel to endOffsetLabel,
+        )
+    }
+    val pastEndFraction = remember(latestPastIndex, frameCount, hasForecast) {
+        if (frameCount > 1) {
+            RadarMath.scrubberTrackFraction(
+                index = latestPastIndex,
+                frameCount = frameCount,
+                latestPastIndex = latestPastIndex,
+                hasForecast = hasForecast,
+            )
+        } else {
+            1f
+        }
+    }
+    val activeTrackFraction = remember(safeIndex, frameCount, latestPastIndex, hasForecast) {
+        if (canScrub) {
+            RadarMath.scrubberTrackFraction(
+                index = safeIndex,
+                frameCount = frameCount,
+                latestPastIndex = latestPastIndex,
+                hasForecast = hasForecast,
+            )
+        } else {
+            0f
+        }
     }
 
     val controlFillAlpha = if (colors.isDark) 0.12f else 0.08f
@@ -1395,8 +1464,8 @@ private fun RadarScrubberControls(
     val buttonCircleDp = RadarMath.scrubberButtonCircleDp(density.fontScale).dp
     val playGlyphSizeDp = (18f * RadarMath.effectiveHudScale(density.fontScale, maxEffectiveScale = 1.20f)).dp
     val speedFontSp = RadarMath.scaledHudFontSp(11.5f, density.fontScale, maxEffectiveScale = 1.45f).sp
-    val tickFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, maxEffectiveScale = 1.45f).sp
-    val tickLineHeightSp = RadarMath.scaledHudFontSp(12f, density.fontScale, maxEffectiveScale = 1.45f).sp
+    val tickFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, maxEffectiveScale = 1.25f).sp
+    val tickLineHeightSp = RadarMath.scaledHudFontSp(12f, density.fontScale, maxEffectiveScale = 1.25f).sp
     val tickTextMeasurer = rememberTextMeasurer()
 
     Row(
@@ -1432,25 +1501,21 @@ private fun RadarScrubberControls(
             }
         }
 
-        // Center track + tightly aligned tabular timestamps directly beneath track endpoints & Now mark
+        // Center track + tightly aligned tabular 12h/24h timestamps directly beneath track endpoints & Now divider
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            val maxSliderValue = (frameCount - 1).coerceAtLeast(1).toFloat()
-            val sliderState = remember(frameCount) {
+            val sliderState = remember(frameCount, latestPastIndex, hasForecast) {
                 SliderState(
-                    value = safeIndex.toFloat(),
-                    trackRange = 0f..maxSliderValue,
+                    value = activeTrackFraction,
+                    trackRange = 0f..1f,
                 )
             }
             var isDraggingSlider by remember { mutableStateOf(false) }
-            LaunchedEffect(safeIndex, frameCount, isDraggingSlider) {
-                if (!isDraggingSlider) {
-                    val target = safeIndex.toFloat()
-                    if (sliderState.value != target) {
-                        sliderState.value = target
-                    }
+            LaunchedEffect(activeTrackFraction, isDraggingSlider) {
+                if (!isDraggingSlider && sliderState.value != activeTrackFraction) {
+                    sliderState.value = activeTrackFraction
                 }
             }
             val thumbFill = when {
@@ -1467,7 +1532,12 @@ private fun RadarScrubberControls(
                     }
                     sliderState.value = value
                     if (canScrub) {
-                        val idx = value.roundToInt().coerceIn(0, frameCount - 1)
+                        val idx = RadarMath.scrubberFrameIndexForFraction(
+                            fraction = value,
+                            frameCount = frameCount,
+                            latestPastIndex = latestPastIndex,
+                            hasForecast = hasForecast,
+                        )
                         if (idx != radarState.activeFrameIndex) {
                             onSeekFrame(idx)
                         }
@@ -1477,8 +1547,18 @@ private fun RadarScrubberControls(
                     isDraggingSlider = false
                     onScrubbingChange(false)
                     if (canScrub) {
-                        val snapped = sliderState.value.roundToInt().coerceIn(0, frameCount - 1)
-                        sliderState.value = snapped.toFloat()
+                        val snapped = RadarMath.scrubberFrameIndexForFraction(
+                            fraction = sliderState.value,
+                            frameCount = frameCount,
+                            latestPastIndex = latestPastIndex,
+                            hasForecast = hasForecast,
+                        )
+                        sliderState.value = RadarMath.scrubberTrackFraction(
+                            index = snapped,
+                            frameCount = frameCount,
+                            latestPastIndex = latestPastIndex,
+                            hasForecast = hasForecast,
+                        )
                         if (snapped != radarState.activeFrameIndex) {
                             onSeekFrame(snapped)
                         }
@@ -1498,11 +1578,6 @@ private fun RadarScrubberControls(
                 },
                 track = { slider ->
                     val activeFraction = slider.coercedValueAsFraction.coerceIn(0f, 1f)
-                    val pastEndFraction = if (frameCount > 1) {
-                        (latestPastIndex.toFloat() / (frameCount - 1).toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        1f
-                    }
                     val pastActiveColor = if (canScrub) colors.ink else colors.hairline
                     val pastInactiveColor = if (canScrub) colors.strongLine.copy(alpha = 0.45f) else colors.hairline
                     val forecastActiveColor = colors.caution
@@ -1517,10 +1592,15 @@ private fun RadarScrubberControls(
                         val trackH = 4.dp.toPx()
                         val cy = size.height / 2f
                         val radius = CornerRadius(trackH / 2f, trackH / 2f)
-                        val startX = RadarMath.scrubberXForFraction(0f, size.width, canvasRtl)
-                        val endX = RadarMath.scrubberXForFraction(1f, size.width, canvasRtl)
-                        val pastEndX = RadarMath.scrubberXForFraction(pastEndFraction, size.width, canvasRtl)
-                        val activeX = RadarMath.scrubberXForFraction(activeFraction, size.width, canvasRtl)
+                        val thumbInset = 7.dp.toPx().coerceAtMost(size.width * 0.25f)
+                        val usableWidth = (size.width - thumbInset * 2f).coerceAtLeast(1f)
+                        fun xFor(fraction: Float): Float =
+                            thumbInset + RadarMath.scrubberXForFraction(fraction, usableWidth, canvasRtl)
+
+                        val startX = xFor(0f)
+                        val endX = xFor(1f)
+                        val pastEndX = xFor(pastEndFraction)
+                        val activeX = xFor(activeFraction)
 
                         fun drawTrackSegment(fromX: Float, toX: Float, color: Color) {
                             val left = minOf(fromX, toX)
@@ -1536,12 +1616,12 @@ private fun RadarScrubberControls(
                         }
 
                         // Past segment background
+                        val pastBgLeft = minOf(startX, pastEndX)
                         val pastBgWidth = abs(pastEndX - startX).coerceAtLeast(trackH)
-                        val pastBgLeft = if (canvasRtl) (size.width - pastBgWidth).coerceAtLeast(0f) else 0f
                         drawRoundRect(
                             color = pastInactiveColor,
                             topLeft = Offset(pastBgLeft, cy - trackH / 2f),
-                            size = Size(pastBgWidth.coerceAtMost(size.width), trackH),
+                            size = Size(pastBgWidth.coerceAtMost(usableWidth), trackH),
                             cornerRadius = radius,
                         )
                         // Past segment filled progress
@@ -1586,7 +1666,13 @@ private fun RadarScrubberControls(
                             val dotR = 1.5.dp.toPx()
                             for (i in 0 until frameCount) {
                                 if (hasForecast && i == latestPastIndex) continue
-                                val fx = RadarMath.scrubberXForFraction(i.toFloat() / (frameCount - 1).toFloat(), size.width, canvasRtl)
+                                val frac = RadarMath.scrubberTrackFraction(
+                                    index = i,
+                                    frameCount = frameCount,
+                                    latestPastIndex = latestPastIndex,
+                                    hasForecast = hasForecast,
+                                )
+                                val fx = xFor(frac)
                                 val isForecastFrame = radarState.frames.getOrNull(i)?.isForecast == true
                                 if (isForecastFrame) {
                                     drawCircle(
@@ -1614,8 +1700,9 @@ private fun RadarScrubberControls(
                         val frame = radarState.frames.getOrNull(safeIndex)
                         if (frame != null && latestPastEpoch != null) {
                             val offsetMins = ((frame.epochSeconds - latestPastEpoch) / 60L).toInt()
+                            val clock = RadarMath.formatScrubberEndpointClock(frame.epochSeconds, timeZoneId, use24Hour)
                             val prefix = if (frame.isForecast) "Forecast " else ""
-                            stateDescription = "$prefix${RadarMath.formatCompactRelativeOffset(offsetMins)}, frame ${safeIndex + 1} of $frameCount"
+                            stateDescription = "$prefix${RadarMath.formatCompactRelativeOffset(offsetMins)}, $clock, frame ${safeIndex + 1} of $frameCount"
                         }
                     },
             )
@@ -1629,7 +1716,7 @@ private fun RadarScrubberControls(
                 val nowTickStyle = MaterialTheme.typography.labelSmall.copy(
                     fontSize = tickFontSp,
                     lineHeight = tickLineHeightSp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     fontFeatureSettings = "tnum",
                 )
                 val endTickStyle = MaterialTheme.typography.labelSmall.copy(
@@ -1638,14 +1725,14 @@ private fun RadarScrubberControls(
                     fontWeight = if (hasForecast) FontWeight.Medium else FontWeight.Normal,
                     fontFeatureSettings = "tnum",
                 )
-                val startLabelWidthPx = remember(startOffsetLabel, startTickStyle, density) {
-                    tickTextMeasurer.measure(startOffsetLabel, startTickStyle).size.width.toFloat()
+                val tierWidthsPx = remember(endpointTiers, startTickStyle, endTickStyle, density) {
+                    endpointTiers.map { (startText, endText) ->
+                        tickTextMeasurer.measure(startText, startTickStyle).size.width.toFloat() to
+                            tickTextMeasurer.measure(endText, endTickStyle).size.width.toFloat()
+                    }
                 }
                 val nowLabelWidthPx = remember(nowTickStyle, density) {
                     tickTextMeasurer.measure("Now", nowTickStyle).size.width.toFloat()
-                }
-                val endLabelWidthPx = remember(endOffsetLabel, endTickStyle, density) {
-                    tickTextMeasurer.measure(endOffsetLabel, endTickStyle).size.width.toFloat()
                 }
                 val tickBottomPad = if (density.fontScale > 1.25f) 3.dp else 0.dp
                 BoxWithConstraints(
@@ -1655,8 +1742,22 @@ private fun RadarScrubberControls(
                 ) {
                     val trackWidthPx = with(density) { maxWidth.toPx() }
                     val minGapPx = with(density) { 6.dp.toPx() }
+                    val maxNowShiftPx = with(density) { 6.dp.toPx() }
+                    val tierIdx = RadarMath.selectScrubberLabelTier(
+                        trackWidthPx = trackWidthPx,
+                        nowFraction = pastEndFraction,
+                        hasForecast = hasForecast,
+                        tierWidthsPx = tierWidthsPx,
+                        nowLabelWidthPx = nowLabelWidthPx,
+                        minGapPx = minGapPx,
+                        isRtl = isRtl,
+                        maxNowShiftPx = maxNowShiftPx,
+                    )
+                    val (resolvedStartLabel, resolvedEndLabel) = endpointTiers[tierIdx]
+                    val (resolvedStartW, resolvedEndW) = tierWidthsPx[tierIdx]
+
                     Text(
-                        text = startOffsetLabel,
+                        text = resolvedStartLabel,
                         style = startTickStyle,
                         color = colors.softInk,
                         maxLines = 1,
@@ -1666,10 +1767,10 @@ private fun RadarScrubberControls(
                     if (hasForecast) {
                         val nowLeftPx = RadarMath.computeScrubberNowLabelOffsetPx(
                             trackWidthPx = trackWidthPx,
-                            nowFraction = nowLabelFraction,
-                            startLabelWidthPx = startLabelWidthPx,
+                            nowFraction = pastEndFraction,
+                            startLabelWidthPx = resolvedStartW,
                             nowLabelWidthPx = nowLabelWidthPx,
-                            endLabelWidthPx = endLabelWidthPx,
+                            endLabelWidthPx = resolvedEndW,
                             minGapPx = minGapPx,
                             isRtl = isRtl,
                         )
@@ -1687,7 +1788,7 @@ private fun RadarScrubberControls(
                         }
                     }
                     Text(
-                        text = endOffsetLabel,
+                        text = resolvedEndLabel,
                         style = endTickStyle,
                         color = if (hasForecast) colors.caution else colors.softInk,
                         maxLines = 1,
@@ -1746,11 +1847,13 @@ private fun RadarAttributionCornerCaption(
         val last = radarState.frames.lastOrNull()?.epochSeconds ?: return@remember 0
         ((last - latestPast) / 60L).toInt().coerceAtLeast(0)
     }
-    val caption = if (forecastMinutes > 0) {
-        "${stringResource(R.string.radar_past_nowcast_summary, forecastMinutes)} · RainViewer · OSM"
-    } else {
-        "RainViewer · OSM"
-    }
+    val caption = bindNonBreakingWeatherUnits(
+        if (forecastMinutes > 0) {
+            "${stringResource(R.string.radar_past_nowcast_summary, forecastMinutes)} · RainViewer · OSM"
+        } else {
+            "RainViewer · OSM"
+        },
+    )
     val attrFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, maxEffectiveScale = 1.35f).sp
     val textStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = attrFontSp,
@@ -1796,7 +1899,7 @@ private fun RadarLegendAndAttributionRow(
     val textMeasurer = rememberTextMeasurer()
     var showDbz by rememberSaveable { mutableStateOf(false) }
     val unitLabel = if (showDbz) "dBZ" else RadarMath.precipRateUnitLabel(precipUnit)
-    val legendFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, maxEffectiveScale = 1.40f).sp
+    val legendFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, maxEffectiveScale = 1.25f).sp
     val stopTextStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = legendFontSp,
         fontFeatureSettings = "tnum",
@@ -1813,86 +1916,96 @@ private fun RadarLegendAndAttributionRow(
                 precipUnit == PrecipUnit.INCHES -> stop.inPerHourLabel
                 else -> stop.mmPerHourLabel
             }
-            stop to "${stop.label} $tick"
+            stop to "${stop.label}\u00A0$tick"
         }
     }
-    val totalSingleRowStopsWidthPx = remember(formattedStops, stopTextStyle, density) {
+    val unitWidthPx = remember(unitLabel, unitTextStyle, density) {
+        textMeasurer.measure(unitLabel, unitTextStyle).size.width.toFloat()
+    }
+    val totalSingleRowItemsWidthPx = remember(formattedStops, stopTextStyle, unitWidthPx, density) {
         formattedStops.sumOf { (_, text) ->
             textMeasurer.measure(text, stopTextStyle).size.width
-        }.toFloat()
+        }.toFloat() + unitWidthPx
     }
-    val minLegendRowHeight = if (density.fontScale >= 1.25f) 48.dp else 38.dp
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        // Compact calibrated RainViewer Universal Blue bar + dBZ / mm/h stops (tap to switch dBZ <-> mm/h)
-        Row(
+        // Full-width RainViewer Universal Blue scale + single-row stops & unit label (tap to toggle rate <-> dBZ)
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = minLegendRowHeight)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { showDbz = !showDbz }
                 .semantics(mergeDescendants = true) {
                     stateDescription = "Showing $unitLabel"
                     contentDescription = "Precipitation intensity scale calibrated in $unitLabel. Tap to toggle between rainfall rate and dBZ."
                 }
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(vertical = 4.dp),
+            verticalArrangement = Arrangement.Center,
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.5.dp)
+                    .clip(CircleShape),
             ) {
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(CircleShape),
-                ) {
-                    val bands = RadarMath.UNIVERSAL_BLUE_BANDS
-                    val isRtl = layoutDirection == LayoutDirection.Rtl
-                    val bandW = size.width / bands.size.toFloat()
-                    for (i in bands.indices) {
-                        val bandIdx = RadarMath.legendBandIndexForPosition(i, bands.size, isRtl)
-                        drawRect(
-                            color = Color(bands[bandIdx]),
-                            topLeft = Offset(i * bandW, 0f),
-                            size = Size(bandW + 0.5f, size.height),
+                val bands = RadarMath.UNIVERSAL_BLUE_BANDS
+                val isRtl = layoutDirection == LayoutDirection.Rtl
+                val bandW = size.width / bands.size.toFloat()
+                for (i in bands.indices) {
+                    val bandIdx = RadarMath.legendBandIndexForPosition(i, bands.size, isRtl)
+                    drawRect(
+                        color = Color(bands[bandIdx]),
+                        topLeft = Offset(i * bandW, 0f),
+                        size = Size(bandW + 0.5f, size.height),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(5.dp))
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val availablePx = with(density) { maxWidth.toPx() }
+                val minStopGapPx = with(density) { 4.dp.toPx() }
+                val useTwoRows = RadarMath.shouldUseTwoRowIntensityLegend(
+                    availableWidthPx = availablePx,
+                    totalStopsWidthPx = totalSingleRowItemsWidthPx,
+                    stopCount = formattedStops.size + 1,
+                    minGapPx = minStopGapPx,
+                )
+                if (!useTwoRows) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        formattedStops.forEach { (_, text) ->
+                            Text(
+                                text = text,
+                                style = stopTextStyle,
+                                color = colors.softInk,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Text(
+                            text = unitLabel,
+                            style = unitTextStyle,
+                            color = colors.ink.copy(alpha = if (colors.isDark) 0.78f else 0.72f),
+                            maxLines = 1,
+                            softWrap = false,
                         )
                     }
-                }
-                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                    val availablePx = with(density) { maxWidth.toPx() }
-                    val minStopGapPx = with(density) { 6.dp.toPx() }
-                    val useTwoRows = RadarMath.shouldUseTwoRowIntensityLegend(
-                        availableWidthPx = availablePx,
-                        totalStopsWidthPx = totalSingleRowStopsWidthPx,
-                        stopCount = formattedStops.size,
-                        minGapPx = minStopGapPx,
-                    )
-                    if (!useTwoRows) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            formattedStops.forEach { (_, text) ->
-                                Text(
-                                    text = text,
-                                    style = stopTextStyle,
-                                    color = colors.softInk,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    } else {
-                        // Balanced 2×2 color-keyed grid when narrow at 2x so Storm 50+ never wraps as an orphan under Light.
+                } else {
+                    // Balanced 2×2 color-keyed grid when ultra-narrow or wide dBZ stops overflow one row.
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Column(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             formattedStops.chunked(2).forEach { pair ->
@@ -1926,17 +2039,16 @@ private fun RadarLegendAndAttributionRow(
                                 }
                             }
                         }
+                        Text(
+                            text = unitLabel,
+                            style = unitTextStyle,
+                            color = colors.ink.copy(alpha = if (colors.isDark) 0.78f else 0.72f),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
-            Text(
-                text = unitLabel,
-                style = unitTextStyle,
-                color = colors.softInk,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier.padding(start = 2.dp),
-            )
         }
 
         if (showAttributionFooter) {

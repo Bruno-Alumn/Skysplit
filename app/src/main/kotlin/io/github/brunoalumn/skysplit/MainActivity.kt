@@ -33,6 +33,7 @@ class MainActivity : ComponentActivity() {
     private val viewModel: SkysplitViewModel by viewModels()
     private var debugDemoAccuracyScrubIndex by mutableStateOf<Int?>(null)
     private var debugDemoExpandPressure by mutableStateOf(false)
+    private var debugDemoExpandAdvisories by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
                 consumeDebugDemoConfig(intent)?.let { config ->
                     debugDemoAccuracyScrubIndex = config.accuracyScrubIndex
                     debugDemoExpandPressure = config.expandPressure
+                    debugDemoExpandAdvisories = config.expandAdvisories
                     viewModel.applyDebugDemoConfig(config)
                 }
             }
@@ -86,6 +88,7 @@ class MainActivity : ComponentActivity() {
                     actions = viewModel.actions,
                     demoAccuracyScrubIndex = if (BuildConfig.DEBUG) debugDemoAccuracyScrubIndex else null,
                     demoExpandPressure = BuildConfig.DEBUG && debugDemoExpandPressure,
+                    demoExpandAdvisories = BuildConfig.DEBUG && debugDemoExpandAdvisories,
                 )
             }
         }
@@ -99,6 +102,7 @@ class MainActivity : ComponentActivity() {
             consumeDebugDemoConfig(intent)?.let { config ->
                 debugDemoAccuracyScrubIndex = config.accuracyScrubIndex
                 debugDemoExpandPressure = config.expandPressure
+                debugDemoExpandAdvisories = config.expandAdvisories
                 viewModel.applyDebugDemoConfig(config)
             }
         }
@@ -115,6 +119,7 @@ class MainActivity : ComponentActivity() {
         private const val DEBUG_EXTRA_DEMO_STRESS_HERO: String = "skysplit_demo_stress_hero"
         private const val DEBUG_EXTRA_DEMO_IMPERIAL: String = "skysplit_demo_imperial"
         private const val DEBUG_EXTRA_DEMO_EXPAND_PRESSURE: String = "skysplit_demo_expand_pressure"
+        private const val DEBUG_EXTRA_DEMO_EXPAND_ADVISORIES: String = "skysplit_demo_expand_advisories"
         private const val DEBUG_EXTRA_DEMO_TAILSCALE: String = "skysplit_demo_tailscale"
         private const val DEBUG_EXTRA_DEMO_TAB: String = "skysplit_demo_tab"
         private const val DEBUG_EXTRA_DEMO_METRIC: String = "skysplit_demo_metric"
@@ -139,6 +144,7 @@ class MainActivity : ComponentActivity() {
             val stressHero = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_STRESS_HERO, false) }.getOrDefault(false)
             val imperialDemo = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_IMPERIAL, false) }.getOrDefault(false)
             val expandPressure = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EXPAND_PRESSURE, false) }.getOrDefault(false)
+            val expandAdvisories = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EXPAND_ADVISORIES, false) }.getOrDefault(false)
             val seedTailscale = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_TAILSCALE, false) }.getOrDefault(false)
             val tabName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_TAB) }.getOrNull()
             val targetTab = tabName?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
@@ -168,6 +174,7 @@ class MainActivity : ComponentActivity() {
                 stressHero ||
                 imperialDemo ||
                 expandPressure ||
+                expandAdvisories ||
                 seedTailscale ||
                 targetTab != null ||
                 targetMetric != null ||
@@ -189,6 +196,7 @@ class MainActivity : ComponentActivity() {
                 stressHero = stressHero,
                 imperialDemo = imperialDemo,
                 expandPressure = expandPressure,
+                expandAdvisories = expandAdvisories,
                 seedTailscale = seedTailscale,
                 targetTab = targetTab,
                 targetMetric = targetMetric,

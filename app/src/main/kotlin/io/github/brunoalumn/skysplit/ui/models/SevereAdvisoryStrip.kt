@@ -13,12 +13,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +74,19 @@ internal fun formatAdvisorySourceLabel(
 }
 
 /**
+ * Keeps the inline source tag and multi-advisory `+N` count atomically paired so `· +2` never
+ * orphans onto a new line starting with a middle dot at 360dp 2.0x font scale.
+ */
+internal fun formatAdvisorySourceWithCount(
+    sourceLabel: String,
+    extraCount: Int,
+): String = if (extraCount > 0) {
+    "$sourceLabel\u00A0·\u00A0+$extraCount"
+} else {
+    sourceLabel
+}
+
+/**
  * Prevents mid-word clipping of advisory summaries at 2.0x accessibility font scale while keeping
  * collapsed advisories compact at 1.0x.
  */
@@ -85,6 +100,12 @@ internal fun resolveAdvisorySummaryMaxLines(
         safeScale >= 1.5f -> 3
         else -> 2
     }
+}
+
+/** Prevents mid-sentence truncation of expanded advisory descriptions at >= 1.5x font scales. */
+internal fun resolveAdvisoryDetailMaxLines(fontScale: Float): Int {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    return if (safeScale >= 1.5f) 8 else 5
 }
 
 internal fun buildSevereAdvisoryA11ySummary(
@@ -106,7 +127,7 @@ internal fun buildSevereAdvisoryA11ySummary(
         }
         append(primary.title)
         if (primary.summary.isNotBlank()) {
-            append(". ${primary.summary}")
+            append(". ${primary.summary.replace(" · ", ", ")}")
         }
         if (expiryText != null) {
             append(". $expiryText")
@@ -162,11 +183,17 @@ fun SevereAdvisoryStrip(
     use24Hour: Boolean,
     onJumpToHour: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    initialExpanded: Boolean = false,
 ) {
     val primary = advisories.firstOrNull() ?: return
     val colors = LocalSkysplitColors.current
     val fontScale = LocalDensity.current.fontScale
-    var expanded by rememberSaveable(primary.id, advisories.size) { mutableStateOf(false) }
+    var expanded by rememberSaveable(primary.id, advisories.size) { mutableStateOf(initialExpanded) }
+    LaunchedEffect(initialExpanded) {
+        if (initialExpanded) {
+            expanded = true
+        }
+    }
 
     val accent: Color = when (primary.severity) {
         WeatherAdvisorySeverity.EXTREME -> colors.danger
@@ -245,21 +272,16 @@ fun SevereAdvisoryStrip(
                         overflow = TextOverflow.Ellipsis,
                     )
                     AdvisorySourceInlineTag(
-                        text = formatAdvisorySourceLabel(
-                            isOfficial = primary.isOfficial,
-                            source = primary.source,
-                            consensusFallback = stringResource(R.string.advisory_consensus_tag),
+                        text = formatAdvisorySourceWithCount(
+                            sourceLabel = formatAdvisorySourceLabel(
+                                isOfficial = primary.isOfficial,
+                                source = primary.source,
+                                consensusFallback = stringResource(R.string.advisory_consensus_tag),
+                            ),
+                            extraCount = extraCount,
                         ),
                         accent = accent,
                     )
-                    if (extraCount > 0) {
-                        Text(
-                            text = "· +$extraCount",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = accent,
-                            maxLines = 1,
-                        )
-                    }
                 }
                 Text(
                     text = bindNonBreakingWeatherUnits(primary.summary),
@@ -329,13 +351,14 @@ private fun AdvisoryDetailRow(
     onJumpToHour: (Int) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     val accent = if (advisory.severity == WeatherAdvisorySeverity.EXTREME) colors.danger else colors.caution
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (showHeader) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -344,6 +367,7 @@ private fun AdvisoryDetailRow(
                     color = colors.ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { heading() },
                 )
                 AdvisorySourceInlineTag(
                     text = formatAdvisorySourceLabel(
@@ -367,7 +391,7 @@ private fun AdvisoryDetailRow(
                 text = bindNonBreakingWeatherUnits(detail),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.softInk,
-                maxLines = 5,
+                maxLines = resolveAdvisoryDetailMaxLines(fontScale),
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -375,7 +399,7 @@ private fun AdvisoryDetailRow(
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             val expiryLabel = advisory.expiresMillis?.takeIf { it > 0L }?.let {
@@ -400,19 +424,21 @@ private fun AdvisoryDetailRow(
                 val inspectLabel = stringResource(R.string.advisory_inspect_hour)
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                         .clip(CircleShape)
                         .clickable(role = Role.Button) { onJumpToHour(peakIdx) }
                         .semantics(mergeDescendants = true) {
                             contentDescription = "$inspectLabel for ${advisory.title}"
                         }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
+                        .padding(end = 6.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
                         text = inspectLabel,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = accent,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }

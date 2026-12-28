@@ -5,12 +5,17 @@ import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
+import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
+import io.github.brunoalumn.skysplit.core.model.RadarFrame
+import io.github.brunoalumn.skysplit.core.model.RadarState
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
+import io.github.brunoalumn.skysplit.core.model.StormTrackInfo
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import java.util.Calendar
@@ -26,6 +31,7 @@ internal data class DebugDemoLaunchConfig(
     val stressHero: Boolean = false,
     val imperialDemo: Boolean = false,
     val expandPressure: Boolean = false,
+    val expandAdvisories: Boolean = false,
     val seedTailscale: Boolean = false,
     val targetTab: SkysplitTab? = null,
     val targetMetric: MetricKind? = null,
@@ -101,6 +107,87 @@ internal object DebugDemoSeeding {
         latitude = 44.9778,
         longitude = -93.2650,
         timeZoneId = "America/Chicago",
+    )
+
+    val ROCHESTER_MN: City = City(
+        id = "us-rochester-mn-demo",
+        name = "Rochester",
+        region = "Minnesota",
+        country = "United States",
+        countryCode = "US",
+        latitude = 44.0121,
+        longitude = -92.4802,
+        timeZoneId = "America/Chicago",
+    )
+
+    val DULUTH_MN: City = City(
+        id = "us-duluth-mn-demo",
+        name = "Duluth",
+        region = "Minnesota",
+        country = "United States",
+        countryCode = "US",
+        latitude = 46.7867,
+        longitude = -92.1005,
+        timeZoneId = "America/Chicago",
+    )
+
+    const val DEMO_RADAR_HOST: String = "https://demo.rainviewer.invalid"
+
+    /**
+     * Builds a deterministic Imperial `12h` Radar timeline anchored to [nowMillis] (13 past scans
+     * over -2h + 3 forecast scans through +30m, paused on live "Now"), paired with `42 mph NW`
+     * wind (`18.78 m/s`, `315°`), a NE-moving storm track (`25 mph`), and approaching-rain nowcast.
+     */
+    fun buildImperialRadarState(nowMillis: Long): RadarState {
+        val tenMinSec = 600L
+        val latestPastSec = (nowMillis / 1000L / tenMinSec) * tenMinSec
+        val frames = buildList(16) {
+            for (step in -12..0) {
+                val ep = latestPastSec + step * tenMinSec
+                add(RadarFrame(epochSeconds = ep, path = "/v2/radar/demo_p_${step + 12}", isForecast = false))
+            }
+            for (step in 1..3) {
+                val ep = latestPastSec + step * tenMinSec
+                add(RadarFrame(epochSeconds = ep, path = "/v2/radar/demo_f_$step", isForecast = true))
+            }
+        }
+        return RadarState(
+            host = DEMO_RADAR_HOST,
+            frames = frames,
+            activeFrameIndex = 12,
+            isPlaying = false,
+            playbackSpeed = 1,
+            showWindOverlay = true,
+            showRangeRings = true,
+            showCityPins = true,
+            isLoading = false,
+            errorMessage = null,
+            windSpeedMs = 18.78, // 42 mph
+            windDirectionDeg = 315.0, // NW
+            stormTrack = StormTrackInfo(
+                bearingToDegrees = 55.0, // NE
+                speedMs = 11.18, // 25 mph
+            ),
+            radarNowcastStartMillis = nowMillis + 25L * 60_000L,
+            radarNowcastPeakMmH = 6.2,
+            tileVersion = 1,
+        )
+    }
+
+    /** Companion nearby cities & glances so Imperial Radar city pins render realistically. */
+    fun buildImperialRadarGlances(nowMillis: Long): Map<String, CityGlance> = mapOf(
+        ROCHESTER_MN.id to CityGlance(
+            cityId = ROCHESTER_MN.id,
+            temperatureC = -25.0, // -13°F
+            agreement = AgreementLevel.HIGH,
+            fetchedAtMillis = nowMillis,
+        ),
+        DULUTH_MN.id to CityGlance(
+            cityId = DULUTH_MN.id,
+            temperatureC = -30.5, // -23°F
+            agreement = AgreementLevel.MEDIUM,
+            fetchedAtMillis = nowMillis,
+        ),
     )
 
     /**

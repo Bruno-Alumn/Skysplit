@@ -150,6 +150,7 @@ fun SkysplitApp(
     isTabletop: Boolean = false,
     demoAccuracyScrubIndex: Int? = null,
     demoExpandPressure: Boolean = false,
+    demoExpandAdvisories: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val backdrop = rememberOptionalGlassBackdrop()
@@ -223,6 +224,7 @@ fun SkysplitApp(
                                 actions = actions,
                                 posture = postureState,
                                 demoExpandPressure = demoExpandPressure,
+                                demoExpandAdvisories = demoExpandAdvisories,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(start = sideRailInset),

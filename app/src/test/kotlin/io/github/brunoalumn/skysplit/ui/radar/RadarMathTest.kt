@@ -871,4 +871,103 @@ class RadarMathTest {
             ),
         )
     }
+
+    @Test
+    fun `piecewise scrubber layout, 12h endpoint clocks, and Imperial Minneapolis rings align cleanly`() {
+        // 1. Piecewise linear scrubber caps past segment at 0.63 when forecast frames exist and round-trips every frame
+        val count = 16
+        val latestPast = 12
+        val nowFrac = RadarMath.scrubberTrackFraction(latestPast, count, latestPast, hasForecast = true)
+        assertEquals(RadarMath.MAX_SCRUBBER_PAST_FRACTION, nowFrac, 1e-4f)
+        for (i in 0 until count) {
+            val frac = RadarMath.scrubberTrackFraction(i, count, latestPast, hasForecast = true)
+            assertEquals(
+                i,
+                RadarMath.scrubberFrameIndexForFraction(frac, count, latestPast, hasForecast = true),
+                "Piecewise scrubber must round-trip frame $i",
+            )
+        }
+        // Without forecast frames, track stays uniform linear
+        assertEquals(
+            0.5f,
+            RadarMath.scrubberTrackFraction(6, frameCount = 13, latestPastIndex = 12, hasForecast = false),
+            1e-4f,
+        )
+
+        // 2. Endpoint 12h clock uses non-breaking space before AM/PM; 24h stays HH:mm
+        val noonUtcSec = 1_797_940_800L // 12:00 UTC
+        val clock12 = RadarMath.formatScrubberEndpointClock(noonUtcSec, "UTC", use24Hour = false)
+        assertTrue(clock12.contains("\u00A0"), "Expected non-breaking space before meridiem in: $clock12")
+        assertEquals("12:00", RadarMath.formatScrubberEndpointClock(noonUtcSec, "UTC", use24Hour = true))
+
+        // 3. Adaptive label tier selects Tier 0 on wide tracks, Tier 1 (clock-only) on phone, Tier 2 on ultra-narrow
+        val tiers = listOf(210f to 220f, 130f to 135f, 65f to 80f)
+        assertEquals(
+            0,
+            RadarMath.selectScrubberLabelTier(
+                trackWidthPx = 800f,
+                nowFraction = 0.63f,
+                hasForecast = true,
+                tierWidthsPx = tiers,
+                nowLabelWidthPx = 64f,
+                minGapPx = 16f,
+            ),
+        )
+        assertEquals(
+            1,
+            RadarMath.selectScrubberLabelTier(
+                trackWidthPx = 560f,
+                nowFraction = 0.63f,
+                hasForecast = true,
+                tierWidthsPx = tiers,
+                nowLabelWidthPx = 64f,
+                minGapPx = 16f,
+            ),
+        )
+        assertEquals(
+            2,
+            RadarMath.selectScrubberLabelTier(
+                trackWidthPx = 280f,
+                nowFraction = 0.63f,
+                hasForecast = true,
+                tierWidthsPx = tiers,
+                nowLabelWidthPx = 64f,
+                minGapPx = 16f,
+            ),
+        )
+
+        // 4. Imperial Minneapolis zoom 7 rings pick 30 mi / 60 mi and 42 mph NW formats with zero km/mm
+        val mplsRings = RadarMath.computeRangeRings(
+            latitude = 44.9778,
+            zoom = 7.0,
+            tileDrawSizePx = RadarMath.BASE_TILE_DP * 3f,
+            density = 3f,
+            useImperial = true,
+        )
+        assertNotNull(mplsRings)
+        assertEquals("30 mi", mplsRings!!.innerLabel)
+        assertEquals("60 mi", mplsRings.outerLabel)
+        assertEquals("42 mph NW", RadarMath.formatRadarHudWindLabel(18.78, 315.0, WindUnit.MPH))
+        assertEquals("2.0+", RadarMath.CALIBRATED_INTENSITY_STOPS.last().inPerHourLabel)
+
+        // 5. Right-edge endInsetPx keeps saved city pins from sliding underneath Maps right-edge control pills
+        val mpls = GeoPoint(44.9778, -93.2650)
+        val duluth = GeoPoint(46.7867, -92.1005)
+        val pinsNearRightControl = RadarMath.placeCityPins(
+            candidates = listOf(RadarCityPinCandidate("duluth", duluth, "Duluth")),
+            activeMarkerPoint = mpls,
+            center = mpls,
+            zoom = 7.0,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 2400f,
+            tileDrawSizePx = RadarMath.BASE_TILE_DP * 3f,
+            minSpacingX = 264f,
+            minSpacingY = 108f,
+            edgeInsetPx = 144f,
+            topInsetPx = 336f,
+            bottomInsetPx = 744f,
+            endInsetPx = 366f,
+        )
+        assertTrue(pinsNearRightControl.isEmpty(), "Pin overlapping right-edge control pills must be skipped: $pinsNearRightControl")
+    }
 }
