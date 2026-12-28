@@ -1219,6 +1219,7 @@ private fun RainApproachingChip(
     val rainHeadline = "${stringResource(R.string.rain_approaching)} $countdown"
     val spokenDetail = detail.replace(" · ", ", ")
     val fontScale = LocalDensity.current.fontScale
+    val glyphT = ((fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
     val detailLines = remember(detail, fontScale) {
         splitMiddotSeparatedLines(detail, fontScale)
     }
@@ -1243,7 +1244,7 @@ private fun RainApproachingChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            RainDropGlyph(color = colors.rainColor, filled = true, size = 14.dp)
+            RainDropGlyph(color = colors.rainColor, filled = true, size = (14f + 6f * glyphT).dp)
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = bindNonBreakingWeatherUnits(rainHeadline),
@@ -1274,7 +1275,7 @@ private fun RainApproachingChip(
                 color = colors.rainColor,
                 maxLines = 1,
             )
-            ChevronRightGlyph(color = colors.rainColor, size = 12.dp)
+            ChevronRightGlyph(color = colors.rainColor, size = (12f + 5f * glyphT).dp)
         }
     }
 }
@@ -1338,9 +1339,10 @@ private fun OfflineOrPartialBanner(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val statusDotSize = (6.5f + 3.5f * ((fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)).dp
                 Box(
                     modifier = Modifier
-                        .size(6.5.dp)
+                        .size(statusDotSize)
                         .clip(CircleShape)
                         .background(if (isError) colors.danger else colors.caution),
                 )

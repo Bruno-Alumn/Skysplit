@@ -280,18 +280,22 @@ internal data class AdvisoryContainerStyle(
     val accentRailWidthDp: Float,
     val verticalPaddingDp: Float,
     val headerRowGapDp: Float,
+    val warningGlyphDp: Float = 14f,
+    val chevronGlyphDp: Float = 12f,
 )
 
 /**
  * Resolves calm, typographic visual metrics for [SevereAdvisoryStrip].
- * Replaces heavy 4-sided alert boxes with a whisper tint, leading accent rail, and compact
- * vertical rhythm — especially lightened at `>= 1.5x` accessibility font scales.
+ * Replaces heavy 4-sided alert boxes with a whisper tint, leading accent rail, compact
+ * vertical rhythm, and proportionally scaled warning/disclosure glyphs across `1.0x–2.0x` font
+ * scales — especially lightened at `>= 1.5x` accessibility font scales.
  */
 internal fun resolveAdvisoryContainerStyle(
     isDark: Boolean,
     fontScale: Float,
 ): AdvisoryContainerStyle {
-    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale.coerceIn(1f, 2.2f) else 1f
+    val t = ((safeScale - 1f) / 1.0f).coerceIn(0f, 1f)
     val largeFont = safeScale >= 1.5f
     return AdvisoryContainerStyle(
         fillAlpha = when {
@@ -304,6 +308,8 @@ internal fun resolveAdvisoryContainerStyle(
         accentRailWidthDp = 2.5f,
         verticalPaddingDp = if (largeFont) 7f else 8f,
         headerRowGapDp = if (largeFont) 2f else 3f,
+        warningGlyphDp = 14f + 7f * t,
+        chevronGlyphDp = 12f + 6f * t,
     )
 }
 
@@ -389,7 +395,7 @@ fun SevereAdvisoryStrip(
         ) {
             WarningTriangleGlyph(
                 color = accent,
-                size = 14.dp,
+                size = containerStyle.warningGlyphDp.dp,
             )
             Column(
                 modifier = Modifier.weight(1f),
@@ -523,7 +529,7 @@ fun SevereAdvisoryStrip(
             ChevronDisclosureGlyph(
                 expanded = expanded,
                 color = accent,
-                size = 12.dp,
+                size = containerStyle.chevronGlyphDp.dp,
             )
         }
 

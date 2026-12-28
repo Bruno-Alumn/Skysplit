@@ -619,6 +619,7 @@ internal fun MinimalTextField(
         label = "minimalFieldLeadingTint",
     )
 
+    val density = LocalDensity.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -634,7 +635,7 @@ internal fun MinimalTextField(
             )
             .padding(start = 14.dp, end = if (trailing != null) 4.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (density.fontScale >= 1.5f) 12.dp else 10.dp),
     ) {
         if (leading != null) {
             CompositionLocalProvider(LocalContentColor provides leadingTint) {

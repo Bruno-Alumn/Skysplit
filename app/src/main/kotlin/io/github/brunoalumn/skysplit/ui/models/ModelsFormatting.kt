@@ -30,14 +30,64 @@ private val NON_BREAKING_WEATHER_UNIT_REGEX = Regex(
     """(?<=\d) (?=(?:(?:AM|PM|am|pm|mph|km/h|m/s|kt|inHg|hPa|mmHg|in|mm|cm|h|m|ms|pts?)\b|µg/m³))""",
 )
 
+private val NON_BREAKING_WEATHER_LABEL_VALUE_REGEX = Regex(
+    """(\b(?:Gusts|gusts|Wind chill|wind chill|Feels like|feels like|Peak|peak|Rain|rain|Snow|snow|Wind|wind|Median|median|UV|PM2\.5|PM10|NO₂|O₃|AQI|[HL])) (?=[\u2066\u2212+\-~±≤≥]?\d)""",
+)
+
 /**
- * Replaces the ASCII space between a trailing digit and a 12h meridiem (`AM`/`PM`) or weather unit
- * (`mph`, `inHg`, `in`, `mm`, `km/h`, `hPa`, `h`, etc.) with a non-breaking space (`\u00A0`) so
- * wrapped UI copy never strands `PM` or a unit symbol on its own line at 360dp 2.0x font scale.
+ * Replaces the ASCII space between:
+ * 1. A trailing digit and a 12h meridiem (`AM`/`PM`) or weather unit (`mph`, `inHg`, `in`, `mm`,
+ *    `km/h`, `hPa`, `h`, etc.), AND
+ * 2. Short weather labels (`Gusts`, `gusts`, `Wind chill`, `Feels like`, `Peak`, `Rain`, `Snow`,
+ *    `Wind`, `Median`, `UV`, `PM2.5`, `H`, `L`, etc.) and their immediately following numeric value
+ * with a non-breaking space (`\u00A0`) so wrapped UI copy never orphans numeric units like `58 mph`
+ * or `−28°` alone on a second line in narrow foldable panes or at 360dp 2.0x font scale.
  */
 internal fun bindNonBreakingWeatherUnits(text: String): String {
     if (text.isEmpty() || !text.contains(' ')) return text
-    return NON_BREAKING_WEATHER_UNIT_REGEX.replace(text, "\u00A0")
+    val unitsBound = NON_BREAKING_WEATHER_UNIT_REGEX.replace(text, "\u00A0")
+    return NON_BREAKING_WEATHER_LABEL_VALUE_REGEX.replace(unitsBound, "$1\u00A0")
+}
+
+/**
+ * Packs middot-separated metadata segments (such as hero `H/L · N models · Gusts 58 mph`) into
+ * clean lines for a given [availableWidthDp] and [fontScale]:
+ * - Always binds weather labels & units with non-breaking spaces via [bindNonBreakingWeatherUnits].
+ * - At `>= 1.5x` font scale, stacks segments onto separate separator-free lines.
+ * - Below `1.5x`, joins segments on the same line with [separator] while wrapping any segment that
+ *   would overflow [availableWidthDp] cleanly onto the next line with zero dangling trailing middot
+ *   and zero orphaned numeric units.
+ */
+internal fun formatWidthAwareMetadataLines(
+    parts: List<String>,
+    availableWidthDp: Float,
+    fontScale: Float,
+    separator: String = "  ·  ",
+    stackThreshold: Float = 1.5f,
+    approxCharWidthDp: Float = 6.6f,
+): List<String> {
+    val bound = parts.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        .map(::bindNonBreakingWeatherUnits)
+    if (bound.isEmpty()) return emptyList()
+    if (bound.size == 1) return bound
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    if (safeScale >= stackThreshold) return bound
+    val safeWidthDp = if (availableWidthDp.isFinite() && availableWidthDp > 0f) availableWidthDp else 360f
+    val charBudget = (safeWidthDp / (approxCharWidthDp * safeScale)).toInt().coerceAtLeast(16)
+
+    val lines = ArrayList<String>(bound.size)
+    var current = bound[0]
+    for (i in 1 until bound.size) {
+        val next = bound[i]
+        if (current.length + separator.length + next.length <= charBudget) {
+            current = "$current$separator$next"
+        } else {
+            lines.add(current)
+            current = next
+        }
+    }
+    lines.add(current)
+    return lines
 }
 
 /**

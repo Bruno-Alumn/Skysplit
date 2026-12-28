@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -214,7 +215,7 @@ private fun IdleConsensusHero(
                     "Matches median"
                 }
                 Text(
-                    text = badgeText,
+                    text = bindNonBreakingWeatherUnits(badgeText),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                     color = colors.softInk,
                     maxLines = 1,
@@ -311,25 +312,25 @@ private fun IdleConsensusHero(
             }
         }
 
-        // Today H / L and model range subtitle (with natural TalkBack phrasing)
-        val highLowLine = buildString {
-            val hi = today?.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
-            val lo = today?.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
-            if (hi != null && lo != null) {
-                append("H $hi · L $lo")
-            }
-            val tempEnv = current?.temperatureC
-            if (tempEnv != null && tempEnv.count >= 2) {
-                if (isNotEmpty()) append("  ·  ")
-                append(
-                    "${Formatters.formatCount(tempEnv.count, "model", "models")}: " +
-                        formatTemperatureRange(tempEnv.min, tempEnv.max, settings.tempUnit, 1),
-                )
-            }
-            if (metric == MetricKind.WIND) {
-                current?.windGustsMs?.median?.let { gustMs ->
-                    if (isNotEmpty()) append("  ·  ")
-                    append("Gusts ${formatMetricValue(gustMs, MetricKind.WIND, settings)}")
+        // Today H / L and model range subtitle (with natural TalkBack phrasing, non-breaking gusts & zero dangling middots)
+        val highLowParts = remember(today, current, metric, settings) {
+            buildList(3) {
+                val hi = today?.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
+                val lo = today?.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
+                if (hi != null && lo != null) {
+                    add("H $hi · L $lo")
+                }
+                val tempEnv = current?.temperatureC
+                if (tempEnv != null && tempEnv.count >= 2) {
+                    add(
+                        "${Formatters.formatCount(tempEnv.count, "model", "models")}: " +
+                            formatTemperatureRange(tempEnv.min, tempEnv.max, settings.tempUnit, 1),
+                    )
+                }
+                if (metric == MetricKind.WIND) {
+                    current?.windGustsMs?.median?.let { gustMs ->
+                        add("Gusts ${formatMetricValue(gustMs, MetricKind.WIND, settings)}")
+                    }
                 }
             }
         }
@@ -342,19 +343,35 @@ private fun IdleConsensusHero(
                 settings = settings,
             )
         }
-        if (highLowLine.isNotEmpty()) {
-            Text(
-                text = bindNonBreakingWeatherUnits(highLowLine),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.softInk,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.semantics {
-                    if (highLowSpoken.isNotEmpty()) {
-                        contentDescription = highLowSpoken
+        if (highLowParts.isNotEmpty()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics(mergeDescendants = true) {
+                        if (highLowSpoken.isNotEmpty()) {
+                            contentDescription = highLowSpoken
+                        }
+                    },
+            ) {
+                val subtitleLines = remember(highLowParts, maxWidth, density.fontScale) {
+                    formatWidthAwareMetadataLines(
+                        parts = highLowParts,
+                        availableWidthDp = maxWidth.value,
+                        fontScale = density.fontScale,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    subtitleLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.softInk,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
-                },
-            )
+                }
+            }
         }
 
         // Compact per-model value row for active metric (tap any model to compare against consensus)
@@ -455,7 +472,8 @@ private fun AemetInlineKeyCta(
         verticalAlignment = if (stackTwoLines) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (stackTwoLines) 8.dp else 6.dp),
     ) {
-        val ctaGlyphSize = if (stackTwoLines) 16.dp else 13.dp
+        val glyphT = ((fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
+        val ctaGlyphSize = (13f + 5f * glyphT).dp
         Box(
             modifier = Modifier.padding(top = if (stackTwoLines) 5.dp else 0.dp),
         ) {
@@ -588,9 +606,10 @@ private fun PinnedScrubReadout(
                         maxLines = 1,
                         softWrap = false,
                     )
+                    val closeT = ((fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
                     CloseGlyph(
                         color = colors.softInk,
-                        size = if (fontScale >= 1.5f) 13.dp else 11.dp,
+                        size = (11f + 5f * closeT).dp,
                     )
                 }
             }
@@ -619,7 +638,7 @@ private fun PinnedScrubReadout(
             ) {
                 if (spreadText != null) {
                     Text(
-                        text = spreadText,
+                        text = bindNonBreakingWeatherUnits(spreadText),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.softInk,
                         maxLines = 2,
@@ -667,7 +686,7 @@ private fun PinnedScrubReadout(
                         else -> contextNote.replace(" · ", ", ")
                     }
                     Text(
-                        text = contextNote,
+                        text = bindNonBreakingWeatherUnits(contextNote),
                         style = MaterialTheme.typography.labelSmall,
                         color = if (metric == MetricKind.RAIN && hour.rainyModelCount > 0) {
                             colors.rainColor
@@ -765,7 +784,7 @@ private fun FocusedModelDeltaStrip(
                         .background(modelColor),
                 )
                 Text(
-                    text = valueSummary,
+                    text = bindNonBreakingWeatherUnits(valueSummary),
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                     maxLines = 2,
@@ -798,8 +817,9 @@ private fun ModelValuesStrip(
     }
 
     val isLargeFont = fontScale >= 1.5f
-    val modelDotSize = if (isLargeFont) 8.dp else 6.5.dp
-    val innerSpacing = if (isLargeFont) 6.dp else 4.5.dp
+    val glyphT = ((fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
+    val modelDotSize = (6.5f + 3.5f * glyphT).dp
+    val innerSpacing = (4.5f + 2f * glyphT).dp
 
     FlowRow(
         modifier = Modifier
@@ -906,21 +926,24 @@ private fun AgreementBadge(
     prefix: String?,
 ) {
     val colors = LocalSkysplitColors.current
-    val isLargeFont = LocalDensity.current.fontScale >= 1.5f
+    val fontScale = LocalDensity.current.fontScale
+    val glyphT = ((fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
     val tint = colors.agreementColor(level)
     val label = agreementLabel(level)
-    val text = if (prefix != null) "$prefix · $label" else "$label ${stringResource(R.string.agreement_suffix)}"
+    val text = bindNonBreakingWeatherUnits(
+        if (prefix != null) "$prefix · $label" else "$label ${stringResource(R.string.agreement_suffix)}",
+    )
     val spoken = buildAgreementBadgeA11ySummary(level, prefix)
 
     Row(
         modifier = Modifier
             .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 7.dp else 5.dp),
+        horizontalArrangement = Arrangement.spacedBy((5f + 2.5f * glyphT).dp),
     ) {
         Box(
             modifier = Modifier
-                .size(if (isLargeFont) 8.dp else 6.5.dp)
+                .size((6.5f + 3.5f * glyphT).dp)
                 .clip(CircleShape)
                 .background(tint),
         )
@@ -1050,14 +1073,14 @@ private fun RainOutlookBadge(
         use24Hour = use24Hour,
     )
 
-    val isLargeFont = LocalDensity.current.fontScale >= 1.5f
+    val glyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
     Row(
         modifier = Modifier
             .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 6.dp else 4.dp),
+        horizontalArrangement = Arrangement.spacedBy((4f + 2.5f * glyphT).dp),
     ) {
-        RainDropGlyph(color = accent, filled = isWet, size = if (isLargeFont) 13.dp else 10.dp)
+        RainDropGlyph(color = accent, filled = isWet, size = (10f + 5f * glyphT).dp)
         Text(
             text = bindNonBreakingWeatherUnits(label),
             style = MaterialTheme.typography.labelSmall.copy(

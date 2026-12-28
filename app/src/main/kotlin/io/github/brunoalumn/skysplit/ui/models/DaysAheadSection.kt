@@ -232,6 +232,10 @@ private fun DayOutlookRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val glyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
+    val agreementDotSize = (7f + 3.5f * glyphT).dp
+    val rainDropSize = (10f + 5f * glyphT).dp
+    val chevronSize = (13f + 5f * glyphT).dp
     val dayName = if (isToday) "Today" else formatWeekday(day.startMillis, timeZoneId, short = true)
     val lowStr = day.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
     val highStr = day.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
@@ -284,7 +288,7 @@ private fun DayOutlookRow(
                     )
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(agreementDotSize)
                             .clip(CircleShape)
                             .background(agrColor),
                     )
@@ -297,12 +301,12 @@ private fun DayOutlookRow(
                     if (day.totalModelCount > 0) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             RainDropGlyph(
                                 color = if (hasRain) colors.rainColor else colors.strongLine,
                                 filled = hasRain,
-                                size = 10.dp,
+                                size = rainDropSize,
                             )
                             Text(
                                 text = "${day.rainyModelCount}/${day.totalModelCount}",
@@ -316,7 +320,7 @@ private fun DayOutlookRow(
                     ChevronDisclosureGlyph(
                         expanded = isExpanded,
                         color = if (isExpanded || isChartFocused) colors.ink else colors.strongLine,
-                        size = 13.dp,
+                        size = chevronSize,
                     )
                 }
             }
@@ -482,16 +486,19 @@ private fun DayExpandedEnvelopePanel(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val panelGlyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size((7f + 3.5f * panelGlyphT).dp)
                         .clip(CircleShape)
                         .background(colors.agreementColor(day.agreement)),
                 )
-                val summaryTitle = buildString {
-                    append("$dayFullName · ${agreementLabel(day.agreement)}")
-                    if (spreadText != null) append(" · $spreadText")
-                }
+                val summaryTitle = bindNonBreakingWeatherUnits(
+                    buildString {
+                        append("$dayFullName · ${agreementLabel(day.agreement)}")
+                        if (spreadText != null) append(" · $spreadText")
+                    },
+                )
                 Text(
                     text = summaryTitle,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -887,6 +894,7 @@ private fun DayPrecipitationSplitBlock(
     precipUnit: PrecipUnit,
 ) {
     val colors = LocalSkysplitColors.current
+    val glyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
     val snowColor = if (colors.isDark) Color(0xFF9ACCF8) else Color(0xFF5D92C2)
     val snowHatchColor = if (colors.isDark) Color(0xFF0A0D12).copy(alpha = 0.42f) else Color.White.copy(alpha = 0.55f)
 
@@ -895,7 +903,7 @@ private fun DayPrecipitationSplitBlock(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            RainDropGlyph(color = colors.softInk, filled = false, size = 11.dp)
+            RainDropGlyph(color = colors.softInk, filled = false, size = (11f + 5f * glyphT).dp)
             val dryText = when {
                 day.totalModelCount <= 0 -> "Dry"
                 day.totalModelCount == 1 -> "1 model dry"
@@ -957,7 +965,7 @@ private fun DayPrecipitationSplitBlock(
                 modifier = Modifier.padding(end = 10.dp),
             )
             Text(
-                text = if (rangeText != null) "$totalText $rangeText" else totalText,
+                text = bindNonBreakingWeatherUnits(if (rangeText != null) "$totalText $rangeText" else totalText),
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
                 maxLines = 2,
@@ -1013,21 +1021,22 @@ private fun DayPrecipitationSplitBlock(
             }
         }
 
+        val legendDotSize = (6f + 3f * glyphT).dp
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             if (rainText != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(colors.rainColor))
-                    Text(text = rainText, style = MaterialTheme.typography.labelSmall, color = colors.softInk)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(modifier = Modifier.size(legendDotSize).clip(CircleShape).background(colors.rainColor))
+                    Text(text = bindNonBreakingWeatherUnits(rainText), style = MaterialTheme.typography.labelSmall, color = colors.softInk)
                 }
             }
             if (snowText != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).background(snowColor))
-                    Text(text = snowText, style = MaterialTheme.typography.labelSmall, color = colors.softInk)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Box(modifier = Modifier.size(legendDotSize).clip(RoundedCornerShape(1.5.dp)).background(snowColor))
+                    Text(text = bindNonBreakingWeatherUnits(snowText), style = MaterialTheme.typography.labelSmall, color = colors.softInk)
                 }
             }
             if (medianMm < 0.05 && rangeText != null) {
@@ -1047,18 +1056,19 @@ private fun DayModelPill(
     settings: AppSettings,
 ) {
     val colors = LocalSkysplitColors.current
+    val glyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
     val lo = summary.lowTempC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
     val hi = summary.highTempC?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
-    val rainPart = summary.totalPrecipMm?.takeIf { it >= 0.1 }?.let { formatDayAccum(it, settings.precipUnit) }
+    val rainPart = summary.totalPrecipMm?.takeIf { it >= 0.1 }?.let { bindNonBreakingWeatherUnits(formatDayAccum(it, settings.precipUnit)) }
 
     Row(
         modifier = Modifier.padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+        horizontalArrangement = Arrangement.spacedBy((4.5f + 1.5f * glyphT).dp),
     ) {
         Box(
             modifier = Modifier
-                .size(6.dp)
+                .size((6f + 3f * glyphT).dp)
                 .clip(CircleShape)
                 .background(colors.modelColor(summary.model)),
         )

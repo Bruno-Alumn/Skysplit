@@ -289,4 +289,35 @@ class AccuracyScrubAndAemetCtaTest {
         assertTrue(shouldStackAemetInlineCta(1.75f))
         assertTrue(shouldStackAemetInlineCta(2.0f))
     }
+
+    @Test
+    fun `resolveAccuracyGlyphMetrics scales leaderboard, leader, mesh, trend dots and action icons cleanly at 2x`() {
+        val m1x = resolveAccuracyGlyphMetrics(1.0f)
+        val m15x = resolveAccuracyGlyphMetrics(1.5f)
+        val m2x = resolveAccuracyGlyphMetrics(2.0f)
+        val mExtreme = resolveAccuracyGlyphMetrics(3.0f)
+        val mNaN = resolveAccuracyGlyphMetrics(Float.NaN)
+
+        // 1.0x preserves refined baseline geometry
+        assertEquals(6f, m1x.meshDotDp, 1e-4f)
+        assertEquals(14f, m1x.headerActionGlyphDp, 1e-4f)
+        assertEquals(8.5f, m1x.leaderDotDp, 1e-4f)
+        assertEquals(8.5f, m1x.leaderboardDotDp, 1e-4f)
+        assertEquals(6.5f, m1x.trendLegendDotDp, 1e-4f)
+        assertEquals(11f, m1x.trendClearGlyphDp, 1e-4f)
+
+        // 2.0x scales proportionally without oversized clutter
+        assertEquals(9.5f, m2x.meshDotDp, 1e-4f)
+        assertEquals(20f, m2x.headerActionGlyphDp, 1e-4f)
+        assertEquals(12.5f, m2x.leaderDotDp, 1e-4f)
+        assertEquals(12.5f, m2x.leaderboardDotDp, 1e-4f)
+        assertEquals(10f, m2x.trendLegendDotDp, 1e-4f)
+        assertEquals(16f, m2x.trendClearGlyphDp, 1e-4f)
+        assertTrue(m2x.leaderboardDotDp > m15x.leaderboardDotDp && m15x.leaderboardDotDp > m1x.leaderboardDotDp)
+        assertTrue(m2x.trendLegendDotDp > m15x.trendLegendDotDp && m15x.trendLegendDotDp > m1x.trendLegendDotDp)
+
+        // Clamps safely at 2.0x ceiling and falls back to 1.0x on invalid scale
+        assertEquals(m2x, mExtreme)
+        assertEquals(m1x, mNaN)
+    }
 }

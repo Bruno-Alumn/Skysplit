@@ -184,6 +184,40 @@ internal data class AccuracySplitWeights(
     val rightWeight: Float,
 )
 
+@androidx.compose.runtime.Immutable
+internal data class AccuracyGlyphMetrics(
+    val meshDotDp: Float,
+    val headerActionGlyphDp: Float,
+    val leaderDotDp: Float,
+    val leaderboardDotDp: Float,
+    val scoreBarHeightDp: Float,
+    val trendLegendDotDp: Float,
+    val trendLegendGapDp: Float,
+    val trendClearGlyphDp: Float,
+    val tooltipDotDp: Float,
+)
+
+/**
+ * Pure proportional micro-glyph & dot sizing for [AccuracyTab] across `1.0x–2.0x` font scales so
+ * leaderboard/trend/leader/mesh dots and header action icons stay optically balanced beside scaled
+ * text without crowding narrow phones or unfolded foldables.
+ */
+internal fun resolveAccuracyGlyphMetrics(fontScale: Float): AccuracyGlyphMetrics {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale.coerceIn(1f, 2.2f) else 1f
+    val t = ((safeScale - 1f) / 1.0f).coerceIn(0f, 1f)
+    return AccuracyGlyphMetrics(
+        meshDotDp = 6f + 3.5f * t,
+        headerActionGlyphDp = 14f + 6f * t,
+        leaderDotDp = 8.5f + 4f * t,
+        leaderboardDotDp = 8.5f + 4f * t,
+        scoreBarHeightDp = 3.5f + 1.5f * t,
+        trendLegendDotDp = 6.5f + 3.5f * t,
+        trendLegendGapDp = 5f + 2f * t,
+        trendClearGlyphDp = 11f + 5f * t,
+        tooltipDotDp = 6f + 1.5f * t,
+    )
+}
+
 /**
  * Unfolded foldables and tablets (`LayoutPosture.WIDE_SPLIT`, `>= 600dp` including `701dp`) render
  * Accuracy as a balanced two-pane layout whenever leaderboard rows exist so the chart & summary sit
@@ -651,7 +685,9 @@ private fun AccuracyEditorialHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val glyphMetrics = remember(fontScale) { resolveAccuracyGlyphMetrics(fontScale) }
     val subtitleLines = remember(cityLabel, windowDays, fontScale) {
         formatWrappedMetadataLines(
             parts = listOf(cityLabel, "Last ${Formatters.formatCount(windowDays, "day", "days")}"),
@@ -692,18 +728,18 @@ private fun AccuracyEditorialHeader(
                         listOf("Tailscale accuracy mesh active")
                     }
                 }
-                val density = LocalDensity.current
-                val meshDotTopPad = ((with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() } - 6.dp) / 2f)
+                val meshDotSize = glyphMetrics.meshDotDp.dp
+                val meshDotTopPad = ((with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() } - meshDotSize) / 2f)
                     .coerceAtLeast(0.dp)
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(if (fontScale >= 1.5f) 8.dp else 6.dp),
                     verticalAlignment = Alignment.Top,
                     modifier = Modifier.semantics(mergeDescendants = true) {},
                 ) {
                     Box(
                         modifier = Modifier
                             .padding(top = meshDotTopPad)
-                            .size(6.dp)
+                            .size(meshDotSize)
                             .clip(CircleShape)
                             .background(colors.positive),
                     )
@@ -740,7 +776,7 @@ private fun AccuracyEditorialHeader(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ShareGlyph(color = colors.softInk, size = 14.dp)
+                            ShareGlyph(color = colors.softInk, size = glyphMetrics.headerActionGlyphDp.dp)
                             Text(
                                 text = "Export",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -796,7 +832,7 @@ private fun AccuracyEditorialHeader(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        RefreshGlyph(color = colors.softInk, size = 14.dp)
+                        RefreshGlyph(color = colors.softInk, size = glyphMetrics.headerActionGlyphDp.dp)
                         Text(
                             text = "Verify now",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
@@ -1108,7 +1144,9 @@ private fun AccuracyLeaderHighlight(
     settings: AppSettings,
 ) {
     val colors = LocalSkysplitColors.current
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val glyphMetrics = remember(fontScale) { resolveAccuracyGlyphMetrics(fontScale) }
     val metricPhrase = when (selectedMetric) {
         AccuracyMetric.OVERALL -> "overall"
         AccuracyMetric.TEMPERATURE -> "on temperature"
@@ -1162,13 +1200,17 @@ private fun AccuracyLeaderHighlight(
             .padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        val leaderDotSize = glyphMetrics.leaderDotDp.dp
+        val titleLineHeightDp = with(density) { MaterialTheme.typography.titleSmall.lineHeight.toDp() }
+        val leaderDotTopPad = ((titleLineHeightDp - leaderDotSize) / 2f).coerceAtLeast(0.dp)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (fontScale >= 1.5f) 10.dp else 8.dp),
+            verticalAlignment = Alignment.Top,
         ) {
             Box(
                 modifier = Modifier
-                    .size(8.5.dp)
+                    .padding(top = leaderDotTopPad)
+                    .size(leaderDotSize)
                     .clip(CircleShape)
                     .background(colors.modelColor(leader.model)),
             )
@@ -1244,6 +1286,7 @@ private fun AccuracyModelRow(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val glyphMetrics = remember(density.fontScale) { resolveAccuracyGlyphMetrics(density.fontScale) }
     val modelColor = colors.modelColor(score.model)
     val metricScore = score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }
     val normalizedBar = ((metricScore ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
@@ -1288,7 +1331,7 @@ private fun AccuracyModelRow(
                 )
                 Box(
                     modifier = Modifier
-                        .size(8.5.dp)
+                        .size(glyphMetrics.leaderboardDotDp.dp)
                         .clip(CircleShape)
                         .background(modelColor),
                 )
@@ -1317,7 +1360,7 @@ private fun AccuracyModelRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(3.5.dp)
+                .height(glyphMetrics.scoreBarHeightDp.dp)
                 .clip(CircleShape)
                 .background(colors.wash),
         ) {
@@ -1734,6 +1777,7 @@ private fun AccuracyTrendSparklineCard(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val glyphMetrics = remember(density.fontScale) { resolveAccuracyGlyphMetrics(density.fontScale) }
     val haptic = LocalHapticFeedback.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
@@ -1846,7 +1890,7 @@ private fun AccuracyTrendSparklineCard(
                             ),
                             color = colors.ink,
                         )
-                        CloseGlyph(color = colors.softInk, size = 11.dp)
+                        CloseGlyph(color = colors.softInk, size = glyphMetrics.trendClearGlyphDp.dp)
                     }
                 } else {
                     Text(
@@ -2183,12 +2227,12 @@ private fun AccuracyTrendSparklineCard(
                         ?: series.latestScore.takeIf { it.isFinite() }?.roundToInt()?.toString()
                         ?: "—"
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(glyphMetrics.trendLegendGapDp.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.5.dp)
+                                .size(glyphMetrics.trendLegendDotDp.dp)
                                 .clip(CircleShape)
                                 .background(dotColor),
                         )
@@ -2285,6 +2329,7 @@ private fun AccuracyTrendTooltipCard(
             )
         }
 
+        val tooltipGlyphMetrics = remember(fontScale) { resolveAccuracyGlyphMetrics(fontScale) }
         rows.forEach { row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2293,7 +2338,7 @@ private fun AccuracyTrendTooltipCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(tooltipGlyphMetrics.tooltipDotDp.dp)
                         .clip(CircleShape)
                         .background(colors.modelColor(row.model)),
                 )

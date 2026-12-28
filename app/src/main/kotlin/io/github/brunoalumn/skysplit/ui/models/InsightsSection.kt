@@ -127,7 +127,7 @@ fun InsightsSection(
         val splitDetail = if (split != null) {
             val hi = formatMetricValue(split.highestValue, split.metric, settings, compact = false)
             val lo = formatMetricValue(split.lowestValue, split.metric, settings, compact = false)
-            bindNonBreakingWeatherUnits("${split.highestModel.shortName} $hi vs ${split.lowestModel.shortName} $lo")
+            bindNonBreakingWeatherUnits("${split.highestModel.shortName}\u00A0$hi vs ${split.lowestModel.shortName}\u00A0$lo")
         } else {
             "Close agreement on ${metric.label.lowercase()} for 48\u00A0h"
         }
@@ -140,7 +140,7 @@ fun InsightsSection(
             use24Hour = use24Hour,
         )
 
-        val isLargeInsightFont = LocalDensity.current.fontScale >= 1.5f
+        val insightGlyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
         InsightRow(
             eyebrow = stringResource(R.string.biggest_split),
             headline = splitValue,
@@ -148,7 +148,7 @@ fun InsightsSection(
             spokenDescription = splitSpoken,
             isSelected = splitHourIndex != null && selectedGlobalHourIndex == splitHourIndex,
             enabled = splitHourIndex != null,
-            leadingGlyph = { SplitGlyph(color = colors.softInk, size = if (isLargeInsightFont) 18.dp else 14.dp) },
+            leadingGlyph = { SplitGlyph(color = colors.softInk, size = (14f + 6f * insightGlyphT).dp) },
             onClick = { splitHourIndex?.let(onJumpToHour) },
         )
 
@@ -265,7 +265,7 @@ private fun CustomOutdoorThresholdsCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = summary,
+                text = bindNonBreakingWeatherUnits(summary),
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.softInk,
                 maxLines = 2,
@@ -283,7 +283,8 @@ private fun CustomOutdoorThresholdsCard(
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                 )
-                ChevronDisclosureGlyph(expanded = expanded, color = colors.softInk, size = 12.dp)
+                val tuneGlyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
+                ChevronDisclosureGlyph(expanded = expanded, color = colors.softInk, size = (12f + 5f * tuneGlyphT).dp)
             }
         }
 
@@ -491,9 +492,12 @@ private fun OutdoorWindowInsightBlock(
     val triggerLabel = compactPresetTriggerLabel(selectedPreset)
     val useReflowHeader = density.fontScale >= 1.35f
     val isLargeFont = density.fontScale >= 1.5f
+    val glyphT = ((density.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
     val eyebrowLineHeightDp = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
-    val outdoorGlyphSize = if (isLargeFont) 18.dp else 14.dp
-    val accentDotSize = if (isLargeFont) 7.5.dp else 6.dp
+    val outdoorGlyphSize = (14f + 6f * glyphT).dp
+    val accentDotSize = (6f + 3.5f * glyphT).dp
+    val chevronDownSize = (11f + 5f * glyphT).dp
+    val chevronRightSize = (14f + 4f * glyphT).dp
     val glyphTopPad = if (isLargeFont) ((eyebrowLineHeightDp - outdoorGlyphSize) / 2f).coerceAtLeast(0.dp) else 0.dp
     val dotPlaceholderSp = with(density) { accentDotSize.toSp() }
     val inlineDotText = remember(eyebrow, accentDotColor) {
@@ -589,7 +593,7 @@ private fun OutdoorWindowInsightBlock(
                         )
                         ChevronDownGlyph(
                             color = if (isNonDefaultPreset) colors.ink else colors.softInk,
-                            size = if (isLargeFont) 14.dp else 11.dp,
+                            size = chevronDownSize,
                         )
                     }
                     OutdoorPresetDropdownMenu(
@@ -637,7 +641,7 @@ private fun OutdoorWindowInsightBlock(
                 if (enabled) {
                     ChevronRightGlyph(
                         color = if (isSelected) colors.ink else colors.strongLine,
-                        size = if (isLargeFont) 17.dp else 14.dp,
+                        size = chevronRightSize,
                     )
                 }
             }
@@ -854,9 +858,11 @@ private fun InsightRow(
     val density = LocalDensity.current
     val fontScale = density.fontScale
     val isLargeFont = fontScale >= 1.5f
+    val glyphT = ((fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
     val eyebrowLineHeightDp = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
-    val glyphTopPad = if (isLargeFont) ((eyebrowLineHeightDp - 18.dp) / 2f).coerceAtLeast(0.dp) else 0.dp
-    val accentDotSize = if (isLargeFont) 7.5.dp else 6.dp
+    val leadingGlyphSize = (14f + 6f * glyphT).dp
+    val glyphTopPad = if (isLargeFont) ((eyebrowLineHeightDp - leadingGlyphSize) / 2f).coerceAtLeast(0.dp) else 0.dp
+    val accentDotSize = (6f + 3.5f * glyphT).dp
     val dotTopPad = if (isLargeFont) ((eyebrowLineHeightDp - accentDotSize) / 2f).coerceAtLeast(0.dp) else 0.dp
 
     Row(
@@ -927,7 +933,7 @@ private fun InsightRow(
         if (enabled) {
             ChevronRightGlyph(
                 color = if (isSelected) colors.ink else colors.strongLine,
-                size = if (isLargeFont) 17.dp else 14.dp,
+                size = (14f + 4f * glyphT).dp,
             )
         }
     }

@@ -241,7 +241,7 @@ fun RainTimelineSection(
                 if (h != null) {
                     val label = "${formatClockTime(h.epochMillis, comparison.city.timeZoneId, use24Hour)} · ${h.rainyModelCount}/${h.rainReportingModelCount} rain"
                     Text(
-                        text = label,
+                        text = bindNonBreakingWeatherUnits(label),
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
                         maxLines = 2,
@@ -271,7 +271,8 @@ fun RainTimelineSection(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                RainDropGlyph(color = colors.softInk, filled = false, size = 13.dp)
+                val dryGlyphT = ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)
+                RainDropGlyph(color = colors.softInk, filled = false, size = (13f + 5f * dryGlyphT).dp)
                 Text(
                     text = dryText,
                     style = MaterialTheme.typography.bodyMedium,
@@ -434,6 +435,7 @@ private fun PrecipitationTotalsSplitBar(
             }
         }
 
+        val splitDotSize = (7f + 3f * ((LocalDensity.current.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)).dp
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -446,12 +448,12 @@ private fun PrecipitationTotalsSplitBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(splitDotSize)
                             .clip(CircleShape)
                             .background(colors.rainColor),
                     )
                     Text(
-                        text = rainText,
+                        text = bindNonBreakingWeatherUnits(rainText),
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
                     )
@@ -464,12 +466,12 @@ private fun PrecipitationTotalsSplitBar(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(splitDotSize)
                             .clip(RoundedCornerShape(1.5.dp))
                             .background(snowColor),
                     )
                     Text(
-                        text = snowText,
+                        text = bindNonBreakingWeatherUnits(snowText),
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
                     )
@@ -618,6 +620,7 @@ private fun RainStripsBlock(
                                 },
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val rowDotSize = (7f + 3f * ((density.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)).dp
                             Row(
                                 modifier = Modifier.width(labelColWidth),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -625,7 +628,7 @@ private fun RainStripsBlock(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(7.dp)
+                                        .size(rowDotSize)
                                         .clip(CircleShape)
                                         .background(colors.modelColor(row.model)),
                                 )

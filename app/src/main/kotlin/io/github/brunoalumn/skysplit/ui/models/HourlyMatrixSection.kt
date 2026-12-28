@@ -525,6 +525,7 @@ fun HourlyMatrixSection(
                     )
                 }
 
+                val matrixDotSize = (7f + 3f * ((density.fontScale.coerceIn(1f, 2f) - 1f)).coerceIn(0f, 1f)).dp
                 Row(
                     modifier = Modifier
                         .height(rowHeight)
@@ -534,7 +535,7 @@ fun HourlyMatrixSection(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(matrixDotSize)
                             .clip(CircleShape)
                             .background(colors.ink),
                     )
@@ -559,7 +560,7 @@ fun HourlyMatrixSection(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(matrixDotSize)
                                 .clip(CircleShape)
                                 .background(colors.modelColor(model)),
                         )

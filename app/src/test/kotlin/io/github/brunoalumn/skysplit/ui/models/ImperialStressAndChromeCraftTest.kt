@@ -191,13 +191,30 @@ class ImperialStressAndChromeCraftTest {
         assertTrue(light2x.verticalPaddingDp < light1x.verticalPaddingDp)
         assertTrue(dark2x.headerRowGapDp < dark1x.headerRowGapDp)
         assertTrue(light1x.accentRailWidthDp in 2f..3f)
+        assertEquals(14f, light1x.warningGlyphDp, 1e-4f)
+        assertEquals(21f, light2x.warningGlyphDp, 1e-4f)
+        assertEquals(12f, dark1x.chevronGlyphDp, 1e-4f)
+        assertEquals(18f, dark2x.chevronGlyphDp, 1e-4f)
+        assertEquals(light2x.warningGlyphDp, resolveAdvisoryContainerStyle(isDark = false, fontScale = 3.0f).warningGlyphDp, 1e-4f)
     }
 
     @Test
-    fun `bindNonBreakingWeatherUnits keeps 12h AM PM and Imperial units glued to digits across line wraps`() {
+    fun `bindNonBreakingWeatherUnits keeps 12h AM PM, weather labels, and Imperial units glued across foldable and 2x wraps`() {
         assertEquals(
-            "Wind chill \u221228° around 1\u00A0PM",
+            "Gusts\u00A058\u00A0mph",
+            bindNonBreakingWeatherUnits("Gusts 58 mph"),
+        )
+        assertEquals(
+            "From WSW (245°) · gusts\u00A058\u00A0mph",
+            bindNonBreakingWeatherUnits("From WSW (245°) · gusts 58 mph"),
+        )
+        assertEquals(
+            "Wind chill\u00A0\u221228° around 1\u00A0PM",
             bindNonBreakingWeatherUnits("Wind chill \u221228° around 1 PM"),
+        )
+        assertEquals(
+            "Feels like\u00A0104° around 3\u00A0PM",
+            bindNonBreakingWeatherUnits("Feels like 104° around 3 PM"),
         )
         assertEquals(
             "Until Mon 12:00\u00A0PM",
@@ -212,13 +229,62 @@ class ImperialStressAndChromeCraftTest {
             bindNonBreakingWeatherUnits("29.92 inHg · Up to 0.85 in/h · 6 h"),
         )
         assertEquals(
-            "Peak 8.4 12:00\u00A0PM · PM2.5 18.4\u00A0µg/m³",
+            "Peak\u00A08.4 12:00\u00A0PM · PM2.5\u00A018.4\u00A0µg/m³",
             bindNonBreakingWeatherUnits("Peak 8.4 12:00 PM · PM2.5 18.4 µg/m³"),
         )
-        // Prose words not preceded by a digit stay standard ASCII spaces
+        assertEquals(
+            "H\u00A014° · L\u00A0\u221218° · Rain\u00A00.85\u00A0in · Snow\u00A0~4.2\u00A0in",
+            bindNonBreakingWeatherUnits("H 14° · L \u221218° · Rain 0.85 in · Snow ~4.2 in"),
+        )
+        // Prose words not followed by a numeric value stay standard ASCII spaces
         assertEquals(
             "Rain in Minneapolis",
             bindNonBreakingWeatherUnits("Rain in Minneapolis"),
+        )
+    }
+
+    @Test
+    fun `formatWidthAwareMetadataLines keeps Gusts 58 mph atomic with zero dangling middots in 701dp foldable pane`() {
+        val heroParts = listOf(
+            "H 14° · L \u221218°",
+            "6 models: \u221220.2°–\u221215.7°",
+            "Gusts 58 mph",
+        )
+
+        // Narrow 701dp unfolded foldable left pane (~300dp content width) at 1.0x:
+        // wraps Gusts\u00A058\u00A0mph cleanly onto line 2 without orphaning `58 mph` or leaving a trailing middot
+        val foldableLines = formatWidthAwareMetadataLines(
+            parts = heroParts,
+            availableWidthDp = 300f,
+            fontScale = 1.0f,
+        )
+        assertEquals(2, foldableLines.size, "Expected clean 2-line wrap on 701dp foldable: $foldableLines")
+        assertEquals("H\u00A014° · L\u00A0\u221218°  ·  6 models: \u221220.2°–\u221215.7°", foldableLines[0])
+        assertEquals("Gusts\u00A058\u00A0mph", foldableLines[1])
+        assertTrue(foldableLines.none { it.endsWith("·") || it.startsWith("·") })
+
+        // Wide pane (~420dp at 1.0x) keeps all 3 segments on a single line with non-breaking gusts
+        val wideLines = formatWidthAwareMetadataLines(
+            parts = heroParts,
+            availableWidthDp = 420f,
+            fontScale = 1.0f,
+        )
+        assertEquals(1, wideLines.size)
+        assertTrue(wideLines[0].contains("Gusts\u00A058\u00A0mph"))
+
+        // 2.0x accessibility font scale stacks every segment cleanly with zero dangling middots
+        val scaled2x = formatWidthAwareMetadataLines(
+            parts = heroParts,
+            availableWidthDp = 324f,
+            fontScale = 2.0f,
+        )
+        assertEquals(
+            listOf(
+                "H\u00A014° · L\u00A0\u221218°",
+                "6 models: \u221220.2°–\u221215.7°",
+                "Gusts\u00A058\u00A0mph",
+            ),
+            scaled2x,
         )
     }
 

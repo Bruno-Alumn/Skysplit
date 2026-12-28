@@ -120,8 +120,18 @@ class SheetA11yLayoutTest {
         assertEquals(8f, m1x.activeDotDp, 1e-4f)
         assertEquals(6f, m1x.agreementDotDp, 1e-4f)
         assertEquals(16f, m1x.removeGlyphDp, 1e-4f)
+        assertEquals(18f, m1x.searchGlyphDp, 1e-4f)
+        assertEquals(16f, m1x.searchClearGlyphDp, 1e-4f)
+        assertEquals(16f, m1x.searchSpinnerDp, 1e-4f)
+        assertEquals(6.5f, m1x.errorDotDp, 1e-4f)
 
-        // 2.0x scales agreement dot, active dot, and remove X proportionally while fitting comfortably in 48dp target
+        // 2.0x scales search magnifier, clear X, agreement dot, active dot, and remove X proportionally while fitting comfortably in 48dp targets
+        assertEquals(24f, m2x.searchGlyphDp, 1e-4f)
+        assertEquals(22f, m2x.searchClearGlyphDp, 1e-4f)
+        assertEquals(20f, m2x.searchSpinnerDp, 1e-4f)
+        assertEquals(10f, m2x.errorDotDp, 1e-4f)
+        assertTrue(m2x.searchGlyphDp > m15x.searchGlyphDp && m15x.searchGlyphDp > m1x.searchGlyphDp)
+        assertTrue(m2x.searchClearGlyphDp > m15x.searchClearGlyphDp && m15x.searchClearGlyphDp > m1x.searchClearGlyphDp)
         assertTrue(m2x.agreementDotDp >= 10f && m2x.agreementDotDp <= 12f)
         assertTrue(m2x.removeGlyphDp >= 20f && m2x.removeGlyphDp <= 24f)
         assertTrue(m2x.activeDotDp >= 10f && m2x.activeDotDp <= 12f)

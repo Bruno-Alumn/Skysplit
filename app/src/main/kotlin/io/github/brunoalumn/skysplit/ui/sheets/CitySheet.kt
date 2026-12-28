@@ -170,7 +170,7 @@ fun CitySheet(
                 leading = {
                     SearchGlyph(
                         color = LocalContentColor.current,
-                        size = if (useStackedGlance) 20.dp else 18.dp,
+                        size = rowMetrics.searchGlyphDp.dp,
                     )
                 },
                 trailing = {
@@ -179,7 +179,7 @@ fun CitySheet(
                             CircularProgressIndicator(
                                 modifier = Modifier
                                     .padding(end = 8.dp)
-                                    .size(16.dp)
+                                    .size(rowMetrics.searchSpinnerDp.dp)
                                     .semantics { contentDescription = "Searching cities" },
                                 strokeWidth = 1.5.dp,
                                 color = colors.softInk,
@@ -196,7 +196,7 @@ fun CitySheet(
                             ) {
                                 CloseGlyph(
                                     color = colors.softInk,
-                                    size = if (useStackedGlance) 18.dp else 16.dp,
+                                    size = rowMetrics.searchClearGlyphDp.dp,
                                 )
                             }
                         }
@@ -361,7 +361,7 @@ fun CitySheet(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(6.5.dp)
+                                        .size(rowMetrics.errorDotDp.dp)
                                         .clip(CircleShape)
                                         .background(colors.danger),
                                 )
@@ -755,13 +755,17 @@ internal data class CitySheetRowMetrics(
     val removeGlyphDp: Float,
     val glanceItemSpacingDp: Float,
     val rainItemSpacingDp: Float,
+    val searchGlyphDp: Float = 18f,
+    val searchClearGlyphDp: Float = 16f,
+    val searchSpinnerDp: Float = 16f,
+    val errorDotDp: Float = 6.5f,
 )
 
 /**
- * Pure proportional glyph & gutter sizing for [CitySheet] rows across `1.0x–2.0x` font scales.
- * Unifies the leading indicator gutter across `Current location` and all saved-city rows so every
- * city name shares one razor-straight vertical left spine while scaling micro-glyphs cleanly
- * inside `>= 48dp` touch targets.
+ * Pure proportional glyph & gutter sizing for [CitySheet] rows and search chrome across
+ * `1.0x–2.0x` font scales. Unifies the leading indicator gutter across `Current location` and all
+ * saved-city rows so every city name shares one razor-straight vertical left spine while scaling
+ * search and row micro-glyphs cleanly inside `>= 48dp` touch targets.
  */
 internal fun resolveCitySheetRowMetrics(fontScale: Float): CitySheetRowMetrics {
     val safeScale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.2f) else 1f
@@ -776,6 +780,10 @@ internal fun resolveCitySheetRowMetrics(fontScale: Float): CitySheetRowMetrics {
         removeGlyphDp = 16f + 6f * t,
         glanceItemSpacingDp = 5f + 3f * t,
         rainItemSpacingDp = 3f + 2f * t,
+        searchGlyphDp = 18f + 6f * t,
+        searchClearGlyphDp = 16f + 6f * t,
+        searchSpinnerDp = 16f + 4f * t,
+        errorDotDp = 6.5f + 3.5f * t,
     )
 }
 
