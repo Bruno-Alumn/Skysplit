@@ -496,9 +496,11 @@ private struct ContrastBorderedCapsuleModifier: ViewModifier {
 
 /// Crisp minimalist segmented control styled to match Skysplit's monochrome typography
 /// while guaranteeing >= 44pt HIG touch targets without marshmallow pill bloat.
-/// When overflowing horizontally (e.g. AX3–AX5 Dynamic Type or narrow panes), remains smoothly
-/// scrollable with a calm, scroll-aware 4-stop leading/trailing edge-fade mask and zero hard-clipped
-/// characters, while staying completely unmasked and evenly centered whenever all items fit.
+/// On narrow compact widths (`horizontalSizeClass == .compact`) at `AX3–AX5`, 4-item metric
+/// selectors adapt into a balanced `2×2` grid inside one unified soft-wash container so every
+/// option stays immediately visible and tappable with zero clipping or horizontal scrolling.
+/// On iPad (including `AX5`) and standard iPhone sizes (`large`–`AX2`), stays a crisp single-row
+/// segmented bar, with a calm scroll-aware edge-fade mask if an unusually long bar ever overflows.
 struct IOSSegmentedBar<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
@@ -508,8 +510,38 @@ struct IOSSegmentedBar<Item: Hashable>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @ScaledMetric(relativeTo: .caption) private var compactHeight: CGFloat = 32
     @ScaledMetric(relativeTo: .footnote) private var regularHeight: CGFloat = 34
+
+    private var useAdaptiveTwoByTwoGrid: Bool {
+        !compact
+            && items.count == 4
+            && horizontalSizeClass == .compact
+            && dynamicTypeSize >= .accessibility3
+    }
+
+    private var thumbFill: Color {
+        if scheme == .dark {
+            return contrast == .increased ? Color(hex: 0x2A303B) : Color(hex: 0x22252B)
+        }
+        return Color.white
+    }
+
+    private var thumbBorder: Color {
+        if contrast == .increased {
+            return scheme == .dark ? Color.white.opacity(0.78) : Color.black.opacity(0.65)
+        }
+        return IOSTheme.hairline(scheme, contrast: contrast)
+    }
+
+    private var thumbBorderWidth: CGFloat {
+        contrast == .increased ? 1.25 : 0.5
+    }
+
+    private var inactiveInk: Color {
+        IOSTheme.secondaryInk(scheme, contrast: contrast)
+    }
 
     var body: some View {
         let radius: CGFloat = compact ? 7 : 9
@@ -522,7 +554,14 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         let trackBorder = IOSTheme.controlBorder(scheme, contrast: contrast)
         let trackBorderWidth: CGFloat = contrast == .increased ? 1.25 : 0
 
-        if adaptiveScroll {
+        if useAdaptiveTwoByTwoGrid {
+            adaptiveTwoByTwoGrid(
+                tileHeight: max(44, visualSegmentHeight),
+                trackFill: trackFill,
+                trackBorder: trackBorder,
+                trackBorderWidth: trackBorderWidth
+            )
+        } else if adaptiveScroll {
             ViewThatFits(in: .horizontal) {
                 segmentsRow(
                     radius: radius,
@@ -573,6 +612,77 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         }
     }
 
+    private func adaptiveTwoByTwoGrid(
+        tileHeight: CGFloat,
+        trackFill: Color,
+        trackBorder: Color,
+        trackBorderWidth: CGFloat
+    ) -> some View {
+        let tileRadius: CGFloat = 10
+        let containerPadding: CGFloat = 4
+        let containerRadius: CGFloat = tileRadius + containerPadding
+        let gridSpacing: CGFloat = 4
+        let rows: [[Item]] = [
+            Array(items.prefix(2)),
+            Array(items.dropFirst(2)),
+        ]
+
+        return VStack(spacing: gridSpacing) {
+            ForEach(rows.indices, id: \.self) { rowIndex in
+                HStack(spacing: gridSpacing) {
+                    ForEach(rows[rowIndex], id: \.self) { item in
+                        let isSelected = selection == item
+                        Button {
+                            withAnimation(.easeOut(duration: 0.16)) {
+                                selection = item
+                            }
+                        } label: {
+                            Text(title(item))
+                                .font(Font.footnote.weight(isSelected ? .semibold : .medium))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.78)
+                                .foregroundStyle(isSelected ? Color.primary : inactiveInk)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .frame(maxWidth: .infinity, minHeight: tileHeight)
+                                .background(
+                                    RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                                        .fill(isSelected ? thumbFill : Color.clear)
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: tileRadius, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? thumbBorder : Color.clear,
+                                            lineWidth: thumbBorderWidth
+                                        )
+                                )
+                                .shadow(
+                                    color: isSelected && scheme == .light ? Color.black.opacity(0.06) : .clear,
+                                    radius: 1.5,
+                                    y: 0.5
+                                )
+                                .contentShape(RoundedRectangle(cornerRadius: tileRadius, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .id(item)
+                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .padding(containerPadding)
+        .background(
+            RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
+                .fill(trackFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: containerRadius, style: .continuous)
+                .strokeBorder(trackBorder, lineWidth: trackBorderWidth)
+                .allowsHitTesting(false)
+        )
+    }
+
     private func segmentsRow(
         radius: CGFloat,
         trackRadius: CGFloat,
@@ -584,22 +694,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         trackBorder: Color,
         trackBorderWidth: CGFloat
     ) -> some View {
-        let thumbFill: Color = {
-            if scheme == .dark {
-                return contrast == .increased ? Color(hex: 0x2A303B) : Color(hex: 0x22252B)
-            }
-            return Color.white
-        }()
-        let thumbBorder: Color = {
-            if contrast == .increased {
-                return scheme == .dark ? Color.white.opacity(0.78) : Color.black.opacity(0.65)
-            }
-            return IOSTheme.hairline(scheme, contrast: contrast)
-        }()
-        let thumbBorderWidth: CGFloat = contrast == .increased ? 1.25 : 0.5
-        let inactiveInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-
-        return HStack(spacing: 2) {
+        HStack(spacing: 2) {
             ForEach(items, id: \.self) { item in
                 let isSelected = selection == item
                 Button {
