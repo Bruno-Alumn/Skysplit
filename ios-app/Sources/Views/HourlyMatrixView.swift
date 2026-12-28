@@ -165,18 +165,21 @@ private struct HourlyMatrixGridView: View {
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
-                .padding(.trailing, 14)
+                .padding(.trailing, 22)
             }
             .overlay(alignment: .trailing) {
+                let canvas = IOSTheme.background(scheme)
                 LinearGradient(
-                    colors: [
-                        IOSTheme.background(scheme).opacity(0),
-                        IOSTheme.background(scheme).opacity(0.92),
+                    stops: [
+                        .init(color: canvas.opacity(0.0), location: 0.0),
+                        .init(color: canvas.opacity(0.45), location: 0.50),
+                        .init(color: canvas.opacity(0.92), location: 0.85),
+                        .init(color: canvas, location: 1.0),
                     ],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
-                .frame(width: 16)
+                .frame(width: 24)
                 .allowsHitTesting(false)
             }
         }

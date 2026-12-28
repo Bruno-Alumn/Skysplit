@@ -11,6 +11,7 @@ struct SkysplitIOSApp: App {
     private let initialOpenSettings: Bool
     private let initialSettingsDestination: SettingsSyncSheet.Destination?
     private let initialOpenCities: Bool
+    private let initialCityQuery: String
     private let initialDemoScrollTarget: String?
 
     init() {
@@ -38,14 +39,31 @@ struct SkysplitIOSApp: App {
                 || args.contains("--settings-sync")
                 || env["SKYSPLIT_SHEET"] == "settings-sync"
         )
-        self.initialOpenSettings = openSettingsSync || (isDemo && (
+        let openSettingsHA = isDemo && (
+            args.contains("-settings-ha")
+                || args.contains("--settings-ha")
+                || env["SKYSPLIT_SHEET"] == "settings-ha"
+        )
+        self.initialOpenSettings = openSettingsSync || openSettingsHA || (isDemo && (
             args.contains("-settings")
                 || args.contains("--settings")
                 || env["SKYSPLIT_SHEET"] == "settings"
         ))
-        self.initialSettingsDestination = openSettingsSync ? .tailscaleSync : nil
+        self.initialSettingsDestination = openSettingsSync ? .tailscaleSync : (openSettingsHA ? .homeAssistant : nil)
+        let demoCityQuery: String = {
+            guard isDemo else { return "" }
+            if let idx = args.firstIndex(of: "-demo-city-query"), idx + 1 < args.count {
+                return args[idx + 1]
+            }
+            if let idx = args.firstIndex(of: "--demo-city-query"), idx + 1 < args.count {
+                return args[idx + 1]
+            }
+            return env["SKYSPLIT_DEMO_CITY_QUERY"] ?? ""
+        }()
+        self.initialCityQuery = demoCityQuery
         self.initialOpenCities = isDemo && (
-            args.contains("-cities")
+            !demoCityQuery.isEmpty
+                || args.contains("-cities")
                 || args.contains("--cities")
                 || env["SKYSPLIT_SHEET"] == "cities"
         )
@@ -58,6 +76,19 @@ struct SkysplitIOSApp: App {
                 || args.contains("--demo-no-aemet-key")
                 || env["SKYSPLIT_DEMO_NO_AEMET_KEY"] == "1"
         )
+        let demoAccuracyScrubIndex: Int? = {
+            guard isDemo else { return nil }
+            if let idx = args.firstIndex(of: "-demo-accuracy-scrub"), idx + 1 < args.count {
+                return Int(args[idx + 1])
+            }
+            if let idx = args.firstIndex(of: "--demo-accuracy-scrub"), idx + 1 < args.count {
+                return Int(args[idx + 1])
+            }
+            if let raw = env["SKYSPLIT_DEMO_ACCURACY_SCRUB"] {
+                return Int(raw)
+            }
+            return nil
+        }()
         let demoScrollTarget: String? = {
             guard isDemo else { return nil }
             if let idx = args.firstIndex(of: "-demo-scroll"), idx + 1 < args.count {
@@ -74,7 +105,8 @@ struct SkysplitIOSApp: App {
         let weatherStore = IOSWeatherStore(
             preferences: prefs,
             isDemo: isDemo,
-            demoNoAEMETKey: demoNoAEMETKey
+            demoNoAEMETKey: demoNoAEMETKey,
+            demoAccuracyScrubIndex: demoAccuracyScrubIndex
         )
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,
@@ -95,6 +127,7 @@ struct SkysplitIOSApp: App {
                 initialShowSettings: initialOpenSettings,
                 initialSettingsDestination: initialSettingsDestination,
                 initialShowCities: initialOpenCities,
+                initialCityQuery: initialCityQuery,
                 initialDemoScrollTarget: initialDemoScrollTarget
             )
                 .onAppear {

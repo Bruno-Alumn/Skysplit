@@ -17,7 +17,6 @@ struct SettingsSyncSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var path: [Destination]
@@ -66,6 +65,7 @@ struct SettingsSyncSheet: View {
                 sync.endDiscovery()
             }
         }
+        .tint(IOSTheme.accent(scheme))
         .pageSheetSizing()
     }
 
@@ -147,7 +147,7 @@ struct SettingsSyncSheet: View {
         } header: {
             Text("Sync & Integrations")
         } footer: {
-            Text("Sync saved cities, units, and 30-day accuracy across your devices, or connect Skysplit to Home Assistant on your private network.")
+            Text("Sync cities, units, and 30-day accuracy across devices, or connect Home Assistant on your private network.")
         }
     }
 
@@ -214,12 +214,7 @@ struct SettingsSyncSheet: View {
             .padding(.vertical, 4)
         }
         .listRowBackground(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(tint.opacity(scheme == .dark ? 0.14 : 0.09))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(tint.opacity(contrast == .increased ? 0.65 : 0.35), lineWidth: contrast == .increased ? 1 : 0.75)
-                )
+            tint.opacity(scheme == .dark ? 0.14 : 0.09)
         )
     }
 
@@ -296,6 +291,7 @@ private struct SettingsStatusBadge: View {
                 .accessibilityHidden(true)
             Text(text)
                 .font(.subheadline)
+                .monospacedDigit()
                 .foregroundStyle(textColor)
                 .lineLimit(1)
         }
@@ -318,7 +314,10 @@ private struct SettingsInputFrame: ViewModifier {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(IOSTheme.hairline(scheme, contrast: contrast), lineWidth: 0.75)
+                    .strokeBorder(
+                        contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
+                        lineWidth: 1
+                    )
             )
     }
 }
@@ -430,7 +429,7 @@ private struct TailscaleSyncDetailView: View {
             } header: {
                 Text("Encryption & Regional Keys")
             } footer: {
-                Text("Changes save automatically when you press Done or leave this screen.")
+                Text("Changes save automatically.")
             }
 
             Section("Devices") {

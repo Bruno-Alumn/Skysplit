@@ -179,6 +179,7 @@ final class IOSWeatherStore: ObservableObject {
 
     let scrubber = IOSScrubber()
     let radar: IOSRadarStore
+    @Published var demoAccuracyScrubIndex: Int?
     private(set) var isDemoMode = false
     private let demoNoAEMETKey: Bool
 
@@ -212,11 +213,13 @@ final class IOSWeatherStore: ObservableObject {
     init(
         preferences: Preferences = Preferences(),
         isDemo: Bool = false,
-        demoNoAEMETKey: Bool = false
+        demoNoAEMETKey: Bool = false,
+        demoAccuracyScrubIndex: Int? = nil
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
         self.demoNoAEMETKey = demoNoAEMETKey
+        self.demoAccuracyScrubIndex = isDemo ? demoAccuracyScrubIndex : nil
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
@@ -501,6 +504,7 @@ final class IOSWeatherStore: ObservableObject {
             scrubber.reset(clearModelFocus: true)
             selectedDayIndex = nil
             expandedDayIndex = nil
+            demoAccuracyScrubIndex = nil
             if isDemoMode {
                 seedDemoWeather(for: newCity)
             } else {

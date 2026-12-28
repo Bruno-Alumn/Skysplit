@@ -10,12 +10,17 @@ struct CitySearchSheet: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
-    @State private var query = ""
+    @State private var query: String
     @State private var results: [City] = []
     @State private var isSearching = false
     @State private var searchError: FetchFailure?
     @State private var searchTask: Task<Void, Never>?
     @State private var searchTracker = SearchGenerationTracker()
+
+    init(store: IOSWeatherStore, initialQuery: String = "") {
+        self.store = store
+        _query = State(initialValue: initialQuery)
+    }
 
     private var sanitizedQuery: String {
         ForecastAPI.sanitizeGeocodingQuery(query)
@@ -50,6 +55,11 @@ struct CitySearchSheet: View {
             .navigationTitle("Cities")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search city or town")
+            .onAppear {
+                if !query.isEmpty {
+                    scheduleSearch(query, immediate: true)
+                }
+            }
             .onChange(of: query) { _, next in
                 scheduleSearch(next)
             }
@@ -70,6 +80,7 @@ struct CitySearchSheet: View {
                 }
             }
         }
+        .tint(IOSTheme.accent(scheme))
         .pageSheetSizing()
     }
 
@@ -350,14 +361,14 @@ struct CitySearchSheet: View {
                             }
                             Spacer(minLength: 6)
                             if isAlreadySaved {
-                                Text("Saved")
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(IOSTheme.accent(scheme))
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule().fill(IOSTheme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.12))
-                                    )
+                                HStack(spacing: 4) {
+                                    Image(systemName: "checkmark")
+                                        .font(.caption2.weight(.semibold))
+                                        .accessibilityHidden(true)
+                                    Text("Saved")
+                                        .font(.caption.weight(.medium))
+                                }
+                                .foregroundStyle(IOSTheme.accent(scheme))
                             }
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

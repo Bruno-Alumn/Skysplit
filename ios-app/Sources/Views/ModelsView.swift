@@ -504,23 +504,13 @@ struct ModelsView: View {
         } label: {
             HStack(spacing: 4) {
                 Text(store.outdoorPreset.label)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.primary)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(
-                Capsule().fill(IOSTheme.subtleFill(scheme))
-            )
-            .overlay(
-                Capsule().strokeBorder(
-                    IOSTheme.hairline(scheme, contrast: contrast),
-                    lineWidth: contrast == .increased ? 1 : 0.5
-                )
-            )
+            .padding(.horizontal, 6)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
@@ -648,9 +638,9 @@ struct ModelsView: View {
     }
 }
 
-/// Wrapping flow chip strip observing `IOSScrubber` directly so tapping chips and dragging
-/// the chart immediately updates focused rings & scrubbed values with consistent `°`/units
-/// and zero mid-word clipping on any screen width.
+/// Borderless typographic model readouts directly on paper, matching Android & macOS parity.
+/// Renders a subtle tonal capsule only when a model is actively isolated/focused, while
+/// guaranteeing >= 44pt invisible touch targets and wrapping cleanly on every viewport width.
 private struct ModelChipsBar: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var scrubber: IOSScrubber
@@ -658,13 +648,19 @@ private struct ModelChipsBar: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let hour = scrubber.scrubbedHour ?? 0
-        WrappingFlowLayout(horizontalSpacing: 5, verticalSpacing: 0) {
+        let hasFocus = scrubber.focusedModelID != nil
+        WrappingFlowLayout(
+            horizontalSpacing: 12,
+            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? 2 : -10
+        ) {
             ForEach(store.applicableModels) { model in
                 let isEnabled = store.isModelEnabled(model.id)
-                let isFocused = scrubber.focusedModelID == model.id
+                let isFocused = isEnabled && scrubber.focusedModelID == model.id
+                let isDimmed = hasFocus && !isFocused
                 let currentValue = store.activeChartComparison?.sample(model.id, at: hour)?[store.metric]
                 let status = store.statuses[model.id]
                 let needsKeyAction: Bool = {
@@ -682,47 +678,59 @@ private struct ModelChipsBar: View {
                         store.toggleModel(model.id)
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 4.5) {
                         Circle()
-                            .fill(isEnabled ? model.color(scheme) : Color.secondary.opacity(0.35))
+                            .strokeBorder(model.color(scheme), lineWidth: 1.5)
+                            .background(Circle().fill(model.color(scheme).opacity(isEnabled ? 1 : 0)))
                             .frame(width: 6.5, height: 6.5)
                             .accessibilityHidden(true)
                         Text(model.shortName)
                             .font(.caption.weight(isFocused ? .semibold : .medium))
-                            .foregroundStyle(isEnabled ? .primary : .secondary)
+                            .foregroundStyle(isFocused ? .primary : .secondary)
                             .fixedSize(horizontal: true, vertical: false)
                         if let val = currentValue, val.isFinite, isEnabled {
                             Text(store.formatter.chipValue(val, metric: store.metric))
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()
-                                .foregroundStyle(isFocused ? .primary : .secondary)
+                                .foregroundStyle(.primary)
                                 .fixedSize(horizontal: true, vertical: false)
                         } else if case .needsKey = status {
                             Image(systemName: "key.fill")
-                                .font(.caption2)
+                                .font(.system(size: 9.5, weight: .medium))
                                 .foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
+                        } else if case .failed(.invalidKey) = status {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(IOSTheme.warning(scheme))
+                                .accessibilityHidden(true)
                         } else if case .loading = status {
                             ProgressView()
                                 .controlSize(.mini)
                         }
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .frame(minHeight: 30)
+                    .padding(.horizontal, isFocused ? 8 : 2)
+                    .padding(.vertical, 4)
                     .background(
                         Capsule()
-                            .fill(isFocused ? model.color(scheme).opacity(0.16) : IOSTheme.subtleFill(scheme))
+                            .fill(
+                                isFocused
+                                    ? model.color(scheme).opacity(scheme == .dark ? 0.20 : 0.12)
+                                    : Color.clear
+                            )
                     )
                     .overlay(
                         Capsule()
                             .strokeBorder(
-                                isFocused ? model.color(scheme) : IOSTheme.hairline(scheme, contrast: contrast),
-                                lineWidth: isFocused ? 1.2 : (contrast == .increased ? 1 : 0.5)
+                                isFocused
+                                    ? model.color(scheme).opacity(contrast == .increased ? 0.85 : (scheme == .dark ? 0.50 : 0.35))
+                                    : Color.clear,
+                                lineWidth: contrast == .increased ? 1.2 : 0.75
                             )
                     )
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
-                    .opacity(isEnabled ? 1.0 : 0.55)
+                    .opacity(!isEnabled ? 0.52 : (isDimmed ? 0.45 : 1.0))
                 }
                 .buttonStyle(.plain)
                 .contextMenu {
@@ -744,6 +752,7 @@ private struct ModelChipsBar: View {
                 .accessibilityAddTraits(isFocused ? .isSelected : [])
             }
         }
+        .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 0 : -6)
     }
 
     private func chipAccessibilityLabel(

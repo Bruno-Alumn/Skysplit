@@ -13,6 +13,7 @@ struct RootView: View {
     var initialShowSettings: Bool = false
     var initialSettingsDestination: SettingsSyncSheet.Destination? = nil
     var initialShowCities: Bool = false
+    var initialCityQuery: String = ""
     var initialDemoScrollTarget: String? = nil
 
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -20,9 +21,13 @@ struct RootView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
 
+    private struct SettingsSheetRequest: Identifiable {
+        let id = UUID()
+        let destination: SettingsSyncSheet.Destination?
+    }
+
     @State private var showCitiesSheet = false
-    @State private var showSettingsSheet = false
-    @State private var settingsInitialDestination: SettingsSyncSheet.Destination? = nil
+    @State private var settingsSheetRequest: SettingsSheetRequest? = nil
     @State private var showShareSheet = false
     @State private var hasAppliedInitialSheet = false
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
@@ -40,26 +45,27 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onAppear {
-            if !hasAppliedInitialSheet {
-                hasAppliedInitialSheet = true
-                if initialShowSettings {
-                    settingsInitialDestination = initialSettingsDestination
-                    showSettingsSheet = true
-                } else if initialShowCities {
-                    showCitiesSheet = true
-                }
+        .task {
+            guard !hasAppliedInitialSheet else { return }
+            hasAppliedInitialSheet = true
+            guard initialShowSettings || initialShowCities else { return }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            guard !Task.isCancelled else { return }
+            if initialShowSettings {
+                settingsSheetRequest = SettingsSheetRequest(destination: initialSettingsDestination)
+            } else if initialShowCities {
+                showCitiesSheet = true
             }
         }
         .sheet(isPresented: $showCitiesSheet) {
-            CitySearchSheet(store: store)
+            CitySearchSheet(store: store, initialQuery: initialCityQuery)
                 .pageSheetSizing()
         }
-        .sheet(isPresented: $showSettingsSheet) {
+        .sheet(item: $settingsSheetRequest) { request in
             SettingsSyncSheet(
                 store: store,
                 sync: sync,
-                initialDestination: settingsInitialDestination
+                initialDestination: request.destination
             )
             .pageSheetSizing()
         }
@@ -519,7 +525,6 @@ struct RootView: View {
     }
 
     private func openSettings(destination: SettingsSyncSheet.Destination? = nil) {
-        settingsInitialDestination = destination
-        showSettingsSheet = true
+        settingsSheetRequest = SettingsSheetRequest(destination: destination)
     }
 }
