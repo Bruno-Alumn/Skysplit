@@ -487,7 +487,7 @@ fun HourlyMatrixSection(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "$step h",
+                                    text = "$step\u00A0h",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                         fontFeatureSettings = "tnum",

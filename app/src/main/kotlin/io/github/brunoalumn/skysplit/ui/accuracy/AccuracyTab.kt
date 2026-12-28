@@ -49,8 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -95,6 +97,10 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.RefreshGlyph
 import io.github.brunoalumn.skysplit.ui.models.ShareGlyph
+import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
+import io.github.brunoalumn.skysplit.ui.models.formatWrappedMetadataLines
+import io.github.brunoalumn.skysplit.ui.models.splitMiddotSeparatedLines
+import io.github.brunoalumn.skysplit.ui.sheets.MinimalOutlineButton
 import io.github.brunoalumn.skysplit.ui.sheets.MinimalSwitch
 import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
 import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
@@ -273,12 +279,13 @@ fun AccuracyTab(
         ?: "Select a city"
     val windowDays = summary?.windowDays ?: 30
     val headline = summary?.headline?.trim().orEmpty()
-    val nextDueText = summary?.nextVerificationMillis?.let {
-        " · Next check ${formatShortTime(it, cityTimeZone, use24Hour)}"
-    }.orEmpty()
+    val nextDueLabel = summary?.nextVerificationMillis?.let {
+        "Next check ${formatShortTime(it, cityTimeZone, use24Hour)}"
+    }
+    val fontScale = LocalDensity.current.fontScale
     val bottomChromeClearance = resolveBottomChromeClearanceDp(
         usesSideRail = posture.usesSideRail,
-        fontScale = LocalDensity.current.fontScale,
+        fontScale = fontScale,
     ).dp
 
     if (useTwoPane) {
@@ -372,6 +379,7 @@ fun AccuracyTab(
                     }
 
                     if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.isNotEmpty()) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                         AccuracyTrendSparklineCard(
                             trend = filteredTrend,
                             selectedMetric = selectedMetric,
@@ -382,11 +390,24 @@ fun AccuracyTab(
 
                     if (!isWarming) {
                         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                        Text(
-                            text = "Verified automatically at 6h, 12h, and 24h lead times$nextDueText",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.softInk,
-                        )
+                        val footerLines = remember(nextDueLabel, fontScale) {
+                            formatWrappedMetadataLines(
+                                parts = listOfNotNull(
+                                    "Verified automatically at 6\u00A0h, 12\u00A0h, and 24\u00A0h lead times",
+                                    nextDueLabel,
+                                ),
+                                fontScale = fontScale,
+                            )
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            footerLines.forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = colors.softInk,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -431,13 +452,28 @@ fun AccuracyTab(
                         )
                         val rankedModelsCount = rankedEntries.count { it.isRankable }
                         if (!isWarming && rankedModelsCount > 0) {
-                            Text(
-                                text = "${selectedMetric.label} · ${Formatters.formatCount(rankedModelsCount, "model", "models")}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = colors.softInk,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
+                            val countLines = remember(selectedMetric, rankedModelsCount, fontScale) {
+                                formatWrappedMetadataLines(
+                                    parts = listOf(
+                                        selectedMetric.label,
+                                        Formatters.formatCount(rankedModelsCount, "model", "models"),
+                                    ),
+                                    fontScale = fontScale,
+                                )
+                            }
+                            Column(
+                                horizontalAlignment = if (countLines.size > 1) Alignment.Start else Alignment.End,
+                            ) {
+                                countLines.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.softInk,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -538,6 +574,7 @@ fun AccuracyTab(
             }
 
             if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.isNotEmpty()) {
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 AccuracyTrendSparklineCard(
                     trend = filteredTrend,
                     selectedMetric = selectedMetric,
@@ -554,6 +591,8 @@ fun AccuracyTab(
                         color = colors.softInk,
                         modifier = Modifier.semantics { heading() },
                     )
+                } else {
+                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 }
 
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -575,11 +614,24 @@ fun AccuracyTab(
 
             if (!isWarming) {
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                Text(
-                    text = "Verified automatically at 6h, 12h, and 24h lead times$nextDueText",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.softInk,
-                )
+                val footerLines = remember(nextDueLabel, fontScale) {
+                    formatWrappedMetadataLines(
+                        parts = listOfNotNull(
+                            "Verified automatically at 6\u00A0h, 12\u00A0h, and 24\u00A0h lead times",
+                            nextDueLabel,
+                        ),
+                        fontScale = fontScale,
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    footerLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.softInk,
+                        )
+                    }
+                }
             }
         }
     }
@@ -599,6 +651,13 @@ private fun AccuracyEditorialHeader(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
+    val subtitleLines = remember(cityLabel, windowDays, fontScale) {
+        formatWrappedMetadataLines(
+            parts = listOf(cityLabel, "Last ${Formatters.formatCount(windowDays, "day", "days")}"),
+            fontScale = fontScale,
+        )
+    }
     FlowRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -612,71 +671,83 @@ private fun AccuracyEditorialHeader(
                 color = colors.ink,
                 modifier = Modifier.semantics { heading() },
             )
-            Text(
-                text = "$cityLabel · Last ${Formatters.formatCount(windowDays, "day", "days")}",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.softInk,
-            )
+            subtitleLines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.softInk,
+                )
+            }
             if (isAccuracyMeshActive) {
-                val meshText = if (meshPeerCount > 0) {
-                    "Tailscale accuracy mesh · pooled with ${Formatters.formatCount(meshPeerCount, "peer", "peers")}"
-                } else {
-                    "Tailscale accuracy mesh active"
+                val meshLines = remember(meshPeerCount, fontScale) {
+                    if (meshPeerCount > 0) {
+                        formatWrappedMetadataLines(
+                            parts = listOf(
+                                "Tailscale accuracy mesh",
+                                "pooled with ${Formatters.formatCount(meshPeerCount, "peer", "peers")}",
+                            ),
+                            fontScale = fontScale,
+                        )
+                    } else {
+                        listOf("Tailscale accuracy mesh active")
+                    }
                 }
+                val density = LocalDensity.current
+                val meshDotTopPad = ((with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() } - 6.dp) / 2f)
+                    .coerceAtLeast(0.dp)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     modifier = Modifier.semantics(mergeDescendants = true) {},
                 ) {
                     Box(
                         modifier = Modifier
+                            .padding(top = meshDotTopPad)
                             .size(6.dp)
                             .clip(CircleShape)
                             .background(colors.positive),
                     )
-                    Text(
-                        text = meshText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.softInk,
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        meshLines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.softInk,
+                            )
+                        }
+                    }
                 }
             }
         }
 
         if (!isWarming || canExport) {
             var exportMenuExpanded by remember { mutableStateOf(false) }
-            // Calm, borderless tonal instrument actions (>= 48dp invisible hit targets, zero pill borders)
+            // Calm, borderless editorial instrument actions (>= 48dp hit targets, zero pill capsules)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 if (canExport) {
                     Box {
-                        Box(
+                        Row(
                             modifier = Modifier
                                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
                                 .clickable(role = Role.Button) { exportMenuExpanded = true }
-                                .semantics { contentDescription = "Export accuracy verification as CSV or JSON" },
-                            contentAlignment = Alignment.Center,
+                                .semantics { contentDescription = "Export accuracy verification as CSV or JSON" }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.wash)
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                ShareGlyph(color = colors.softInk, size = 13.dp)
-                                Text(
-                                    text = "Export",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
+                            ShareGlyph(color = colors.softInk, size = 14.dp)
+                            Text(
+                                text = "Export",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                         DropdownMenu(
                             expanded = exportMenuExpanded,
@@ -715,30 +786,24 @@ private fun AccuracyEditorialHeader(
 
                 // In warming state, AccuracyWarmingCard renders the single "Verify now" action.
                 if (!isWarming) {
-                    Box(
+                    Row(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable(role = Role.Button, onClick = onVerifyNow)
-                            .semantics { contentDescription = "Verify forecast accuracy now" },
-                        contentAlignment = Alignment.Center,
+                            .semantics { contentDescription = "Verify forecast accuracy now" }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(colors.wash)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RefreshGlyph(color = colors.softInk, size = 13.dp)
-                            Text(
-                                text = "Verify now",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = colors.ink,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
+                        RefreshGlyph(color = colors.softInk, size = 14.dp)
+                        Text(
+                            text = "Verify now",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -918,6 +983,7 @@ private fun AccuracyWarmingCard(
     onVerifyNow: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -932,25 +998,44 @@ private fun AccuracyWarmingCard(
                 modifier = Modifier.semantics { heading() },
             )
             Text(
-                text = "Skysplit verifies each model against observed weather at 6 h, 12 h, and 24 h lead times.",
+                text = "Skysplit verifies each model against observed weather at 6\u00A0h, 12\u00A0h, and 24\u00A0h lead times.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.softInk,
             )
             return@Column
         }
 
-        Text(
-            text = "Learning accuracy · $checksCompleted/$MIN_CHECKS_FOR_RANKING checks",
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = "tnum",
-            ),
-            color = colors.ink,
-            modifier = Modifier.semantics {
+        val warmingHeadingLines = remember(checksCompleted, fontScale) {
+            formatWrappedMetadataLines(
+                parts = listOf("Learning accuracy", "$checksCompleted/$MIN_CHECKS_FOR_RANKING checks"),
+                fontScale = fontScale,
+            )
+        }
+        Column(
+            modifier = Modifier.semantics(mergeDescendants = true) {
                 heading()
                 contentDescription = "Learning accuracy, $checksCompleted of $MIN_CHECKS_FOR_RANKING checks completed"
             },
-        )
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            warmingHeadingLines.forEachIndexed { idx, line ->
+                Text(
+                    text = line,
+                    style = if (idx == 0) {
+                        MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        )
+                    } else {
+                        MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        )
+                    },
+                    color = if (idx == 0) colors.ink else colors.softInk,
+                )
+            }
+        }
 
         // Minimalist progress bar
         val progress = (checksCompleted.toFloat() / MIN_CHECKS_FOR_RANKING.toFloat()).coerceIn(0f, 1f)
@@ -973,7 +1058,7 @@ private fun AccuracyWarmingCard(
         }
 
         Text(
-            text = "Skysplit snapshots each model's forecast and verifies it automatically against observed weather at 6 h, 12 h, and 24 h lead times.",
+            text = "Skysplit snapshots each model's forecast and verifies it automatically against observed weather at 6\u00A0h, 12\u00A0h, and 24\u00A0h lead times.",
             style = MaterialTheme.typography.bodySmall,
             color = colors.softInk,
         )
@@ -997,7 +1082,7 @@ private fun AccuracyWarmingCard(
             ) {
                 details.forEach { detail ->
                     Text(
-                        text = detail,
+                        text = bindNonBreakingWeatherUnits(detail),
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = colors.ink,
                         maxLines = 1,
@@ -1007,29 +1092,11 @@ private fun AccuracyWarmingCard(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clickable(role = Role.Button, onClick = onVerifyNow)
-                .semantics { contentDescription = "Verify forecast accuracy now" },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(colors.wash)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RefreshGlyph(color = colors.softInk, size = 13.dp)
-                Text(
-                    text = "Verify now",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                )
-            }
-        }
+        MinimalOutlineButton(
+            label = "Verify now",
+            onClick = onVerifyNow,
+            modifier = Modifier.semantics { contentDescription = "Verify forecast accuracy now" },
+        )
     }
 }
 
@@ -1041,6 +1108,7 @@ private fun AccuracyLeaderHighlight(
     settings: AppSettings,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     val metricPhrase = when (selectedMetric) {
         AccuracyMetric.OVERALL -> "overall"
         AccuracyMetric.TEMPERATURE -> "on temperature"
@@ -1050,11 +1118,16 @@ private fun AccuracyLeaderHighlight(
     val biasNote = resolveBiasNote(leader, selectedMetric, settings)
 
     val leadPts = leadMargin.takeIf { it.isFinite() }?.roundToInt() ?: 0
-    val subline = buildList {
-        add("+${Formatters.formatCount(leadPts, "pt", "pts")} ahead")
-        add(Formatters.formatCount(leader.sampleCount, "check", "checks"))
-        if (biasNote != null) add(biasNote)
-    }.joinToString(" · ")
+    val sublineParts = remember(leadPts, leader.sampleCount, biasNote, fontScale) {
+        formatWrappedMetadataLines(
+            parts = buildList {
+                add("+${Formatters.formatCount(leadPts, "pt", "pts")} ahead")
+                add(Formatters.formatCount(leader.sampleCount, "check", "checks"))
+                if (biasNote != null) add(biasNote)
+            },
+            fontScale = fontScale,
+        )
+    }
     val spokenLeader = buildString {
         append("${leader.model.displayName} leads $metricPhrase, ")
         append("${Formatters.formatCount(leadPts, "point", "points")} ahead across ")
@@ -1062,18 +1135,32 @@ private fun AccuracyLeaderHighlight(
         if (biasNote != null) append(". $biasNote")
     }
 
+    val shape = RoundedCornerShape(10.dp)
+    val accent = colors.positive
+    // Whisper semantic wash + leading accent rail (zero 4-sided card border)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.positive.copy(alpha = if (colors.isDark) 0.12f else 0.07f))
-            .border(0.75.dp, colors.positive.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+            .clip(shape)
+            .background(accent.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
+            .drawBehind {
+                val railW = 2.5.dp.toPx()
+                val insetY = 7.dp.toPx().coerceAtMost(size.height * 0.25f)
+                val railH = (size.height - insetY * 2f).coerceAtLeast(4f)
+                val railX = if (layoutDirection == LayoutDirection.Rtl) size.width - railW else 0f
+                drawRoundRect(
+                    color = accent.copy(alpha = if (colors.isDark) 0.85f else 0.78f),
+                    topLeft = Offset(railX, insetY),
+                    size = Size(railW, railH),
+                    cornerRadius = CornerRadius(railW / 2f, railW / 2f),
+                )
+            }
             .semantics(mergeDescendants = true) {
                 heading()
                 contentDescription = spokenLeader
             }
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1081,7 +1168,7 @@ private fun AccuracyLeaderHighlight(
         ) {
             Box(
                 modifier = Modifier
-                    .size(9.dp)
+                    .size(8.5.dp)
                     .clip(CircleShape)
                     .background(colors.modelColor(leader.model)),
             )
@@ -1091,11 +1178,15 @@ private fun AccuracyLeaderHighlight(
                 color = colors.ink,
             )
         }
-        Text(
-            text = subline,
-            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-            color = colors.softInk,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            sublineParts.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.softInk,
+                )
+            }
+        }
     }
 }
 
@@ -1270,23 +1361,30 @@ private fun AccuracyModelRow(
         ) {
             metricStats.forEach { stat ->
                 Text(
-                    text = stat,
+                    text = bindNonBreakingWeatherUnits(stat),
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
                 )
             }
         }
 
-        // Human-readable bias note
+        // Human-readable bias note (reflows middot-joined notes cleanly at 2.0x)
         if (biasNote != null) {
-            Text(
-                text = biasNote,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = colors.softInk,
-            )
+            val biasLines = remember(biasNote, density.fontScale) {
+                splitMiddotSeparatedLines(biasNote, density.fontScale)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                biasLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.softInk,
+                    )
+                }
+            }
         }
 
-        // Optional lead-time breakdown (+6h / +12h / +24h)
+        // Optional lead-time breakdown (+6 h / +12 h / +24 h)
         val validLeads = remember(score.leadScores) {
             score.leadScores.filter { it.score?.isFinite() == true && it.sampleCount > 0 }
         }
@@ -1297,7 +1395,7 @@ private fun AccuracyModelRow(
             ) {
                 validLeads.forEach { lead ->
                     Text(
-                        text = "+${lead.leadHours}h ${lead.score?.roundToInt()}",
+                        text = "+${lead.leadHours}\u00A0h ${lead.score?.roundToInt()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
                         maxLines = 1,
@@ -1401,6 +1499,7 @@ private fun AccuracyWeightedConsensusRow(
     onToggle: (Boolean) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     val currentTemp = comparison?.current?.temperatureC
     val isActive = enabled && comparison?.isAccuracyWeighted == true
 
@@ -1420,6 +1519,9 @@ private fun AccuracyWeightedConsensusRow(
             }
         }
         else -> "Active · weighting consensus by verified 30-day accuracy"
+    }
+    val subtitleLines = remember(subtitle, fontScale) {
+        splitMiddotSeparatedLines(subtitle, fontScale)
     }
 
     Row(
@@ -1445,11 +1547,15 @@ private fun AccuracyWeightedConsensusRow(
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                 color = colors.ink,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.softInk,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                subtitleLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.softInk,
+                    )
+                }
+            }
         }
         MinimalSwitch(
             checked = enabled,
@@ -1695,13 +1801,11 @@ private fun AccuracyTrendSparklineCard(
         }
     }
 
+    // Flattened directly onto paper surface (zero box-inside-box border card)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.paper)
-            .border(0.75.dp, colors.hairline, RoundedCornerShape(14.dp))
-            .padding(14.dp),
+            .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         FlowRow(
@@ -1722,15 +1826,16 @@ private fun AccuracyTrendSparklineCard(
                 if (isUserPinned) {
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .clickable(role = Role.Button) {
                                 pinnedDayIndex = null
                                 dragDayIndex = null
                                 demoDismissed = true
                             }
                             .semantics { contentDescription = "Clear selected day $activeDayLabel" }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
@@ -1741,7 +1846,7 @@ private fun AccuracyTrendSparklineCard(
                             ),
                             color = colors.ink,
                         )
-                        CloseGlyph(color = colors.softInk, size = 10.dp)
+                        CloseGlyph(color = colors.softInk, size = 11.dp)
                     }
                 } else {
                     Text(
@@ -2124,6 +2229,12 @@ private fun AccuracyTrendTooltipCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val cappedFactor = fontScale.coerceAtMost(1.30f) / fontScale
+    val rowFontSp = (10f * cappedFactor).sp
+    val rowLineHeightSp = (12.5f * cappedFactor).sp
+    val unitFontSp = (9.5f * cappedFactor).sp
+    val unitLineHeightSp = (11.5f * cappedFactor).sp
     val shape = RoundedCornerShape(9.dp)
     val bgColor = if (colors.isDark) colors.sheetSurface.copy(alpha = 0.96f) else colors.paper.copy(alpha = 0.97f)
     val borderColor = if (colors.isDark) colors.strongLine.copy(alpha = 0.72f) else colors.hairline
@@ -2153,8 +2264,8 @@ private fun AccuracyTrendTooltipCard(
             Text(
                 text = dateLabel,
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 10.sp,
-                    lineHeight = 12.sp,
+                    fontSize = rowFontSp,
+                    lineHeight = rowLineHeightSp,
                     fontWeight = FontWeight.SemiBold,
                     fontFeatureSettings = "tnum",
                 ),
@@ -2165,8 +2276,8 @@ private fun AccuracyTrendTooltipCard(
             Text(
                 text = "pts",
                 style = MaterialTheme.typography.labelSmall.copy(
-                    fontSize = 9.5.sp,
-                    lineHeight = 11.sp,
+                    fontSize = unitFontSp,
+                    lineHeight = unitLineHeightSp,
                     fontWeight = FontWeight.Medium,
                 ),
                 color = colors.softInk,
@@ -2189,8 +2300,8 @@ private fun AccuracyTrendTooltipCard(
                 Text(
                     text = row.model.shortName,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
+                        fontSize = rowFontSp,
+                        lineHeight = rowLineHeightSp,
                         fontWeight = FontWeight.Medium,
                     ),
                     color = colors.softInk,
@@ -2201,8 +2312,8 @@ private fun AccuracyTrendTooltipCard(
                 Text(
                     text = row.score.roundToInt().toString(),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
+                        fontSize = rowFontSp,
+                        lineHeight = rowLineHeightSp,
                         fontWeight = FontWeight.SemiBold,
                         fontFeatureSettings = "tnum",
                     ),

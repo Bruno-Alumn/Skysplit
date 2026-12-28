@@ -1218,6 +1218,10 @@ private fun RainApproachingChip(
 
     val rainHeadline = "${stringResource(R.string.rain_approaching)} $countdown"
     val spokenDetail = detail.replace(" · ", ", ")
+    val fontScale = LocalDensity.current.fontScale
+    val detailLines = remember(detail, fontScale) {
+        splitMiddotSeparatedLines(detail, fontScale)
+    }
     FlowRow(
         modifier = modifier
             .fillMaxWidth()
@@ -1242,19 +1246,21 @@ private fun RainApproachingChip(
             RainDropGlyph(color = colors.rainColor, filled = true, size = 14.dp)
             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
-                    text = rainHeadline,
+                    text = bindNonBreakingWeatherUnits(rainHeadline),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    text = detail,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                detailLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
@@ -1305,6 +1311,11 @@ private fun OfflineOrPartialBanner(
         else -> null
     } ?: return
 
+    val fontScale = LocalDensity.current.fontScale
+    val bannerLines = remember(bannerText, fontScale) {
+        splitMiddotSeparatedLines(bannerText, fontScale)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1320,7 +1331,10 @@ private fun OfflineOrPartialBanner(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 8.dp),
+                    .padding(end = 8.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = bannerText.replace(" · ", ", ")
+                    },
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1330,14 +1344,17 @@ private fun OfflineOrPartialBanner(
                         .clip(CircleShape)
                         .background(if (isError) colors.danger else colors.caution),
                 )
-                Text(
-                    text = bannerText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.softInk,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { contentDescription = bannerText.replace(" · ", ", ") },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    bannerLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.softInk,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             }
             Box(
                 modifier = Modifier

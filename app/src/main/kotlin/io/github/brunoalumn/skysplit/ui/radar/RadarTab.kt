@@ -119,6 +119,8 @@ import io.github.brunoalumn.skysplit.ui.models.StormDirectionGlyph
 import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
 import io.github.brunoalumn.skysplit.ui.models.WindFlowGlyph
 import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
+import io.github.brunoalumn.skysplit.ui.models.formatWrappedMetadataLines
+import io.github.brunoalumn.skysplit.ui.models.splitMiddotSeparatedLines
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.Job
@@ -1065,6 +1067,18 @@ private fun RadarTopOverlayRow(
                                 speedMs = stormTrack.speedMs,
                                 windUnit = windUnit,
                             )
+                            val stormLines = remember(cardinal, speedText, density.fontScale) {
+                                formatWrappedMetadataLines(
+                                    parts = listOf("Cells → $cardinal", speedText),
+                                    fontScale = density.fontScale,
+                                )
+                            }
+                            val stormLineHeightSp = (hudSecondaryFontSp.value * 1.26f).sp
+                            val stormGlyphTopPad = if (stormLines.size > 1) {
+                                ((with(density) { stormLineHeightSp.toDp() } - 11.dp) / 2f).coerceAtLeast(0.dp)
+                            } else {
+                                0.dp
+                            }
                             HorizontalDivider(
                                 modifier = Modifier.fillMaxWidth(),
                                 thickness = 0.75.dp,
@@ -1078,24 +1092,33 @@ private fun RadarTopOverlayRow(
                                         contentDescription = spokenTrack
                                     },
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = if (stormLines.size > 1) Alignment.Top else Alignment.CenterVertically,
                             ) {
-                                StormDirectionGlyph(
-                                    bearingToDegrees = stormTrack.bearingToDegrees,
-                                    color = colors.caution,
-                                    size = 11.dp,
-                                )
-                                Text(
-                                    text = bindNonBreakingWeatherUnits("Cells → $cardinal · $speedText"),
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontSize = hudSecondaryFontSp,
-                                        fontWeight = FontWeight.Medium,
-                                        fontFeatureSettings = "tnum",
-                                    ),
-                                    color = colors.ink,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Box(
+                                    modifier = Modifier.padding(top = stormGlyphTopPad),
+                                ) {
+                                    StormDirectionGlyph(
+                                        bearingToDegrees = stormTrack.bearingToDegrees,
+                                        color = colors.caution,
+                                        size = 11.dp,
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    stormLines.forEach { line ->
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = hudSecondaryFontSp,
+                                                lineHeight = stormLineHeightSp,
+                                                fontWeight = FontWeight.Medium,
+                                                fontFeatureSettings = "tnum",
+                                            ),
+                                            color = colors.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1834,6 +1857,28 @@ private fun RadarScrubberControls(
     }
 }
 
+/**
+ * Formats the discreet map-corner radar attribution caption into clean lines with non-breaking
+ * hour units (`2\u00A0h`) and zero dangling middots when wrapping at `>= 1.4x` accessibility font
+ * scale on narrow 360dp phones.
+ */
+internal fun formatRadarAttributionLines(
+    pastSummary: String?,
+    fontScale: Float,
+): List<String> {
+    val cleanPast = pastSummary?.trim()?.takeIf(String::isNotEmpty)
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    if (cleanPast == null) return listOf("RainViewer · OSM")
+    val boundPast = bindNonBreakingWeatherUnits(cleanPast)
+    return if (safeScale >= 1.4f) {
+        val pastParts = boundPast.split(" · ").mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        val compactPast = if (pastParts.size == 2) "${pastParts[0]} (${pastParts[1]})" else boundPast
+        listOf(compactPast, "RainViewer · OSM")
+    } else {
+        listOf("$boundPast · RainViewer · OSM")
+    }
+}
+
 @Composable
 private fun RadarAttributionCornerCaption(
     radarState: RadarState,
@@ -1847,16 +1892,19 @@ private fun RadarAttributionCornerCaption(
         val last = radarState.frames.lastOrNull()?.epochSeconds ?: return@remember 0
         ((last - latestPast) / 60L).toInt().coerceAtLeast(0)
     }
-    val caption = bindNonBreakingWeatherUnits(
-        if (forecastMinutes > 0) {
-            "${stringResource(R.string.radar_past_nowcast_summary, forecastMinutes)} · RainViewer · OSM"
-        } else {
-            "RainViewer · OSM"
-        },
-    )
+    val pastSummary = if (forecastMinutes > 0) {
+        stringResource(R.string.radar_past_nowcast_summary, forecastMinutes)
+    } else {
+        null
+    }
+    val captionLines = remember(pastSummary, density.fontScale) {
+        formatRadarAttributionLines(pastSummary = pastSummary, fontScale = density.fontScale)
+    }
     val attrFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, maxEffectiveScale = 1.35f).sp
+    val attrLineHeightSp = (attrFontSp.value * 1.25f).sp
     val textStyle = MaterialTheme.typography.labelSmall.copy(
         fontSize = attrFontSp,
+        lineHeight = attrLineHeightSp,
         fontWeight = FontWeight.Medium,
         fontFeatureSettings = "tnum",
         textAlign = TextAlign.End,
@@ -1865,24 +1913,32 @@ private fun RadarAttributionCornerCaption(
     val haloColor = if (colors.isDark) Color(0xFF0A0D12).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.90f)
     val inkColor = if (colors.isDark) Color(0xFFE6EBF2).copy(alpha = 0.78f) else colors.ink.copy(alpha = 0.72f)
 
-    Box(modifier = modifier) {
-        Text(
-            text = caption,
-            style = textStyle.copy(
-                drawStyle = Stroke(width = haloWidthPx, join = StrokeJoin.Round),
-            ),
-            color = haloColor,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.clearAndSetSemantics {},
-        )
-        Text(
-            text = caption,
-            style = textStyle,
-            color = inkColor,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(1.dp),
+    ) {
+        captionLines.forEach { line ->
+            Box {
+                Text(
+                    text = line,
+                    style = textStyle.copy(
+                        drawStyle = Stroke(width = haloWidthPx, join = StrokeJoin.Round),
+                    ),
+                    color = haloColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
+                )
+                Text(
+                    text = line,
+                    style = textStyle,
+                    color = inkColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -2066,13 +2122,20 @@ private fun RadarLegendAndAttributionRow(
                 val rangeCaption = if (forecastMinutes > 0) {
                     stringResource(R.string.radar_past_nowcast_summary, forecastMinutes)
                 } else {
-                    "Past 2 h radar"
+                    "Past 2\u00A0h radar"
                 }
-                Text(
-                    text = rangeCaption,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (forecastMinutes > 0) colors.caution else colors.softInk,
-                )
+                val rangeLines = remember(rangeCaption, density.fontScale) {
+                    splitMiddotSeparatedLines(rangeCaption, density.fontScale)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    rangeLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (forecastMinutes > 0) colors.caution else colors.softInk,
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "RainViewer · OSM",
@@ -2098,6 +2161,9 @@ private fun RadarErrorInline(
     val baseActionSp = MaterialTheme.typography.labelMedium.fontSize.let { if (it.isSp) it.value else 12f }
     val bodyFontSp = RadarMath.scaledHudFontSp(baseBodySp, density.fontScale, maxEffectiveScale = 1.50f).sp
     val actionFontSp = RadarMath.scaledHudFontSp(baseActionSp, density.fontScale, maxEffectiveScale = 1.45f).sp
+    val messageLines = remember(message, density.fontScale) {
+        splitMiddotSeparatedLines(message, density.fontScale)
+    }
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2109,19 +2175,24 @@ private fun RadarErrorInline(
                 .padding(end = 10.dp)
                 .semantics(mergeDescendants = true) { contentDescription = message.replace(" · ", ", ") },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = if (messageLines.size > 1) Alignment.Top else Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
+                    .padding(top = if (messageLines.size > 1) 5.dp else 0.dp)
                     .size(6.5.dp)
                     .clip(CircleShape)
                     .background(colors.danger),
             )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = bodyFontSp),
-                color = colors.danger,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                messageLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = bodyFontSp),
+                        color = colors.danger,
+                    )
+                }
+            }
         }
         Box(
             modifier = Modifier
@@ -2170,6 +2241,12 @@ private fun RadarStaleInline(
     val baseActionSp = MaterialTheme.typography.labelMedium.fontSize.let { if (it.isSp) it.value else 12f }
     val bodyFontSp = RadarMath.scaledHudFontSp(baseBodySp, density.fontScale, maxEffectiveScale = 1.50f).sp
     val actionFontSp = RadarMath.scaledHudFontSp(baseActionSp, density.fontScale, maxEffectiveScale = 1.45f).sp
+    val staleLines = remember(density.fontScale) {
+        formatWrappedMetadataLines(
+            parts = listOf("Radar frames expired", "Showing last loaded"),
+            fontScale = density.fontScale,
+        )
+    }
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2183,19 +2260,24 @@ private fun RadarStaleInline(
                     contentDescription = "Radar frames expired, showing last loaded"
                 },
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = if (staleLines.size > 1) Alignment.Top else Alignment.CenterVertically,
         ) {
             Box(
                 modifier = Modifier
+                    .padding(top = if (staleLines.size > 1) 5.dp else 0.dp)
                     .size(6.5.dp)
                     .clip(CircleShape)
                     .background(colors.caution),
             )
-            Text(
-                text = "Radar frames expired · showing last loaded",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = bodyFontSp),
-                color = colors.caution,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                staleLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = bodyFontSp),
+                        color = colors.caution,
+                    )
+                }
+            }
         }
         Box(
             modifier = Modifier

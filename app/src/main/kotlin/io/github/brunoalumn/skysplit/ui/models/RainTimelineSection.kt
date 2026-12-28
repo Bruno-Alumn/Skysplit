@@ -254,9 +254,9 @@ fun RainTimelineSection(
         if (timeline.isDry) {
             // Collapse cleanly to one quiet editorial line when all models are dry
             val fallbackDry = if (timeline.rows.size == 1) {
-                "1 model dry for 24 h"
+                "1 model dry for 24\u00A0h"
             } else {
-                "All ${Formatters.formatCount(timeline.rows.size, "model", "models")} dry for 24 h"
+                "All ${Formatters.formatCount(timeline.rows.size, "model", "models")} dry for 24\u00A0h"
             }
             val dryText = resolvedHeadline.ifBlank { fallbackDry }
             val dryA11y = remember(timeline.rows.size, resolvedHeadline) {
@@ -359,7 +359,7 @@ private fun PrecipitationTotalsSplitBar(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "24 h accumulation",
+                text = "24\u00A0h accumulation",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.softInk,
                 modifier = Modifier.padding(end = 12.dp),

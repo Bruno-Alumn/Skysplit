@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -84,6 +85,141 @@ internal fun formatAdvisorySourceWithCount(
     "$sourceLabel\u00A0·\u00A0+$extraCount"
 } else {
     sourceLabel
+}
+
+private val COLLAPSED_WHITESPACE_REGEX = Regex("""\s+""")
+private val TRAILING_CONNECTOR_CHARS = setOf('·', ',', ';', ':', '-', '\u2013', '\u2014', '/', '(')
+
+/**
+ * Truncates [text] cleanly at a word boundary so collapsed advisory descriptions never cut a word
+ * in half (e.g. before `· Until ...`). Treats ASCII spaces as break points while keeping
+ * non-breaking spaces (`\u00A0`) atomic so unit pairs like `58\u00A0mph` or `12:00\u00A0PM` are
+ * never split mid-token.
+ */
+internal fun truncateAtWordBoundary(
+    text: String,
+    maxChars: Int,
+): String {
+    val normalized = COLLAPSED_WHITESPACE_REGEX.replace(text.trim()) { match ->
+        if (match.value.contains('\u00A0')) "\u00A0" else " "
+    }
+    if (normalized.isEmpty() || maxChars <= 0) return ""
+    if (normalized.length <= maxChars) return normalized
+    if (maxChars == 1) return "…"
+
+    val limit = maxChars - 1 // reserve 1 char for '…'
+    val candidate = normalized.substring(0, limit)
+    val nextChar = normalized[limit]
+    val rawCut = if (nextChar == ' ') {
+        candidate
+    } else {
+        val lastSpace = candidate.lastIndexOf(' ')
+        if (lastSpace > 0) {
+            candidate.substring(0, lastSpace)
+        } else {
+            // Single token longer than budget: fall back cleanly without throwing.
+            candidate
+        }
+    }
+    val cleaned = rawCut.trimEnd { it == ' ' || it == '\u00A0' || it in TRAILING_CONNECTOR_CHARS }
+    if (cleaned.isEmpty()) {
+        return candidate.trimEnd { it == ' ' || it == '\u00A0' } + "…"
+    }
+    return "$cleaned…"
+}
+
+/**
+ * Splits a trailing `· Until ...` expiry out of [WeatherAdvisory.summary] (or synthesizes it from
+ * [WeatherAdvisory.expiresMillis] for official warnings) so collapsed advisories keep the expiry
+ * clock intact while truncating the description cleanly at a word boundary, matching macOS.
+ */
+internal fun splitAdvisorySummaryAndExpiry(
+    advisory: WeatherAdvisory,
+    timeZoneId: String,
+    use24Hour: Boolean,
+    untilPrefix: String = "Until",
+): Pair<String, String?> {
+    val summary = advisory.summary.trim()
+    val markers = listOf(" · $untilPrefix ", "\u00A0·\u00A0$untilPrefix ", " · Until ", "\u00A0·\u00A0Until ")
+    for (marker in markers) {
+        val idx = summary.lastIndexOf(marker)
+        if (idx > 0) {
+            val body = summary.substring(0, idx).trim()
+            val after = summary.substring(idx + marker.length).trim()
+            val expiry = if (after.isNotEmpty()) "$untilPrefix $after" else null
+            return body to expiry
+        }
+    }
+    val expires = advisory.expiresMillis?.takeIf { it > 0L }
+    if (advisory.isOfficial && expires != null) {
+        return summary to "$untilPrefix ${formatClockTime(expires, timeZoneId, use24Hour)}"
+    }
+    return summary to null
+}
+
+internal data class CollapsedAdvisoryDisplay(
+    val bodyLines: List<String>,
+    val inlineExpiry: String?,
+    val stackedExpiry: String?,
+)
+
+/**
+ * Formats a collapsed [SevereAdvisoryStrip] summary with word-boundary truncation and zero
+ * dangling middots across both 1.0x and 2.0x accessibility font scales.
+ */
+internal fun formatCollapsedAdvisoryDisplay(
+    advisory: WeatherAdvisory,
+    timeZoneId: String,
+    use24Hour: Boolean,
+    fontScale: Float,
+    availableWidthDp: Float,
+    untilPrefix: String = "Until",
+): CollapsedAdvisoryDisplay {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val safeWidthDp = if (availableWidthDp.isFinite() && availableWidthDp > 0f) availableWidthDp else 260f
+    val (rawBody, rawExpiry) = splitAdvisorySummaryAndExpiry(
+        advisory = advisory,
+        timeZoneId = timeZoneId,
+        use24Hour = use24Hour,
+        untilPrefix = untilPrefix,
+    )
+    val boundExpiry = rawExpiry?.let(::bindNonBreakingWeatherUnits)
+    val avgCharWidthDp = 6.2f * safeScale
+    val charsPerLine = (safeWidthDp / avgCharWidthDp).toInt().coerceIn(14, 72)
+
+    if (safeScale >= 1.5f) {
+        val parts = rawBody.split(" · ").mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+        val lineBudget = (charsPerLine * 2).coerceIn(28, 96)
+        val lines = parts.mapIndexed { index, part ->
+            val bound = bindNonBreakingWeatherUnits(part)
+            if (index == 0) truncateAtWordBoundary(bound, lineBudget) else bound
+        }.ifEmpty {
+            listOf(truncateAtWordBoundary(bindNonBreakingWeatherUnits(rawBody), lineBudget))
+        }
+        return CollapsedAdvisoryDisplay(
+            bodyLines = lines,
+            inlineExpiry = null,
+            stackedExpiry = boundExpiry,
+        )
+    }
+
+    val boundBody = bindNonBreakingWeatherUnits(rawBody)
+    return if (boundExpiry != null) {
+        val reservedForExpiry = boundExpiry.length + 3 // " · "
+        val bodyBudget = (charsPerLine - reservedForExpiry).coerceAtLeast(18)
+        CollapsedAdvisoryDisplay(
+            bodyLines = listOf(truncateAtWordBoundary(boundBody, bodyBudget)),
+            inlineExpiry = boundExpiry,
+            stackedExpiry = null,
+        )
+    } else {
+        val twoLineBudget = (charsPerLine * 2 - 4).coerceIn(36, 128)
+        CollapsedAdvisoryDisplay(
+            bodyLines = listOf(truncateAtWordBoundary(boundBody, twoLineBudget)),
+            inlineExpiry = null,
+            stackedExpiry = null,
+        )
+    }
 }
 
 /**
@@ -283,13 +419,106 @@ fun SevereAdvisoryStrip(
                         accent = accent,
                     )
                 }
-                Text(
-                    text = bindNonBreakingWeatherUnits(primary.summary),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
-                    maxLines = resolveAdvisorySummaryMaxLines(expanded = expanded, fontScale = fontScale),
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val untilPrefix = stringResource(R.string.advisory_until_prefix)
+                if (expanded) {
+                    val expandedSummaryLines = remember(primary, timeZoneId, use24Hour, fontScale, untilPrefix) {
+                        val (body, _) = splitAdvisorySummaryAndExpiry(
+                            advisory = primary,
+                            timeZoneId = timeZoneId,
+                            use24Hour = use24Hour,
+                            untilPrefix = untilPrefix,
+                        )
+                        splitMiddotSeparatedLines(body, fontScale)
+                    }
+                    expandedSummaryLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.softInk,
+                            maxLines = resolveAdvisorySummaryMaxLines(expanded = true, fontScale = fontScale),
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val collapsed = remember(
+                            primary,
+                            timeZoneId,
+                            use24Hour,
+                            fontScale,
+                            maxWidth,
+                            untilPrefix,
+                        ) {
+                            formatCollapsedAdvisoryDisplay(
+                                advisory = primary,
+                                timeZoneId = timeZoneId,
+                                use24Hour = use24Hour,
+                                fontScale = fontScale,
+                                availableWidthDp = maxWidth.value,
+                                untilPrefix = untilPrefix,
+                            )
+                        }
+                        if (collapsed.inlineExpiry != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = collapsed.bodyLines.firstOrNull().orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.softInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Text(
+                                    text = "·",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.softInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Text(
+                                    text = collapsed.inlineExpiry,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Medium,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = colors.softInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                collapsed.bodyLines.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = colors.softInk,
+                                        maxLines = resolveAdvisorySummaryMaxLines(expanded = false, fontScale = fontScale),
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (collapsed.stackedExpiry != null) {
+                                    Text(
+                                        text = collapsed.stackedExpiry,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Medium,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = colors.softInk,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
             ChevronDisclosureGlyph(
                 expanded = expanded,
@@ -378,11 +607,16 @@ private fun AdvisoryDetailRow(
                     accent = accent,
                 )
             }
-            Text(
-                text = bindNonBreakingWeatherUnits(advisory.summary),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.softInk,
-            )
+            val summaryLines = remember(advisory.summary, fontScale) {
+                splitMiddotSeparatedLines(advisory.summary, fontScale)
+            }
+            summaryLines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = colors.softInk,
+                )
+            }
         }
 
         val detail = advisory.description?.takeIf { it.isNotBlank() }

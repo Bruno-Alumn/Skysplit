@@ -239,7 +239,7 @@ class LinkedAtmosphereScrubTest {
             use24Hour = true,
         )
         assertTrue(idleReadout.contains("1007–1018 hPa"), "Unexpected idle pressure readout: $idleReadout")
-        assertTrue(idleReadout.contains("/ 48 h"), "Missing 48 h net suffix: $idleReadout")
+        assertTrue(idleReadout.contains("/ 48\u00A0h"), "Missing non-breaking 48 h net suffix: $idleReadout")
 
         val scrubbedReadout = formatPressureChartHeaderReadout(
             history = history,
@@ -250,7 +250,7 @@ class LinkedAtmosphereScrubTest {
         )
         assertTrue(scrubbedReadout.contains("12:00"), "Missing scrubbed timestamp: $scrubbedReadout")
         assertTrue(scrubbedReadout.contains("1007 hPa"), "Missing scrubbed pressure value: $scrubbedReadout")
-        assertFalse(scrubbedReadout.contains("/ 48 h"), "Scrubbed readout should show point value, not 48h net: $scrubbedReadout")
+        assertFalse(scrubbedReadout.contains("/ 48\u00A0h"), "Scrubbed readout should show point value, not 48h net: $scrubbedReadout")
     }
 
     @Test

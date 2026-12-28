@@ -628,7 +628,7 @@ object ConsensusEngine {
                     dropHpa = chosenDrop,
                     windowHours = windowH,
                     isSevere = isSevere,
-                    label = "$prefix · $formattedDrop hPa / ${windowH}h",
+                    label = "$prefix · $formattedDrop\u00A0hPa / ${windowH}\u00A0h",
                 )
             )
         }

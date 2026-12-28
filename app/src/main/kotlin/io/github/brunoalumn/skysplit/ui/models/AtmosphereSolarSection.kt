@@ -205,7 +205,7 @@ internal fun formatPressureChartHeaderReadout(
         return "$whenLabel · $valueLabel"
     }
     val rangeText = "${formatPressure(history.minHpa, pressureUnit, includeUnit = false)}–${formatPressure(history.maxHpa, pressureUnit)}"
-    val netText = "${formatPressureDelta(history.netChangeHpa, pressureUnit, includeUnit = true)} / 48 h"
+    val netText = bindNonBreakingWeatherUnits("${formatPressureDelta(history.netChangeHpa, pressureUnit, includeUnit = true)} / 48 h")
     return "$rangeText · $netText"
 }
 
@@ -726,7 +726,7 @@ private fun SolarDaylightArcBlock(
         else -> formatDurationMinutes(solarDay.daylightDurationMinutes)
     }
     val daylightSubtitle = when {
-        solarDay.isPolarDay -> "24h daylight"
+        solarDay.isPolarDay -> "24\u00A0h daylight"
         solarDay.isPolarNight -> "Sun below horizon"
         solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR -> "Golden hour now"
         solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR -> "Blue hour now"
@@ -1547,7 +1547,7 @@ private fun PressureCell(
     val colors = LocalSkysplitColors.current
     val valueText = pressureHpa?.let { formatPressure(it, pressureUnit) } ?: "–"
     val subtitle = if (trend != null) {
-        "${trend.direction.label} · ${formatPressureDelta(trend.deltaHpa, pressureUnit)} / 3h"
+        bindNonBreakingWeatherUnits("${trend.direction.label} · ${formatPressureDelta(trend.deltaHpa, pressureUnit)} / 3 h")
     } else {
         "Sea-level pressure"
     }
@@ -2223,7 +2223,7 @@ private fun BarometricPressureChartBlock(
                     val whenLabel = formatDayAndTime(marker.epochMillis, timeZoneId, use24Hour)
                     val prefix = if (marker.isSevere) "Storm front" else "Rapid drop"
                     val dropDeltaSpoken = formatPressureDelta(marker.dropHpa, pressureUnit, includeUnit = true)
-                    val markerLabel = "$prefix · $dropDeltaSpoken / ${marker.windowHours}h"
+                    val markerLabel = bindNonBreakingWeatherUnits("$prefix · $dropDeltaSpoken / ${marker.windowHours} h")
                     val markerSpoken = "$prefix, $dropDeltaSpoken over ${Formatters.formatCount(marker.windowHours, "hour", "hours")} around $whenLabel. Tap to inspect hour."
                     Row(
                         modifier = Modifier

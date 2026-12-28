@@ -67,7 +67,10 @@ import kotlinx.coroutines.delay
 import io.github.brunoalumn.skysplit.ui.models.ChevronDisclosureGlyph
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.VisibilityGlyph
+import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
+import io.github.brunoalumn.skysplit.ui.models.formatWrappedMetadataLines
 import io.github.brunoalumn.skysplit.ui.models.isAemetInvalidKeyError
+import io.github.brunoalumn.skysplit.ui.models.splitMiddotSeparatedLines
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -113,8 +116,8 @@ private val PRESSURE_UNIT_OPTIONS = listOf(
 )
 private val CLOCK_FORMAT_OPTIONS = listOf(
     ClockFormat.SYSTEM to "System",
-    ClockFormat.H12 to "12 h",
-    ClockFormat.H24 to "24 h",
+    ClockFormat.H12 to "12\u00A0h",
+    ClockFormat.H24 to "24\u00A0h",
 )
 private val AQI_SCALE_OPTIONS = listOf(
     AqiScale.EUROPEAN to "EAQI",
@@ -132,7 +135,8 @@ fun SettingsSheet(
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
-    val useStackedFields = shouldStackSheetAccessory(LocalDensity.current.fontScale)
+    val fontScale = LocalDensity.current.fontScale
+    val useStackedFields = shouldStackSheetAccessory(fontScale)
     val settings = state.settings
     val syncState = state.syncState
     val updateState = state.updateState
@@ -412,7 +416,7 @@ fun SettingsSheet(
                     )
 
                     SettingsToggleRow(
-                        title = "Rain starting within 2 h",
+                        title = "Rain starting within 2\u00A0h",
                         subtitle = "Consensus rain onset within 2 hours",
                         checked = settings.rainStartingAlertsEnabled,
                         onCheckedChange = onSetRainStartingAlerts,
@@ -421,9 +425,9 @@ fun SettingsSheet(
                     val rainPresets = remember(settings.precipUnit) {
                         RAIN_THRESHOLD_VALUES.map { mm ->
                             val label = if (settings.precipUnit == PrecipUnit.INCHES) {
-                                "${Formatters.formatNumber(mm / 25.4, 2)} in"
+                                "${Formatters.formatNumber(mm / 25.4, 2)}\u00A0in"
                             } else {
-                                "${Formatters.formatNumber(mm, 0)} mm"
+                                "${Formatters.formatNumber(mm, 0)}\u00A0mm"
                             }
                             mm to label
                         }
@@ -431,7 +435,7 @@ fun SettingsSheet(
                     val nearestRainPreset = remember(settings.alertRainThresholdMm) {
                         RAIN_THRESHOLD_VALUES.minByOrNull { kotlin.math.abs(it - settings.alertRainThresholdMm) } ?: 3.0
                     }
-                    UnitRowLabel(title = "Rain split threshold (3 h)") {
+                    UnitRowLabel(title = "Rain split threshold (3\u00A0h)") {
                         MinimalSegmentedStrip(
                             options = rainPresets,
                             selected = nearestRainPreset,
@@ -566,6 +570,13 @@ fun SettingsSheet(
                     } else {
                         "Tailscale offline"
                     }
+                    val statusHeadlineLines = remember(localAddr, fontScale) {
+                        if (localAddr != null) {
+                            formatWrappedMetadataLines(listOf("Tailnet", localAddr), fontScale)
+                        } else {
+                            listOf("Tailscale offline")
+                        }
+                    }
                     val listenerLabel = when {
                         syncState.isListening -> "Listening"
                         isTailscaleConnected -> "Ready"
@@ -573,6 +584,13 @@ fun SettingsSheet(
                     }
                     val lastSyncSummary = remember(syncState.peers, syncNowMillis) {
                         formatTailnetLastSyncSummary(syncState.peers, syncNowMillis)
+                    }
+                    val lastSyncLines = remember(lastSyncSummary, fontScale) {
+                        if (lastSyncSummary != null) {
+                            splitMiddotSeparatedLines(lastSyncSummary, fontScale)
+                        } else {
+                            listOf("Add a peer below or pair from another device")
+                        }
                     }
 
                     // Live Tailscale status flattened directly onto sheetSurface (zero wash-in-wash box)
@@ -605,19 +623,34 @@ fun SettingsSheet(
                             Row(
                                 modifier = Modifier.padding(end = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                verticalAlignment = if (statusHeadlineLines.size > 1) Alignment.Top else Alignment.CenterVertically,
                             ) {
                                 Box(
                                     modifier = Modifier
+                                        .padding(top = if (statusHeadlineLines.size > 1) 7.dp else 0.dp)
                                         .size(7.dp)
                                         .clip(CircleShape)
                                         .background(if (isTailscaleConnected) colors.positive else colors.softInk),
                                 )
-                                Text(
-                                    text = statusHeadline,
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.ink,
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    statusHeadlineLines.forEachIndexed { idx, line ->
+                                        Text(
+                                            text = line,
+                                            style = if (idx == 0) {
+                                                MaterialTheme.typography.bodyMedium.copy(
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontFeatureSettings = "tnum",
+                                                )
+                                            } else {
+                                                MaterialTheme.typography.bodySmall.copy(
+                                                    fontWeight = FontWeight.Medium,
+                                                    fontFeatureSettings = "tnum",
+                                                )
+                                            },
+                                            color = if (idx == 0) colors.ink else colors.softInk,
+                                        )
+                                    }
+                                }
                             }
                             if (listenerLabel != null) {
                                 Text(
@@ -649,11 +682,13 @@ fun SettingsSheet(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    Text(
-                                        text = lastSyncSummary ?: "Add a peer below or pair from another device",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.softInk,
-                                    )
+                                    lastSyncLines.forEach { line ->
+                                        Text(
+                                            text = line,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                            color = colors.softInk,
+                                        )
+                                    }
                                     InlineActionTextButton(
                                         label = if (copiedAddressNotice) "Copied IP" else "Copy IP",
                                         onClick = onCopyIp,
@@ -666,14 +701,20 @@ fun SettingsSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = lastSyncSummary ?: "Add a peer below or pair from another device",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.softInk,
+                                    Column(
                                         modifier = Modifier
                                             .weight(1f)
                                             .padding(end = 8.dp),
-                                    )
+                                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                                    ) {
+                                        lastSyncLines.forEach { line ->
+                                            Text(
+                                                text = line,
+                                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                                color = colors.softInk,
+                                            )
+                                        }
+                                    }
                                     InlineActionTextButton(
                                         label = if (copiedAddressNotice) "Copied IP" else "Copy IP",
                                         onClick = onCopyIp,
@@ -683,16 +724,25 @@ fun SettingsSheet(
                         }
                         if (syncState.isAccuracyMeshActive) {
                             val peerCount = syncState.peers.size
-                            val meshCaption = if (peerCount > 0) {
-                                "Accuracy mesh · ${Formatters.formatCount(peerCount, "peer", "peers")}"
-                            } else {
-                                "Accuracy mesh active"
+                            val meshLines = remember(peerCount, fontScale) {
+                                if (peerCount > 0) {
+                                    formatWrappedMetadataLines(
+                                        parts = listOf("Accuracy mesh", Formatters.formatCount(peerCount, "peer", "peers")),
+                                        fontScale = fontScale,
+                                    )
+                                } else {
+                                    listOf("Accuracy mesh active")
+                                }
                             }
-                            Text(
-                                text = meshCaption,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.positive,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                meshLines.forEach { line ->
+                                    Text(
+                                        text = line,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = colors.positive,
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1159,24 +1209,43 @@ fun SettingsSheet(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
                         )
-                        Text(
-                            text = when {
-                                !syncState.hasAemetKey -> "Spain 1 h model · free key at opendata.aemet.es"
-                                isAemetKeyRejected -> "Key rejected by AEMET — check or replace below"
-                                syncState.isEnabled && syncState.syncApiKeys -> "Spain 1 h model · syncs over Tailscale"
-                                else -> "Spain 1 h model"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isAemetKeyRejected) colors.caution else colors.softInk,
-                        )
+                        val aemetSubtitleLines = remember(
+                            syncState.hasAemetKey,
+                            isAemetKeyRejected,
+                            syncState.isEnabled,
+                            syncState.syncApiKeys,
+                            fontScale,
+                        ) {
+                            when {
+                                !syncState.hasAemetKey -> formatWrappedMetadataLines(
+                                    listOf("Spain 1\u00A0h model", "Free key at opendata.aemet.es"),
+                                    fontScale,
+                                )
+                                isAemetKeyRejected -> listOf("Key rejected by AEMET — check or replace below")
+                                syncState.isEnabled && syncState.syncApiKeys -> formatWrappedMetadataLines(
+                                    listOf("Spain 1\u00A0h model", "Syncs over Tailscale"),
+                                    fontScale,
+                                )
+                                else -> listOf("Spain 1\u00A0h model")
+                            }
+                        }
+                        aemetSubtitleLines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isAemetKeyRejected) colors.caution else colors.softInk,
+                            )
+                        }
                     }
 
                     val syncedFrom = syncState.aemetKeySyncedFromPeer?.trim()?.takeIf { it.isNotEmpty() }
-                    val statusText = when {
-                        !syncState.hasAemetKey -> "Not set"
-                        isAemetKeyRejected -> "Rejected"
-                        syncedFrom != null -> "Synced · $syncedFrom"
-                        else -> "Saved"
+                    val statusLines = remember(syncState.hasAemetKey, isAemetKeyRejected, syncedFrom, fontScale) {
+                        when {
+                            !syncState.hasAemetKey -> listOf("Not set")
+                            isAemetKeyRejected -> listOf("Rejected")
+                            syncedFrom != null -> formatWrappedMetadataLines(listOf("Synced", syncedFrom), fontScale)
+                            else -> listOf("Saved")
+                        }
                     }
                     val statusTint = when {
                         !syncState.hasAemetKey -> colors.softInk
@@ -1184,26 +1253,31 @@ fun SettingsSheet(
                         else -> colors.positive
                     }
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalAlignment = if (statusLines.size > 1) Alignment.Top else Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         if (syncState.hasAemetKey) {
                             Box(
                                 modifier = Modifier
+                                    .padding(top = if (statusLines.size > 1) 5.dp else 0.dp)
                                     .size(6.dp)
                                     .clip(CircleShape)
                                     .background(statusTint),
                             )
                         }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (syncState.hasAemetKey) FontWeight.Medium else FontWeight.Normal,
-                            ),
-                            color = statusTint,
-                            maxLines = if (useStackedFields) 2 else 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            statusLines.forEach { line ->
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (syncState.hasAemetKey) FontWeight.Medium else FontWeight.Normal,
+                                    ),
+                                    color = statusTint,
+                                    maxLines = if (useStackedFields) 2 else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -1341,11 +1415,18 @@ fun SettingsSheet(
                 }
 
                 if (aemetFeedback != null) {
-                    Text(
-                        text = aemetFeedback.orEmpty(),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.positive,
-                    )
+                    val feedbackLines = remember(aemetFeedback, fontScale) {
+                        splitMiddotSeparatedLines(aemetFeedback.orEmpty(), fontScale)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        feedbackLines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.positive,
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1379,11 +1460,18 @@ fun SettingsSheet(
                     else -> "GitHub Releases · ${BuildConfig.GITHUB_ORG}/${BuildConfig.GITHUB_REPO}"
                 }
 
-                Text(
-                    text = updateStatusText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (updateState.errorMessage != null) colors.danger else colors.softInk,
-                )
+                val updateStatusLines = remember(updateState, fontScale) {
+                    splitMiddotSeparatedLines(updateStatusText, fontScale)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    updateStatusLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (updateState.errorMessage != null) colors.danger else colors.softInk,
+                        )
+                    }
+                }
 
                 if (updateState.isDownloading) {
                     LinearProgressIndicator(
@@ -1467,24 +1555,32 @@ fun SettingsSheet(
 
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
-            // 7. ABOUT (Minimalist 3-line credit)
+            // 7. ABOUT (Minimalist 3-line credit — zero dangling middots when wrapping at 2x)
+            val licenseLines = remember(fontScale) {
+                formatWrappedMetadataLines(listOf("Geist OFL", "LGPL-3.0"), fontScale)
+            }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SheetSectionLabel(text = "About")
                 Text(
                     text = "Skysplit v${BuildConfig.VERSION_NAME}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = colors.ink,
                 )
                 Text(
-                    text = "Open-Meteo · MET Norway · AEMET · RainViewer · OpenStreetMap",
+                    text = "Open-Meteo, MET Norway, AEMET, RainViewer, and OpenStreetMap",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.softInk,
                 )
-                Text(
-                    text = "Geist OFL · LGPL-3.0",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.softInk,
-                )
+                licenseLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.softInk,
+                    )
+                }
             }
     }
 }
@@ -1498,14 +1594,21 @@ private fun CacheDiagnosticsSection(
     onClearTiles: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
-    val summaryText = remember(diagnostics) {
+    val fontScale = LocalDensity.current.fontScale
+    val summaryLines = remember(diagnostics, fontScale) {
         if (diagnostics == null) {
-            "Model freshness & local storage"
+            listOf("Model freshness & local storage")
         } else {
             val totalModels = diagnostics.modelEntries.size
             val fresh = diagnostics.freshModelCount
             val sizeLabel = formatBytesCompact(diagnostics.totalCacheBytes)
-            "$fresh/$totalModels ${Formatters.pluralize(totalModels, "model", "models")} fresh · $sizeLabel cached"
+            formatWrappedMetadataLines(
+                parts = listOf(
+                    "$fresh/$totalModels ${Formatters.pluralize(totalModels, "model", "models")} fresh",
+                    "$sizeLabel cached",
+                ),
+                fontScale = fontScale,
+            )
         }
     }
 
@@ -1530,13 +1633,15 @@ private fun CacheDiagnosticsSection(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 SheetSectionLabel(text = "Freshness & cache")
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.softInk,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                summaryLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.softInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             ChevronDisclosureGlyph(
                 expanded = expanded,
@@ -1553,11 +1658,18 @@ private fun CacheDiagnosticsSection(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (diagnostics.activeCityName.isNotBlank()) {
-                    Text(
-                        text = "Active city · ${diagnostics.activeCityName}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.softInk,
-                    )
+                    val activeCityLines = remember(diagnostics.activeCityName, fontScale) {
+                        formatWrappedMetadataLines(listOf("Active city", diagnostics.activeCityName), fontScale)
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        activeCityLines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.softInk,
+                            )
+                        }
+                    }
                 }
 
                 diagnostics.modelEntries.forEach { entry ->
@@ -1627,7 +1739,8 @@ private fun ModelFreshnessRow(
     nowMillis: Long,
 ) {
     val colors = LocalSkysplitColors.current
-    val isLargeFont = shouldStackSheetAccessory(LocalDensity.current.fontScale)
+    val fontScale = LocalDensity.current.fontScale
+    val isLargeFont = shouldStackSheetAccessory(fontScale)
     val modelColor = colors.modelColor(entry.model)
     val statusColor = when (entry.status) {
         ModelFreshnessStatus.FRESH -> colors.positive
@@ -1640,19 +1753,22 @@ private fun ModelFreshnessRow(
         when (entry.status) {
             ModelFreshnessStatus.FRESH -> {
                 val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Fresh"
-                "$age · ${entry.pointCount} h"
+                "$age · ${entry.pointCount}\u00A0h"
             }
             ModelFreshnessStatus.STALE -> {
                 val age = entry.fetchedAtMillis?.let { formatAgeCompact(nowMillis - it) } ?: "Stale"
-                if (cleanReason != null) "Cached ($age) · $cleanReason" else "Stale ($age) · ${entry.pointCount} h"
+                if (cleanReason != null) "Cached ($age) · $cleanReason" else "Stale ($age) · ${entry.pointCount}\u00A0h"
             }
             ModelFreshnessStatus.FAILED -> if (cleanReason != null) "Failed · $cleanReason" else "Failed"
             ModelFreshnessStatus.MISSING -> "Not cached"
         }
     }
+    val statusLines = remember(statusText, fontScale) {
+        splitMiddotSeparatedLines(statusText, fontScale)
+    }
 
     val spokenRow = remember(entry, statusText) {
-        "${entry.model.displayName}: ${statusText.replace(" · ", ", ").replace(" h", " hours")}"
+        "${entry.model.displayName}: ${statusText.replace(" · ", ", ").replace("\u00A0h", " hours").replace(" h", " hours")}"
     }
 
     FlowRow(
@@ -1680,13 +1796,20 @@ private fun ModelFreshnessRow(
                 color = colors.ink,
             )
         }
-        Text(
-            text = statusText,
-            style = MaterialTheme.typography.labelSmall,
-            color = statusColor,
-            maxLines = if (isLargeFont) 3 else 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(
+            horizontalAlignment = if (isLargeFont) Alignment.Start else Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            statusLines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = statusColor,
+                    maxLines = if (isLargeFont) 3 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 
@@ -1696,6 +1819,10 @@ private fun DiagnosticStatRow(
     value: String,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
+    val valueLines = remember(value, fontScale) {
+        splitMiddotSeparatedLines(value, fontScale)
+    }
     val spokenStat = remember(label, value) {
         "$label: ${value.replace(" · ", ", ")}"
     }
@@ -1714,14 +1841,21 @@ private fun DiagnosticStatRow(
             color = colors.softInk,
             modifier = Modifier.padding(end = 12.dp),
         )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontWeight = FontWeight.Medium,
-                fontFeatureSettings = "tnum",
-            ),
-            color = colors.ink,
-        )
+        Column(
+            horizontalAlignment = if (valueLines.size > 1) Alignment.Start else Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            valueLines.forEach { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = colors.ink,
+                )
+            }
+        }
     }
 }
 
@@ -1757,7 +1891,7 @@ private fun HourStepperPill(
 ) {
     val colors = LocalSkysplitColors.current
     val useStacked = shouldStackSheetAccessory(LocalDensity.current.fontScale)
-    val formattedHour = formatHourLabel(hour, use24Hour)
+    val formattedHour = bindNonBreakingWeatherUnits(formatHourLabel(hour, use24Hour))
     val controls: @Composable (Boolean) -> Unit = { fillWidth ->
         Row(
             modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
@@ -1783,7 +1917,10 @@ private fun HourStepperPill(
             }
             Text(
                 text = formattedHour,
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = colors.ink,
                 maxLines = 1,
                 softWrap = false,
@@ -1809,12 +1946,12 @@ private fun HourStepperPill(
         }
     }
 
+    // Borderless tonal stepper container (zero box-inside-box outer border clutter)
     if (useStacked) {
         Column(
             modifier = modifier
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(colors.wash)
-                .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1829,10 +1966,9 @@ private fun HourStepperPill(
     } else {
         Row(
             modifier = modifier
-                .clip(RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(colors.wash)
-                .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -2078,22 +2214,50 @@ private fun SyncPeerRow(
             }
         }
 
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = status.statusBadge,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = statusColor,
-            )
-            if (status.lastSyncedLabel != null) {
+        if (useStackedActions) {
+            val badgeLines = remember(status.statusBadge) {
+                splitMiddotSeparatedLines(status.statusBadge, fontScale = 2.0f)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                badgeLines.forEachIndexed { idx, line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (idx == 0) FontWeight.Medium else FontWeight.Normal,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = if (idx == 0) statusColor else colors.softInk,
+                    )
+                }
+                if (status.lastSyncedLabel != null) {
+                    Text(
+                        text = bindNonBreakingWeatherUnits(status.lastSyncedLabel),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.softInk,
+                    )
+                }
+            }
+        } else {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
-                    text = "· ${status.lastSyncedLabel}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
+                    text = bindNonBreakingWeatherUnits(status.statusBadge),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = statusColor,
                 )
+                if (status.lastSyncedLabel != null) {
+                    Text(
+                        text = bindNonBreakingWeatherUnits(status.lastSyncedLabel),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.softInk,
+                    )
+                }
             }
         }
 

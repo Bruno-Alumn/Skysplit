@@ -17,6 +17,9 @@ import io.github.brunoalumn.skysplit.core.model.RadarState
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.StormTrackInfo
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisoryKind
+import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import java.util.Calendar
 import kotlin.math.PI
@@ -32,6 +35,7 @@ internal data class DebugDemoLaunchConfig(
     val imperialDemo: Boolean = false,
     val expandPressure: Boolean = false,
     val expandAdvisories: Boolean = false,
+    val seedOfficialAdvisory: Boolean = false,
     val seedTailscale: Boolean = false,
     val targetTab: SkysplitTab? = null,
     val targetMetric: MetricKind? = null,
@@ -171,6 +175,36 @@ internal object DebugDemoSeeding {
             radarNowcastStartMillis = nowMillis + 25L * 60_000L,
             radarNowcastPeakMmH = 6.2,
             tileVersion = 1,
+        )
+    }
+
+    /** Official NWS warning fixture for verifying collapsed word-boundary truncation before `· Until ...`. */
+    fun buildDemoOfficialAdvisory(nowMillis: Long): List<WeatherAdvisory> {
+        val tz = ForecastAligner.resolveTimeZone(MINNEAPOLIS.timeZoneId)
+        val cal = Calendar.getInstance(tz).apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 21)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+            if (timeInMillis <= nowMillis + ForecastAligner.HOUR_MILLIS) {
+                add(Calendar.DAY_OF_YEAR, 1)
+            }
+        }
+        val expires9Pm = cal.timeInMillis
+        return listOf(
+            WeatherAdvisory(
+                id = "nws:demo-blizzard-1",
+                kind = WeatherAdvisoryKind.OFFICIAL,
+                severity = WeatherAdvisorySeverity.EXTREME,
+                title = "Blizzard Warning",
+                summary = "Dangerous blowing snow and near-zero visibility expected along exposed corridors · Until 9:00 PM",
+                description = "Heavy snow bands and wind gusts up to 58 mph will produce whiteout conditions across open roadways through this evening.",
+                source = "NWS",
+                onsetMillis = nowMillis - ForecastAligner.HOUR_MILLIS,
+                expiresMillis = expires9Pm,
+                isOfficial = true,
+            ),
         )
     }
 

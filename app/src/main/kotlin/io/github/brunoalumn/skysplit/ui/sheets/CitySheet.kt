@@ -59,9 +59,12 @@ import io.github.brunoalumn.skysplit.ui.models.SearchGlyph
 import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
 import io.github.brunoalumn.skysplit.ui.models.WeatherConditionGlyph
 import io.github.brunoalumn.skysplit.ui.models.agreementLabel
+import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
 import io.github.brunoalumn.skysplit.ui.models.formatClockTime
 import io.github.brunoalumn.skysplit.ui.models.formatTemperature
+import io.github.brunoalumn.skysplit.ui.models.formatWrappedMetadataLines
 import io.github.brunoalumn.skysplit.ui.models.resolve24Hour
+import io.github.brunoalumn.skysplit.ui.models.splitMiddotSeparatedLines
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import java.util.Locale
@@ -203,8 +206,18 @@ fun CitySheet(
                 val currentLocationCity = state.currentLocationCity
                     ?: state.activeCity?.takeIf { state.isUsingCurrentLocation }
                 val currentLocationGlance = currentLocationCity?.let { state.cityGlances[it.id] }
+                val activeLocLines = remember(currentLocationCity, density.fontScale) {
+                    if (currentLocationCity == null) {
+                        listOf("Use device location")
+                    } else {
+                        formatWrappedMetadataLines(
+                            parts = listOf(currentLocationCity.name, currentLocationCity.subtitle),
+                            fontScale = density.fontScale,
+                        )
+                    }
+                }
                 val activeLocName = currentLocationCity?.let { city ->
-                    if (city.subtitle.isNotBlank()) "${city.name} · ${city.subtitle}" else city.name
+                    if (city.subtitle.isNotBlank()) "${city.name}, ${city.subtitle}" else city.name
                 }
                 val currentLocCd = buildString {
                     append("Current location")
@@ -255,13 +268,15 @@ fun CitySheet(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            text = activeLocName ?: "Use device location",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.softInk,
-                            maxLines = if (useStackedGlance) 3 else 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        activeLocLines.forEach { line ->
+                            Text(
+                                text = line,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.softInk,
+                                maxLines = if (useStackedGlance) 3 else 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         if (useStackedGlance && currentLocationGlance != null) {
                             CityGlancePreview(
                                 glance = currentLocationGlance,
@@ -550,13 +565,18 @@ private fun SearchResultRow(
                 overflow = TextOverflow.Ellipsis,
             )
             if (row.detail.isNotBlank()) {
-                Text(
-                    text = row.detail,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.softInk,
-                    maxLines = if (isLargeFont) 3 else 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                val detailLines = remember(row.detail, isLargeFont) {
+                    splitMiddotSeparatedLines(row.detail, if (isLargeFont) 2.0f else 1.0f)
+                }
+                detailLines.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.softInk,
+                        maxLines = if (isLargeFont) 3 else 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         Text(
@@ -657,13 +677,18 @@ private fun SavedCityRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (detail.isNotBlank()) {
-                    Text(
-                        text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.softInk,
-                        maxLines = if (useStackedGlance) 3 else 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    val detailLines = remember(detail, useStackedGlance) {
+                        splitMiddotSeparatedLines(detail, if (useStackedGlance) 2.0f else 1.0f)
+                    }
+                    detailLines.forEach { line ->
+                        Text(
+                            text = line,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.softInk,
+                            maxLines = if (useStackedGlance) 3 else 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
                 if (useStackedGlance && glance != null) {
                     CityGlancePreview(
@@ -723,10 +748,10 @@ private fun CityGlancePreview(
         val rainLabel = when {
             glance.isRainExpected && glance.isRainNow -> "Rain now"
             glance.isRainExpected && glance.rainStartMillis != null ->
-                "Rain ${formatClockTime(glance.rainStartMillis, timeZoneId, use24Hour)}"
+                bindNonBreakingWeatherUnits("Rain ${formatClockTime(glance.rainStartMillis, timeZoneId, use24Hour)}")
             glance.isRainExpected && glance.rainReportingModelCount >= 2 ->
                 "${glance.rainyModelCount}/${glance.rainReportingModelCount} rain"
-            glance.isRainExpected -> "Rain · 12 h"
+            glance.isRainExpected -> "Rain · 12\u00A0h"
             else -> null
         }
         val spreadLabel = glance.spreadC?.let { Formatters.formatHalfSpread(it, tempUnit) }
@@ -752,7 +777,10 @@ private fun CityGlancePreview(
             }
             Text(
                 text = tempText,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = colors.ink,
                 maxLines = 1,
                 softWrap = false,
@@ -779,7 +807,10 @@ private fun CityGlancePreview(
                 )
                 Text(
                     text = rainLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = colors.rainColor,
                     maxLines = 1,
                     softWrap = false,
@@ -789,7 +820,7 @@ private fun CityGlancePreview(
         } else if (spreadLabel != null) {
             Text(
                 text = spreadLabel,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = colors.softInk,
                 maxLines = 1,
                 softWrap = false,

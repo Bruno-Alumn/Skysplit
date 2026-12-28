@@ -260,6 +260,7 @@ object SevereWeatherEngine {
                 }
                 if (reportingInWindow >= 2) " · $rainyInWindow/$reportingInWindow models" else ""
             }
+            val inlineDetail = detail.replaceFirstChar { it.lowercase(locale) }
             advisories.add(
                 WeatherAdvisory(
                     id = "consensus:rain:${peakHour.epochMillis.floorDiv(ForecastAligner.HOUR_MILLIS)}",
@@ -267,7 +268,7 @@ object SevereWeatherEngine {
                     severity = if (isExtreme) WeatherAdvisorySeverity.EXTREME else WeatherAdvisorySeverity.SEVERE,
                     title = if (isExtreme) "Extreme rainfall" else "Heavy precipitation",
                     summary = "$detail$rainModels",
-                    description = "Multi-model consensus indicates intense precipitation ($detail). Watch for localized flooding and reduced visibility.",
+                    description = "Multi-model consensus indicates intense precipitation ($inlineDetail). Watch for localized flooding and reduced visibility.",
                     source = "Consensus",
                     onsetMillis = peakHour.epochMillis,
                     expiresMillis = peakHour.epochMillis + 6L * ForecastAligner.HOUR_MILLIS,

@@ -120,6 +120,7 @@ class MainActivity : ComponentActivity() {
         private const val DEBUG_EXTRA_DEMO_IMPERIAL: String = "skysplit_demo_imperial"
         private const val DEBUG_EXTRA_DEMO_EXPAND_PRESSURE: String = "skysplit_demo_expand_pressure"
         private const val DEBUG_EXTRA_DEMO_EXPAND_ADVISORIES: String = "skysplit_demo_expand_advisories"
+        private const val DEBUG_EXTRA_DEMO_OFFICIAL_ADVISORY: String = "skysplit_demo_official_advisory"
         private const val DEBUG_EXTRA_DEMO_TAILSCALE: String = "skysplit_demo_tailscale"
         private const val DEBUG_EXTRA_DEMO_TAB: String = "skysplit_demo_tab"
         private const val DEBUG_EXTRA_DEMO_METRIC: String = "skysplit_demo_metric"
@@ -145,6 +146,7 @@ class MainActivity : ComponentActivity() {
             val imperialDemo = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_IMPERIAL, false) }.getOrDefault(false)
             val expandPressure = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EXPAND_PRESSURE, false) }.getOrDefault(false)
             val expandAdvisories = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EXPAND_ADVISORIES, false) }.getOrDefault(false)
+            val seedOfficialAdvisory = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_OFFICIAL_ADVISORY, false) }.getOrDefault(false)
             val seedTailscale = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_TAILSCALE, false) }.getOrDefault(false)
             val tabName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_TAB) }.getOrNull()
             val targetTab = tabName?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
@@ -175,6 +177,7 @@ class MainActivity : ComponentActivity() {
                 imperialDemo ||
                 expandPressure ||
                 expandAdvisories ||
+                seedOfficialAdvisory ||
                 seedTailscale ||
                 targetTab != null ||
                 targetMetric != null ||
@@ -197,6 +200,7 @@ class MainActivity : ComponentActivity() {
                 imperialDemo = imperialDemo,
                 expandPressure = expandPressure,
                 expandAdvisories = expandAdvisories,
+                seedOfficialAdvisory = seedOfficialAdvisory,
                 seedTailscale = seedTailscale,
                 targetTab = targetTab,
                 targetMetric = targetMetric,

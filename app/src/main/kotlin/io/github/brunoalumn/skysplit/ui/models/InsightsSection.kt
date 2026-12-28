@@ -158,11 +158,11 @@ fun InsightsSection(
             val hours = ((window.endMillis - window.startMillis) / 3_600_000L).toInt().coerceAtLeast(1)
             val agr = "${agreementLabel(window.agreement)} ${stringResource(R.string.agreement_suffix)}"
             val presetSuffix = if (window.preset != OutdoorPreset.GENERAL) " · ${window.preset.label}" else ""
-            "$hours h · $agr$presetSuffix"
+            "$hours\u00A0h · $agr$presetSuffix"
         } else {
             when (settings.outdoorPreset) {
                 OutdoorPreset.STARGAZING -> "Too cloudy, wet, or uncertain for stargazing"
-                OutdoorPreset.CUSTOM -> "No 2 h match for your custom thresholds"
+                OutdoorPreset.CUSTOM -> "No 2\u00A0h match for your custom thresholds"
                 else -> "Too wet, windy, or uncertain for ${settings.outdoorPreset.label.lowercase()}"
             }
         }

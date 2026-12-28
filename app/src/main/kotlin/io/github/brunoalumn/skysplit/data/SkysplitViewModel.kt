@@ -1323,6 +1323,11 @@ class SkysplitViewModel(
                     selectedDayIndex = 0,
                     selectedHourIndex = clampedScrub,
                     radarState = seededRadarState ?: state.radarState,
+                    officialWarnings = if (config.seedOfficialAdvisory) {
+                        DebugDemoSeeding.buildDemoOfficialAdvisory(nowMillis)
+                    } else {
+                        state.officialWarnings
+                    },
                 )
             }
         } else if (config.stressHero || config.cityPreset.equals("stress", ignoreCase = true)) {

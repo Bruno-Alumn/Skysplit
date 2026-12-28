@@ -40,6 +40,41 @@ internal fun bindNonBreakingWeatherUnits(text: String): String {
     return NON_BREAKING_WEATHER_UNIT_REGEX.replace(text, "\u00A0")
 }
 
+/**
+ * Formats middot-separated metadata segments so they keep the crisp single-line `A · B` rhythm
+ * below [stackThreshold] (`< 1.5x`) and reflow into separate separator-free lines at `>= 1.5x`
+ * (preventing dangling `·` characters at line ends or starts under `2.0x` font scaling).
+ */
+internal fun formatWrappedMetadataLines(
+    parts: List<String>,
+    fontScale: Float,
+    stackThreshold: Float = 1.5f,
+): List<String> {
+    val clean = parts.mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+    if (clean.isEmpty()) return emptyList()
+    if (clean.size == 1) return listOf(bindNonBreakingWeatherUnits(clean[0]))
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    return if (safeScale >= stackThreshold) {
+        clean.map(::bindNonBreakingWeatherUnits)
+    } else {
+        listOf(bindNonBreakingWeatherUnits(clean.joinToString(" · ")))
+    }
+}
+
+/**
+ * Splits a pre-joined `A · B` string via [formatWrappedMetadataLines] so wrapped subtitles and
+ * status banners never strand a trailing or leading middot at large font scales.
+ */
+internal fun splitMiddotSeparatedLines(
+    text: String,
+    fontScale: Float,
+    stackThreshold: Float = 1.5f,
+): List<String> {
+    if (text.isBlank()) return emptyList()
+    val parts = text.split(" · ").mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+    return formatWrappedMetadataLines(parts, fontScale, stackThreshold)
+}
+
 @Immutable
 data class HourlyWindow(
     val points: List<HourlyConsensus>,

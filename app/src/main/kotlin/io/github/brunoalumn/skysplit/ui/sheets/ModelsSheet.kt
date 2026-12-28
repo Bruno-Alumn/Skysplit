@@ -45,6 +45,8 @@ import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.models.KeyGlyph
+import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
+import io.github.brunoalumn.skysplit.ui.models.splitMiddotSeparatedLines
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 
 /**
@@ -161,8 +163,8 @@ fun ModelsSheet(
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
                                         itemVerticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
@@ -172,7 +174,7 @@ fun ModelsSheet(
                                         )
                                         if (model == WeatherModel.AEMET) {
                                             Text(
-                                                text = "· Spain",
+                                                text = "Spain",
                                                 style = MaterialTheme.typography.labelSmall.copy(
                                                     fontWeight = FontWeight.Medium,
                                                 ),
@@ -186,7 +188,7 @@ fun ModelsSheet(
                                             provider = model.provider,
                                             resolutionLabel = model.resolutionLabel,
                                             fontScale = fontScale,
-                                        )
+                                        ).map(::bindNonBreakingWeatherUnits)
                                     }
                                     metadataLines.forEachIndexed { lineIdx, line ->
                                         Text(
@@ -205,17 +207,22 @@ fun ModelsSheet(
                                             AemetRowTone.ATTENTION -> colors.caution
                                             AemetRowTone.NEUTRAL -> colors.softInk
                                         }
-                                        Text(
-                                            text = aemetStatus.summary,
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = if (aemetStatus.tone != AemetRowTone.NEUTRAL) {
-                                                    FontWeight.Medium
-                                                } else {
-                                                    FontWeight.Normal
-                                                },
-                                            ),
-                                            color = statusColor,
-                                        )
+                                        val aemetLines = remember(aemetStatus.summary, fontScale) {
+                                            splitMiddotSeparatedLines(aemetStatus.summary, fontScale)
+                                        }
+                                        aemetLines.forEach { line ->
+                                            Text(
+                                                text = line,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (aemetStatus.tone != AemetRowTone.NEUTRAL) {
+                                                        FontWeight.Medium
+                                                    } else {
+                                                        FontWeight.Normal
+                                                    },
+                                                ),
+                                                color = statusColor,
+                                            )
+                                        }
                                     }
                                 }
                                 MinimalSwitch(

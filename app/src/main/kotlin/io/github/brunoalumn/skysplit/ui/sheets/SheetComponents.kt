@@ -404,7 +404,7 @@ internal fun <T> MinimalSegmentedStrip(
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
     val activeThumbBg = if (colors.isDark) colors.strongWash else colors.paper
-    val activeThumbBorder = if (colors.isDark) colors.strongLine else colors.hairline
+    val activeThumbBorder = if (colors.isDark) colors.strongLine.copy(alpha = 0.55f) else colors.hairline
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val layoutMode = resolveSegmentedStripLayout(
@@ -417,13 +417,13 @@ internal fun <T> MinimalSegmentedStrip(
             layoutMode == SegmentedStripLayoutMode.SINGLE_COLUMN_STACK
         ) {
             val chunkSize = if (layoutMode == SegmentedStripLayoutMode.SINGLE_COLUMN_STACK) 1 else 2
+            // Borderless tonal track so active thumb never sits as a box-inside-box double border
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .alpha(if (enabled) 1f else 0.45f)
                     .clip(RoundedCornerShape(12.dp))
                     .background(colors.wash)
-                    .border(1.dp, colors.hairline, RoundedCornerShape(12.dp))
                     .padding(3.dp)
                     .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -452,7 +452,7 @@ internal fun <T> MinimalSegmentedStrip(
                                         .background(if (isSelected) activeThumbBg else Color.Transparent)
                                         .then(
                                             if (isSelected) {
-                                                Modifier.border(0.75.dp, activeThumbBorder, RoundedCornerShape(9.dp))
+                                                Modifier.border(0.5.dp, activeThumbBorder, RoundedCornerShape(9.dp))
                                             } else {
                                                 Modifier
                                             },
@@ -464,6 +464,7 @@ internal fun <T> MinimalSegmentedStrip(
                                         text = label,
                                         style = MaterialTheme.typography.labelLarge.copy(
                                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            fontFeatureSettings = "tnum",
                                         ),
                                         color = if (isSelected) colors.ink else colors.softInk,
                                         textAlign = TextAlign.Center,
@@ -484,15 +485,14 @@ internal fun <T> MinimalSegmentedStrip(
                     .alpha(if (enabled) 1f else 0.45f),
                 contentAlignment = Alignment.Center,
             ) {
-                // Visual segmented track centered behind >= 48dp accessible touch targets;
+                // Borderless tonal segmented track centered behind >= 48dp accessible touch targets;
                 // expands cleanly with taller thumbs at large font scales so thumbs never protrude.
                 Box(
                     modifier = Modifier
                         .matchParentSize()
                         .padding(vertical = if (isLargeFont) 0.dp else 5.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(colors.wash)
-                        .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
+                        .background(colors.wash),
                 )
                 Row(
                     modifier = Modifier
@@ -521,7 +521,7 @@ internal fun <T> MinimalSegmentedStrip(
                                     .background(if (isSelected) activeThumbBg else Color.Transparent)
                                     .then(
                                         if (isSelected) {
-                                            Modifier.border(0.75.dp, activeThumbBorder, RoundedCornerShape(9.dp))
+                                            Modifier.border(0.5.dp, activeThumbBorder, RoundedCornerShape(9.dp))
                                         } else {
                                             Modifier
                                         },
@@ -533,6 +533,7 @@ internal fun <T> MinimalSegmentedStrip(
                                     text = label,
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontFeatureSettings = "tnum",
                                     ),
                                     color = if (isSelected) colors.ink else colors.softInk,
                                     textAlign = TextAlign.Center,

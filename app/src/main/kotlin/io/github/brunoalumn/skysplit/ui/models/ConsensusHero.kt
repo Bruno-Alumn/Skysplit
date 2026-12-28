@@ -422,7 +422,7 @@ private fun AemetInlineKeyCta(
     val fontScale = LocalDensity.current.fontScale
     val stackTwoLines = shouldStackAemetInlineCta(fontScale)
     val isInvalid = state == AemetInlineCtaState.INVALID_KEY
-    val leadCopy = if (isInvalid) "AEMET key rejected" else "AEMET 1 h Spain model"
+    val leadCopy = if (isInvalid) "AEMET key rejected" else "AEMET 1\u00A0h Spain model"
     val actionCopy = if (isInvalid) "Fix key…" else "Set key…"
     val spokenLabel = if (isInvalid) {
         "AEMET API key rejected. Fix key in Settings."
@@ -1027,7 +1027,7 @@ private fun RainOutlookBadge(
     val accent = if (isWet) colors.rainColor else colors.softInk
     val label = if (!isWet) {
         val dryCount = outlook.totalModels - outlook.rainyModels
-        "$dryCount/${outlook.totalModels} dry · 12 h"
+        "$dryCount/${outlook.totalModels} dry · 12\u00A0h"
     } else if (outlook.isRainNow || outlook.firstRainMillis == null) {
         "${outlook.rainyModels}/${outlook.totalModels} rain now"
     } else {
