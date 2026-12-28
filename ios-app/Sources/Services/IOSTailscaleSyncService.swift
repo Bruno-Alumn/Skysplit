@@ -109,6 +109,7 @@ final class IOSTailscaleSyncService: ObservableObject {
     private let secrets: SyncSecretStore
     private let isLive: Bool
     private let demoLocalNetworkDenied: Bool
+    private let demoNoAEMETKey: Bool
 
     private var record: SyncRecord
     private var apiKeys: [String: String] = [:]
@@ -130,13 +131,15 @@ final class IOSTailscaleSyncService: ObservableObject {
         preferences: Preferences = Preferences(),
         secrets: SyncSecretStore? = nil,
         isLive: Bool = true,
-        demoLocalNetworkDenied: Bool = false
+        demoLocalNetworkDenied: Bool = false,
+        demoNoAEMETKey: Bool = false
     ) {
         self.store = store
         self.preferences = preferences
         self.secrets = secrets ?? (isLive ? IOSKeychainSecretStore() : MemorySecretStore())
         self.isLive = isLive
         self.demoLocalNetworkDenied = demoLocalNetworkDenied
+        self.demoNoAEMETKey = demoNoAEMETKey
         self.deviceName = UIDevice.current.name
         self.isEnabled = preferences.isSyncEnabled
         self.syncsAPIKeys = preferences.syncsAPIKeys
@@ -812,7 +815,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         homeAssistantListener = demoLocalNetworkDenied ? .failed("Local Network access denied") : .listening
         isLocalNetworkDenied = demoLocalNetworkDenied
         localAddress = "100.84.22.14"
-        aemetKey = "demo-aemet-key"
+        aemetKey = demoNoAEMETKey ? "" : "demo-aemet-key"
         let now = Date()
         let meshSyncedAt = now.addingTimeInterval(-180)
         lastAccuracyMeshSync = meshSyncedAt

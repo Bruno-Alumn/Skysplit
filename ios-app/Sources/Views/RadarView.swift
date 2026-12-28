@@ -421,11 +421,11 @@ struct RadarView: View {
         // Subtle regional town reference labels (keeps iPad 13" cartographically grounded)
         let regionalLabels: [(name: String, dx: CGFloat, dy: CGFloat)] = store.city?.id == 3117735
             ? [
-                ("Segovia", -92, -108),
-                ("Guadalajara", 118, -46),
-                ("Toledo", -58, 124),
+                ("Segovia", -96, -118),
+                ("Guadalajara", 142, -52),
+                ("Toledo", -68, 134),
                 ("Ávila", -158, -32),
-                ("Aranjuez", 22, 108),
+                ("Aranjuez", 34, 128),
             ]
             : [
                 ("N Sector", -16, -124),

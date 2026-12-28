@@ -6,16 +6,35 @@ import UIKit
 /// then organizes Tailscale Sync and Home Assistant API as clean native NavigationLink detail pages
 /// with one unified status indicator style and auto-saving framed inputs.
 struct SettingsSyncSheet: View {
+    enum Destination: Hashable {
+        case tailscaleSync
+        case homeAssistant
+    }
+
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
+    var initialDestination: Destination? = nil
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @State private var path: [Destination]
+
+    init(
+        store: IOSWeatherStore,
+        sync: IOSTailscaleSyncService,
+        initialDestination: Destination? = nil
+    ) {
+        self.store = store
+        self.sync = sync
+        self.initialDestination = initialDestination
+        _path = State(initialValue: initialDestination.map { [$0] } ?? [])
+    }
+
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             Form {
                 if sync.isLocalNetworkDenied {
                     localNetworkDeniedSection
@@ -26,6 +45,14 @@ struct SettingsSyncSheet: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(for: Destination.self) { destination in
+                switch destination {
+                case .tailscaleSync:
+                    TailscaleSyncDetailView(store: store, sync: sync, onDismissSheet: { dismiss() })
+                case .homeAssistant:
+                    HomeAssistantDetailView(sync: sync, onDismissSheet: { dismiss() })
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
@@ -92,9 +119,7 @@ struct SettingsSyncSheet: View {
 
     private var integrationsSection: some View {
         Section {
-            NavigationLink {
-                TailscaleSyncDetailView(store: store, sync: sync)
-            } label: {
+            NavigationLink(value: Destination.tailscaleSync) {
                 HStack(spacing: 10) {
                     Text("Tailscale & LAN Sync")
                         .foregroundStyle(.primary)
@@ -107,9 +132,7 @@ struct SettingsSyncSheet: View {
                 }
             }
 
-            NavigationLink {
-                HomeAssistantDetailView(sync: sync)
-            } label: {
+            NavigationLink(value: Destination.homeAssistant) {
                 HStack(spacing: 10) {
                     Text("Home Assistant API")
                         .foregroundStyle(.primary)
@@ -305,6 +328,7 @@ private struct SettingsInputFrame: ViewModifier {
 private struct TailscaleSyncDetailView: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
+    var onDismissSheet: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -498,6 +522,15 @@ private struct TailscaleSyncDetailView: View {
         }
         .navigationTitle("Tailscale & LAN Sync")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Done") {
+                    commitPendingDrafts()
+                    onDismissSheet()
+                }
+                .fontWeight(.semibold)
+            }
+        }
         .onAppear {
             passphraseDraft = sync.passphrase
             aemetKeyDraft = sync.aemetKey
@@ -584,6 +617,7 @@ private struct TailscaleSyncDetailView: View {
 
 private struct HomeAssistantDetailView: View {
     @ObservedObject var sync: IOSTailscaleSyncService
+    var onDismissSheet: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -652,6 +686,12 @@ private struct HomeAssistantDetailView: View {
         }
         .navigationTitle("Home Assistant API")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Done") { onDismissSheet() }
+                    .fontWeight(.semibold)
+            }
+        }
         .task(id: hasCopiedEndpoint) {
             guard hasCopiedEndpoint else { return }
             try? await Task.sleep(nanoseconds: 1_500_000_000)

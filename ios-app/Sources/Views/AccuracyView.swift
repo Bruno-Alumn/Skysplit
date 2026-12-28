@@ -90,8 +90,9 @@ struct AccuracyView: View {
             }
             .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
             .padding(.top, 12)
-            .padding(.bottom, 32)
+            .padding(.bottom, useTwoColumns ? 36 : 84)
         }
+        .softBottomScrollEdge()
         .measureWidth($containerWidth)
         .background(IOSTheme.background(scheme))
         .sheet(isPresented: $showExportSheet) {
@@ -181,7 +182,7 @@ struct AccuracyView: View {
     // MARK: - Quiet 1-Line Mesh Metadata Footnote
 
     private var accuracyMeshFootnote: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "network")
                 .font(.caption)
                 .foregroundStyle(.secondary)

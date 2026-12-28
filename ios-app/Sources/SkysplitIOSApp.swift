@@ -9,7 +9,9 @@ struct SkysplitIOSApp: App {
 
     private let initialTab: PopoverTab?
     private let initialOpenSettings: Bool
+    private let initialSettingsDestination: SettingsSyncSheet.Destination?
     private let initialOpenCities: Bool
+    private let initialDemoScrollTarget: String?
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -31,11 +33,17 @@ struct SkysplitIOSApp: App {
             return nil
         }()
         self.initialTab = tabArg
-        self.initialOpenSettings = isDemo && (
+        let openSettingsSync = isDemo && (
+            args.contains("-settings-sync")
+                || args.contains("--settings-sync")
+                || env["SKYSPLIT_SHEET"] == "settings-sync"
+        )
+        self.initialOpenSettings = openSettingsSync || (isDemo && (
             args.contains("-settings")
                 || args.contains("--settings")
                 || env["SKYSPLIT_SHEET"] == "settings"
-        )
+        ))
+        self.initialSettingsDestination = openSettingsSync ? .tailscaleSync : nil
         self.initialOpenCities = isDemo && (
             args.contains("-cities")
                 || args.contains("--cities")
@@ -45,14 +53,35 @@ struct SkysplitIOSApp: App {
             args.contains("-demo-ln-denied")
                 || env["SKYSPLIT_DEMO_LN_DENIED"] == "1"
         )
+        let demoNoAEMETKey = isDemo && (
+            args.contains("-demo-no-aemet-key")
+                || args.contains("--demo-no-aemet-key")
+                || env["SKYSPLIT_DEMO_NO_AEMET_KEY"] == "1"
+        )
+        let demoScrollTarget: String? = {
+            guard isDemo else { return nil }
+            if let idx = args.firstIndex(of: "-demo-scroll"), idx + 1 < args.count {
+                return args[idx + 1]
+            }
+            if let idx = args.firstIndex(of: "--demo-scroll"), idx + 1 < args.count {
+                return args[idx + 1]
+            }
+            return env["SKYSPLIT_DEMO_SCROLL"]
+        }()
+        self.initialDemoScrollTarget = demoScrollTarget
 
         let prefs = isDemo ? Preferences(defaults: MemoryDefaults()) : Preferences()
-        let weatherStore = IOSWeatherStore(preferences: prefs, isDemo: isDemo)
+        let weatherStore = IOSWeatherStore(
+            preferences: prefs,
+            isDemo: isDemo,
+            demoNoAEMETKey: demoNoAEMETKey
+        )
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,
             preferences: prefs,
             isLive: !isDemo,
-            demoLocalNetworkDenied: demoLocalNetworkDenied
+            demoLocalNetworkDenied: demoLocalNetworkDenied,
+            demoNoAEMETKey: demoNoAEMETKey
         )
         _store = StateObject(wrappedValue: weatherStore)
         _sync = StateObject(wrappedValue: syncService)
@@ -64,7 +93,9 @@ struct SkysplitIOSApp: App {
                 store: store,
                 sync: sync,
                 initialShowSettings: initialOpenSettings,
-                initialShowCities: initialOpenCities
+                initialSettingsDestination: initialSettingsDestination,
+                initialShowCities: initialOpenCities,
+                initialDemoScrollTarget: initialDemoScrollTarget
             )
                 .onAppear {
                     store.start(initialTab: initialTab)

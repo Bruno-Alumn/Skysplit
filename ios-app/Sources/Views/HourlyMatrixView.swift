@@ -51,6 +51,7 @@ struct HourlyMatrixView: View {
                 Spacer()
                 stepToggle
             }
+            .frame(height: 36)
         }
     }
 }

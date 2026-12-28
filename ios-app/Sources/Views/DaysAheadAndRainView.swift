@@ -54,7 +54,7 @@ struct DaysAheadAndRainView: View {
                     }
                 }
             } else {
-                HStack(alignment: .firstTextBaseline) {
+                HStack(alignment: .center) {
                     titleView
                     Spacer()
                     if let totals = rain.totals24h, totals.medianTotalMm >= 0.05 {
@@ -64,6 +64,7 @@ struct DaysAheadAndRainView: View {
                             .foregroundStyle(IOSTheme.rain(scheme))
                     }
                 }
+                .frame(minHeight: 36)
             }
 
             if let headline = rain.headline {

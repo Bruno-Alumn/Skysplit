@@ -7,6 +7,8 @@ import SwiftUI
 struct ModelsView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
+    var demoScrollTarget: String? = nil
+    var onOpenAEMETSettings: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -15,6 +17,7 @@ struct ModelsView: View {
     @ScaledMetric(relativeTo: .largeTitle) private var scaledRegularHero: CGFloat = 64
 
     @State private var containerWidth: CGFloat = 0
+    @State private var hasAppliedDemoScroll = false
 
     private var effectiveWidth: CGFloat {
         containerWidth > 0 ? containerWidth : (isRegularWidth ? 760 : 390)
@@ -40,37 +43,70 @@ struct ModelsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: IOSTheme.sectionSpacing) {
-                if let summary = store.summary, let chartComparison = store.activeChartComparison {
-                    if !store.advisories.isEmpty {
-                        advisoryBanner(store.advisories[0])
-                    }
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: useTwoColumns ? IOSTheme.sectionSpacing : 18) {
+                    if let summary = store.summary, let chartComparison = store.activeChartComparison {
+                        if !store.advisories.isEmpty {
+                            advisoryBanner(store.advisories[0])
+                        }
 
-                    heroHeader(summary)
+                        heroHeader(summary)
 
-                    ModelChipsBar(store: store, scrubber: store.scrubber)
+                        VStack(alignment: .leading, spacing: 0) {
+                            ModelChipsBar(
+                                store: store,
+                                scrubber: store.scrubber,
+                                onOpenAEMETSettings: onOpenAEMETSettings
+                            )
 
-                    VStack(alignment: .leading, spacing: 12) {
-                        metricHeaderRow
+                            if store.needsAEMETKeyForCurrentCity {
+                                aemetInlineNotice(isInvalidKey: false)
+                            } else if store.hasInvalidAEMETKeyForCurrentCity {
+                                aemetInlineNotice(isInvalidKey: true)
+                            }
+                        }
 
-                        MultiModelChartView(
-                            comparison: chartComparison,
-                            daylight: store.activeChartDaylight,
-                            metric: store.metric,
-                            formatter: store.formatter,
-                            labels: store.timeLabels,
-                            horizonLabel: chartHorizonLabel,
-                            scrubber: store.scrubber
-                        )
-                    }
+                        VStack(alignment: .leading, spacing: 12) {
+                            metricHeaderRow
 
-                    insightsStrip
+                            MultiModelChartView(
+                                comparison: chartComparison,
+                                daylight: store.activeChartDaylight,
+                                metric: store.metric,
+                                formatter: store.formatter,
+                                labels: store.timeLabels,
+                                horizonLabel: chartHorizonLabel,
+                                scrubber: store.scrubber
+                            )
+                        }
 
-                    if useTwoColumns {
-                        HStack(alignment: .top, spacing: 28) {
-                            DaysAheadAndRainView(store: store)
+                        insightsStrip
+
+                        if useTwoColumns {
+                            HStack(alignment: .top, spacing: 28) {
+                                DaysAheadAndRainView(store: store)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .id("days")
+                                HourlyMatrixView(
+                                    comparison: chartComparison,
+                                    metric: store.metric,
+                                    stepHours: $store.stepHours,
+                                    formatter: store.formatter,
+                                    labels: store.timeLabels,
+                                    timeZone: store.timeZone,
+                                    scrubber: store.scrubber
+                                )
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .id("matrix")
+                            }
+                            HairlineDivider()
+                            AtmosphereSolarView(store: store)
+                                .id("atmosphere")
+                        } else {
+                            DaysAheadAndRainView(store: store)
+                                .id("days")
+                            HairlineDivider()
                             HourlyMatrixView(
                                 comparison: chartComparison,
                                 metric: store.metric,
@@ -80,40 +116,83 @@ struct ModelsView: View {
                                 timeZone: store.timeZone,
                                 scrubber: store.scrubber
                             )
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id("matrix")
+                            HairlineDivider()
+                            AtmosphereSolarView(store: store)
+                                .id("atmosphere")
                         }
-                        HairlineDivider()
-                        AtmosphereSolarView(store: store)
+                    } else if store.isRefreshing {
+                        loadingState
                     } else {
-                        DaysAheadAndRainView(store: store)
-                        HairlineDivider()
-                        HourlyMatrixView(
-                            comparison: chartComparison,
-                            metric: store.metric,
-                            stepHours: $store.stepHours,
-                            formatter: store.formatter,
-                            labels: store.timeLabels,
-                            timeZone: store.timeZone,
-                            scrubber: store.scrubber
-                        )
-                        HairlineDivider()
-                        AtmosphereSolarView(store: store)
+                        emptyOrErrorState
                     }
-                } else if store.isRefreshing {
-                    loadingState
-                } else {
-                    emptyOrErrorState
                 }
+                .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
+                .padding(.top, useTwoColumns ? 10 : 4)
+                .padding(.bottom, useTwoColumns ? 36 : 84)
             }
-            .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
-            .padding(.top, 10)
-            .padding(.bottom, 32)
+            .softBottomScrollEdge()
+            .measureWidth($containerWidth)
+            .background(IOSTheme.background(scheme))
+            .refreshable {
+                await store.refreshAsync(force: true)
+            }
+            .onChange(of: store.summary != nil) { _, hasSummary in
+                applyDemoScrollIfNeeded(proxy: proxy, hasSummary: hasSummary)
+            }
+            .onAppear {
+                applyDemoScrollIfNeeded(proxy: proxy, hasSummary: store.summary != nil)
+            }
         }
-        .measureWidth($containerWidth)
-        .background(IOSTheme.background(scheme))
-        .refreshable {
-            await store.refreshAsync(force: true)
+    }
+
+    private func applyDemoScrollIfNeeded(proxy: ScrollViewProxy, hasSummary: Bool) {
+        guard hasSummary, !hasAppliedDemoScroll, let target = demoScrollTarget, !target.isEmpty else { return }
+        hasAppliedDemoScroll = true
+        DispatchQueue.main.async {
+            proxy.scrollTo(target, anchor: .top)
         }
+    }
+
+    // MARK: - Inline Spain AEMET Notice (Calm, Borderless Typography)
+
+    private func aemetInlineNotice(isInvalidKey: Bool) -> some View {
+        let messageText: Text = {
+            let lead = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1 h Spain model ")
+                .foregroundStyle(.secondary)
+            let sep = Text("· ")
+                .foregroundStyle(.tertiary)
+            let action = Text(isInvalidKey ? "Fix key…" : "Set key…")
+                .fontWeight(.semibold)
+                .foregroundStyle(IOSTheme.accent(scheme))
+            return lead + sep + action
+        }()
+
+        return Button(action: onOpenAEMETSettings) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Image(systemName: isInvalidKey ? "exclamationmark.triangle.fill" : "key.fill")
+                    .font(.caption2)
+                    .foregroundStyle(isInvalidKey ? IOSTheme.warning(scheme) : .secondary)
+                    .accessibilityHidden(true)
+                messageText
+                    .font(.caption)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 2)
+            .padding(.top, 2)
+            .padding(.bottom, 4)
+            .frame(minHeight: 32, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            isInvalidKey
+                ? "AEMET API key rejected. Fix key in Settings."
+                : "AEMET 1-hour Spain model requires an API key. Set key in Settings."
+        )
+        .accessibilityHint("Double-tap to open Tailscale Sync and configure the AEMET API key.")
     }
 
     // MARK: - Metric Switcher + Selected Day Filter
@@ -575,6 +654,7 @@ struct ModelsView: View {
 private struct ModelChipsBar: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var scrubber: IOSScrubber
+    var onOpenAEMETSettings: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -587,9 +667,16 @@ private struct ModelChipsBar: View {
                 let isFocused = scrubber.focusedModelID == model.id
                 let currentValue = store.activeChartComparison?.sample(model.id, at: hour)?[store.metric]
                 let status = store.statuses[model.id]
+                let needsKeyAction: Bool = {
+                    if case .needsKey = status { return true }
+                    if case .failed(.invalidKey) = status { return true }
+                    return false
+                }()
 
                 Button {
-                    if isEnabled {
+                    if needsKeyAction {
+                        onOpenAEMETSettings()
+                    } else if isEnabled {
                         scrubber.toggleModelFocus(model.id)
                     } else {
                         store.toggleModel(model.id)
@@ -649,7 +736,11 @@ private struct ModelChipsBar: View {
                     }
                 }
                 .accessibilityLabel(chipAccessibilityLabel(model: model, isEnabled: isEnabled, isFocused: isFocused, value: currentValue, status: status))
-                .accessibilityHint(isEnabled ? "Double-tap to focus or clear focus. Long-press to hide." : "Double-tap to enable this model.")
+                .accessibilityHint(
+                    needsKeyAction
+                        ? "Double-tap to open Settings and configure the AEMET API key."
+                        : (isEnabled ? "Double-tap to focus or clear focus. Long-press to hide." : "Double-tap to enable this model.")
+                )
                 .accessibilityAddTraits(isFocused ? .isSelected : [])
             }
         }

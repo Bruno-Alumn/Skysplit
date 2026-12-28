@@ -59,7 +59,7 @@ struct AtmosphereSolarView: View {
     // MARK: - Atmosphere Metrics + 48h Pressure Chart
 
     private func atmosphereSection(_ c: Consensus) -> some View {
-        let cols = Array(repeating: GridItem(.flexible(), spacing: 12), count: gridColumnCount)
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: gridColumnCount)
         return VStack(alignment: .leading, spacing: 12) {
             Text("Atmosphere")
                 .font(.footnote.weight(.semibold))
@@ -109,43 +109,42 @@ struct AtmosphereSolarView: View {
                         showPressureChart.toggle()
                     }
                 } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 5) {
                             Text("Pressure")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                             if hasPressureHistory {
-                                HStack(spacing: 3) {
-                                    Text(showPressureChart ? "Hide" : "48h chart")
+                                HStack(spacing: 2) {
+                                    Text(showPressureChart ? "Hide" : "48h")
                                         .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
                                     Image(systemName: showPressureChart ? "chevron.up" : "chevron.down")
                                         .font(.system(size: 8.5, weight: .bold))
                                         .accessibilityHidden(true)
                                 }
                                 .foregroundStyle(IOSTheme.accent(scheme))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule().fill(IOSTheme.accent(scheme).opacity(scheme == .dark ? 0.16 : 0.10))
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(IOSTheme.accent(scheme).opacity(0.28), lineWidth: 0.5)
-                                )
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                         Text(c.surfacePressure.flatMap { $0.isFinite ? store.formatter.pressure($0) : nil } ?? "—")
                             .font(.headline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                            .minimumScaleFactor(0.85)
                         if let trend = store.pressureTrend {
                             Text("\(trend.direction.label) \(store.formatter.pressureDelta(trend.deltaHpa, includeUnit: true))")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                                .minimumScaleFactor(0.85)
                         }
                     }
-                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 54, alignment: .topLeading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -201,6 +200,7 @@ struct AtmosphereSolarView: View {
                     .minimumScaleFactor(0.85)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
         .accessibilityElement(children: accessibilityLabelOverride != nil ? .ignore : .combine)
         .accessibilityLabel(accessibilityLabelOverride ?? [title, value, subtitle].compactMap { $0 }.joined(separator: ", "))
     }
@@ -366,6 +366,7 @@ struct AtmosphereSolarView: View {
                     Spacer()
                     remainingView
                 }
+                .frame(minHeight: 36)
             }
 
             solarArcCanvas(solar)
@@ -416,31 +417,49 @@ struct AtmosphereSolarView: View {
     private func solarArcCanvas(_ solar: SolarDay) -> some View {
         let horizonColor = IOSTheme.hairline(scheme, contrast: contrast)
         let sunColor = Color(hex: scheme == .dark ? 0xF5BE41 : 0xD9820B)
+        let nightArcColor = Color.secondary.opacity(scheme == .dark ? 0.34 : 0.28)
 
         return Canvas { context, size in
             guard size.width > 10, size.height > 12 else { return }
-            let horizonY = size.height * 0.68
+            let horizonY = size.height * 0.56
+            let amplitude = size.height * 0.34
             var horizon = Path()
             horizon.move(to: CGPoint(x: 0, y: horizonY))
             horizon.addLine(to: CGPoint(x: size.width, y: horizonY))
             context.stroke(horizon, with: .color(horizonColor), lineWidth: 0.75)
 
-            let steps = 48
-            var arc = Path()
+            let steps = 72
+            var dayArc = Path()
+            var nightArc = Path()
+            var prevPoint: CGPoint?
+            var prevAbove = false
             for i in 0...steps {
                 let frac = Double(i) / Double(steps)
                 let x = CGFloat(frac) * size.width
                 let angle = (frac - 0.5) * 2.0 * .pi
-                let y = horizonY - CGFloat(cos(angle)) * (size.height * 0.48)
-                if i == 0 { arc.move(to: CGPoint(x: x, y: y)) } else { arc.addLine(to: CGPoint(x: x, y: y)) }
+                let y = horizonY - CGFloat(cos(angle)) * amplitude
+                let pt = CGPoint(x: x, y: y)
+                let isAbove = y <= horizonY
+                if let prev = prevPoint {
+                    if isAbove || prevAbove {
+                        dayArc.move(to: prev)
+                        dayArc.addLine(to: pt)
+                    } else {
+                        nightArc.move(to: prev)
+                        nightArc.addLine(to: pt)
+                    }
+                }
+                prevPoint = pt
+                prevAbove = isAbove
             }
-            context.stroke(arc, with: .color(sunColor.opacity(0.65)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            context.stroke(nightArc, with: .color(nightArcColor), style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            context.stroke(dayArc, with: .color(sunColor.opacity(0.78)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
 
-            // Current sun position dot
-            let nowFrac = solar.dayFraction.isFinite ? min(max(solar.dayFraction, 0), 1) : 0.5
+            // Current sun position dot (clamped cleanly inside canvas bounds at all hours)
+            let nowFrac = solar.dayFraction.isFinite ? min(max(solar.dayFraction, 0.03), 0.97) : 0.5
             let sx = CGFloat(nowFrac) * size.width
             let sAngle = (nowFrac - 0.5) * 2.0 * .pi
-            let sy = horizonY - CGFloat(cos(sAngle)) * (size.height * 0.48)
+            let sy = min(max(horizonY - CGFloat(cos(sAngle)) * amplitude, 7), size.height - 7)
             context.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(IOSTheme.canvasHalo(scheme)))
             context.fill(Path(ellipseIn: CGRect(x: sx - 4, y: sy - 4, width: 8, height: 8)), with: .color(solar.isDaylight ? sunColor : .secondary))
         }
@@ -515,6 +534,7 @@ struct AtmosphereSolarView: View {
                     Spacer()
                     scaleToggle
                 }
+                .frame(height: 36)
                 HStack(spacing: 14) {
                     aqiBadge
                     Spacer()

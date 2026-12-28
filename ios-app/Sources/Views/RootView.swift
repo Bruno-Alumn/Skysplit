@@ -11,7 +11,9 @@ struct RootView: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
     var initialShowSettings: Bool = false
+    var initialSettingsDestination: SettingsSyncSheet.Destination? = nil
     var initialShowCities: Bool = false
+    var initialDemoScrollTarget: String? = nil
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -20,6 +22,7 @@ struct RootView: View {
 
     @State private var showCitiesSheet = false
     @State private var showSettingsSheet = false
+    @State private var settingsInitialDestination: SettingsSyncSheet.Destination? = nil
     @State private var showShareSheet = false
     @State private var hasAppliedInitialSheet = false
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
@@ -41,6 +44,7 @@ struct RootView: View {
             if !hasAppliedInitialSheet {
                 hasAppliedInitialSheet = true
                 if initialShowSettings {
+                    settingsInitialDestination = initialSettingsDestination
                     showSettingsSheet = true
                 } else if initialShowCities {
                     showCitiesSheet = true
@@ -52,8 +56,12 @@ struct RootView: View {
                 .pageSheetSizing()
         }
         .sheet(isPresented: $showSettingsSheet) {
-            SettingsSyncSheet(store: store, sync: sync)
-                .pageSheetSizing()
+            SettingsSyncSheet(
+                store: store,
+                sync: sync,
+                initialDestination: settingsInitialDestination
+            )
+            .pageSheetSizing()
         }
         .sheet(isPresented: $showShareSheet) {
             IOSShareSheet(items: [store.shareSummaryText()])
@@ -65,15 +73,20 @@ struct RootView: View {
     private func iPhoneLayout(availableWidth: CGFloat) -> some View {
         let isWideSinglePane = availableWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
         return TabView(selection: $store.tab) {
-            compactTabContainer {
-                ModelsView(store: store, isRegularWidth: isWideSinglePane)
+            compactTabContainer(showBottomScrollFade: true) {
+                ModelsView(
+                    store: store,
+                    isRegularWidth: isWideSinglePane,
+                    demoScrollTarget: initialDemoScrollTarget,
+                    onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) }
+                )
             }
             .tabItem {
                 Label("Models", systemImage: "chart.xyaxis.line")
             }
             .tag(PopoverTab.models)
 
-            compactTabContainer {
+            compactTabContainer(showBottomScrollFade: false) {
                 RadarView(store: store, radar: store.radar, isRegularWidth: isWideSinglePane)
             }
             .tabItem {
@@ -81,7 +94,7 @@ struct RootView: View {
             }
             .tag(PopoverTab.radar)
 
-            compactTabContainer {
+            compactTabContainer(showBottomScrollFade: true) {
                 AccuracyView(store: store, isRegularWidth: isWideSinglePane)
             }
             .tabItem {
@@ -92,9 +105,30 @@ struct RootView: View {
         .tint(IOSTheme.accent(scheme))
     }
 
-    private func compactTabContainer<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        NavigationStack {
+    private func compactTabContainer<Content: View>(
+        showBottomScrollFade: Bool,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let canvas = IOSTheme.background(scheme)
+        return NavigationStack {
             content()
+                .overlay(alignment: .bottom) {
+                    if showBottomScrollFade {
+                        LinearGradient(
+                            stops: [
+                                .init(color: canvas.opacity(0), location: 0.0),
+                                .init(color: canvas.opacity(0.78), location: 0.40),
+                                .init(color: canvas.opacity(0.98), location: 0.72),
+                                .init(color: canvas, location: 1.0),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 92)
+                        .ignoresSafeArea(edges: .bottom)
+                        .allowsHitTesting(false)
+                    }
+                }
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .principal) {
@@ -144,7 +178,7 @@ struct RootView: View {
                         .accessibilityLabel("Share forecast")
 
                         Button {
-                            showSettingsSheet = true
+                            openSettings()
                         } label: {
                             ZStack(alignment: .topTrailing) {
                                 Image(systemName: "slider.horizontal.3")
@@ -180,7 +214,12 @@ struct RootView: View {
                 Group {
                     switch store.tab {
                     case .models:
-                        ModelsView(store: store, isRegularWidth: detailIsWide)
+                        ModelsView(
+                            store: store,
+                            isRegularWidth: detailIsWide,
+                            demoScrollTarget: initialDemoScrollTarget,
+                            onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) }
+                        )
                     case .radar:
                         RadarView(store: store, radar: store.radar, isRegularWidth: detailIsWide)
                     case .accuracy:
@@ -238,7 +277,7 @@ struct RootView: View {
                         .accessibilityLabel("Share forecast")
 
                         Button {
-                            showSettingsSheet = true
+                            openSettings()
                         } label: {
                             ZStack(alignment: .topTrailing) {
                                 Image(systemName: "slider.horizontal.3")
@@ -352,7 +391,7 @@ struct RootView: View {
                 .accessibilityLabel("Use current location")
 
                 Button {
-                    showSettingsSheet = true
+                    openSettings()
                 } label: {
                     HStack(spacing: 8) {
                         Circle()
@@ -477,5 +516,10 @@ struct RootView: View {
     private var sidebarSyncText: String {
         if sync.isLocalNetworkDenied { return "Local Network needed" }
         return sync.isEnabled ? "Tailscale Sync · \(sync.peers.count) peers" : "Settings & Sync"
+    }
+
+    private func openSettings(destination: SettingsSyncSheet.Destination? = nil) {
+        settingsInitialDestination = destination
+        showSettingsSheet = true
     }
 }

@@ -180,6 +180,7 @@ final class IOSWeatherStore: ObservableObject {
     let scrubber = IOSScrubber()
     let radar: IOSRadarStore
     private(set) var isDemoMode = false
+    private let demoNoAEMETKey: Bool
 
     private let preferences: Preferences
     private let cache: ForecastCache
@@ -192,7 +193,7 @@ final class IOSWeatherStore: ObservableObject {
     private var fullComparison: Comparison?
     private var fullDaylight: [Bool] = []
     private var daylight: [Bool] = []
-    private var aemetAPIKey: String?
+    @Published private(set) var aemetAPIKey: String?
     private var currentHistory = AccuracyHistory()
     private var refreshTask: Task<Void, Never>?
     private var pendingRebuildTask: Task<Void, Never>?
@@ -210,10 +211,12 @@ final class IOSWeatherStore: ObservableObject {
 
     init(
         preferences: Preferences = Preferences(),
-        isDemo: Bool = false
+        isDemo: Bool = false,
+        demoNoAEMETKey: Bool = false
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
+        self.demoNoAEMETKey = demoNoAEMETKey
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
@@ -312,6 +315,28 @@ final class IOSWeatherStore: ObservableObject {
             }
             return true
         }
+    }
+
+    var isCityInSpain: Bool {
+        guard let city else { return false }
+        return AEMET.isInSpain(city: city)
+    }
+
+    var hasAEMETAPIKey: Bool {
+        guard let key = aemetAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return !key.isEmpty
+    }
+
+    var needsAEMETKeyForCurrentCity: Bool {
+        isCityInSpain && isModelEnabled(WeatherModel.aemet.id) && !hasAEMETAPIKey
+    }
+
+    var hasInvalidAEMETKeyForCurrentCity: Bool {
+        guard isCityInSpain && isModelEnabled(WeatherModel.aemet.id) else { return false }
+        if case .failed(.invalidKey) = statuses[WeatherModel.aemet.id] {
+            return true
+        }
+        return false
     }
 
     var enabledModels: [WeatherModel] {
@@ -1218,7 +1243,7 @@ final class IOSWeatherStore: ObservableObject {
         cities = Self.demoCities
         let madrid = Self.demoCities[0]
         city = madrid
-        aemetAPIKey = "demo-aemet-key"
+        aemetAPIKey = demoNoAEMETKey ? nil : "demo-aemet-key"
 
         let now = Date()
         cityGlances = [
@@ -1262,7 +1287,13 @@ final class IOSWeatherStore: ObservableObject {
         var seededStatuses: [String: ModelStatus] = [:]
 
         for spec in modelSpecs {
-            if spec.model.source == .aemet && !AEMET.isInSpain(city: targetCity) { continue }
+            if spec.model.source == .aemet {
+                if !AEMET.isInSpain(city: targetCity) { continue }
+                if !hasAEMETAPIKey {
+                    seededStatuses[spec.model.id] = .needsKey
+                    continue
+                }
+            }
             var points: [ForecastPoint] = []
             points.reserveCapacity(168)
             for h in 0..<168 {

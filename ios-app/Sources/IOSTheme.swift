@@ -270,17 +270,8 @@ extension UnitFormatter {
 }
 
 extension WeatherModel {
-    /// Harmonized cross-platform model palette separating ICON (teal) from GEM (sage-olive)
-    /// without modifying shared `mac-companion/Sources/Core/WeatherModel.swift`.
     func color(_ scheme: ColorScheme) -> Color {
-        switch id {
-        case WeatherModel.icon.id:
-            return Color(hex: scheme == .dark ? 0x2DD4BF : 0x0F9D9A)
-        case WeatherModel.gem.id:
-            return Color(hex: scheme == .dark ? 0xA3C940 : 0x6B8E23)
-        default:
-            return Color(hex: scheme == .dark ? darkColor : lightColor)
-        }
+        Color(hex: scheme == .dark ? darkColor : lightColor)
     }
 }
 
@@ -467,6 +458,17 @@ extension View {
     func pageSheetSizing() -> some View {
         if #available(iOS 18.0, *) {
             self.presentationSizing(.page)
+        } else {
+            self
+        }
+    }
+
+    /// Applies native iOS 26+ soft scroll-edge fade at the bottom so scrolling content
+    /// transitions cleanly beneath the floating Liquid Glass tab bar.
+    @ViewBuilder
+    func softBottomScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .bottom)
         } else {
             self
         }
