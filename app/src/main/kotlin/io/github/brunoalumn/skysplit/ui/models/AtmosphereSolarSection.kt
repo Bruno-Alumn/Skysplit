@@ -6,11 +6,16 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -35,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -227,6 +233,109 @@ internal fun shouldStackAtmosphereGrid(
         340f
     }
     return safeW < minWidthDp
+}
+
+@Immutable
+internal data class AtmosphereTriggerMetrics(
+    val alertDotDp: Float,
+    val chevronDp: Float,
+    val itemSpacingDp: Float,
+    val trendArrowDp: Float,
+    val minTouchTargetDp: Float = 48f,
+)
+
+/**
+ * Pure proportional micro-glyph metrics for borderless editorial triggers in
+ * [AtmosphereSolarSection] (48 h Pressure history disclosure and AQI scale switcher) across
+ * `1.0x–2.0x` font scales, clamped cleanly above `2.0x` while preserving `>= 48dp` touch targets.
+ */
+internal fun resolveAtmosphereTriggerMetrics(fontScale: Float): AtmosphereTriggerMetrics {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale.coerceIn(1f, 2f) else 1f
+    val t = ((safeScale - 1f) / 1.0f).coerceIn(0f, 1f)
+    return AtmosphereTriggerMetrics(
+        alertDotDp = 5.5f + 3.0f * t,
+        chevronDp = 11f + 4.5f * t,
+        itemSpacingDp = 4f + 2f * t,
+        trendArrowDp = 15f + 5f * t,
+        minTouchTargetDp = 48f,
+    )
+}
+
+@Immutable
+internal data class PressureTriggerA11yState(
+    val labelText: String,
+    val clickLabel: String,
+    val stateDescription: String,
+    val contentDescription: String,
+)
+
+/** Formats the Pressure history trigger label with a non-breaking space (`48\u00A0h`). */
+internal fun formatPressureToggleLabel(rawLabel: String = "48 h"): String =
+    bindNonBreakingWeatherUnits(rawLabel)
+
+/**
+ * Resolves display label and TalkBack accessibility state for the borderless Pressure `48 h`
+ * disclosure trigger across collapsed, expanded, storm-front alert, and non-expandable states.
+ */
+internal fun buildPressureTriggerA11yState(
+    pressureHpa: Double?,
+    trend: PressureTrend?,
+    pressureUnit: PressureUnit,
+    canToggleChart: Boolean,
+    isChartExpanded: Boolean,
+    hasRapidDrop: Boolean,
+    rawToggleLabel: String = "48 h",
+): PressureTriggerA11yState {
+    val spokenPressure = pressureHpa?.let { formatPressure(it, pressureUnit) } ?: "unavailable"
+    val spokenSubtitle = if (trend != null) {
+        "${trend.direction.label}, ${formatPressureDelta(trend.deltaHpa, pressureUnit, includeUnit = true)} over 3 hours"
+    } else {
+        "Sea-level pressure"
+    }
+    val labelText = formatPressureToggleLabel(rawToggleLabel)
+    val clickLabel = if (isChartExpanded) "Hide 48 hour pressure chart" else "Show 48 hour pressure chart"
+    val stateDesc = when {
+        !canToggleChart -> ""
+        isChartExpanded -> "48 hour chart expanded"
+        else -> "48 hour chart collapsed"
+    }
+    val contentDesc = buildString {
+        append("Pressure $spokenPressure. $spokenSubtitle.")
+        if (canToggleChart && hasRapidDrop) {
+            append(" Rapid pressure drop storm front detected.")
+        }
+    }
+    return PressureTriggerA11yState(
+        labelText = labelText,
+        clickLabel = clickLabel,
+        stateDescription = stateDesc,
+        contentDescription = contentDesc,
+    )
+}
+
+@Immutable
+internal data class AqiTriggerA11yState(
+    val labelText: String,
+    val clickLabel: String,
+    val stateDescription: String,
+    val contentDescription: String,
+)
+
+/** Formats the AQI scale switcher label with a non-breaking space (`US\u00A0AQI` / `EAQI`). */
+internal fun formatAqiTriggerLabel(scale: AqiScale): String =
+    scale.shortLabel.replace(' ', '\u00A0')
+
+/**
+ * Resolves display label and TalkBack accessibility state for the borderless AQI scale switcher.
+ */
+internal fun buildAqiTriggerA11yState(scale: AqiScale): AqiTriggerA11yState {
+    val nextScale = if (scale == AqiScale.EUROPEAN) AqiScale.US else AqiScale.EUROPEAN
+    return AqiTriggerA11yState(
+        labelText = formatAqiTriggerLabel(scale),
+        clickLabel = "Switch to ${nextScale.displayName}",
+        stateDescription = scale.displayName,
+        contentDescription = "${scale.displayName}. Tap to switch between European and US AQI.",
+    )
 }
 
 /**
@@ -1545,14 +1654,13 @@ private fun PressureCell(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
+    val triggerMetrics = remember(density.fontScale) {
+        resolveAtmosphereTriggerMetrics(density.fontScale)
+    }
     val valueText = pressureHpa?.let { formatPressure(it, pressureUnit) } ?: "–"
     val subtitle = if (trend != null) {
         bindNonBreakingWeatherUnits("${trend.direction.label} · ${formatPressureDelta(trend.deltaHpa, pressureUnit)} / 3 h")
-    } else {
-        "Sea-level pressure"
-    }
-    val spokenSubtitle = if (trend != null) {
-        "${trend.direction.label}, ${formatPressureDelta(trend.deltaHpa, pressureUnit, includeUnit = true)} over 3 hours"
     } else {
         "Sea-level pressure"
     }
@@ -1562,26 +1670,43 @@ private fun PressureCell(
         else -> colors.softInk
     }
 
-    val spokenPressure = pressureHpa?.let { formatPressure(it, pressureUnit) } ?: "unavailable"
+    val rawToggleLabel = stringResource(R.string.pressure_toggle_label)
+    val a11y = remember(pressureHpa, trend, pressureUnit, canToggleChart, isChartExpanded, hasRapidDrop, rawToggleLabel) {
+        buildPressureTriggerA11yState(
+            pressureHpa = pressureHpa,
+            trend = trend,
+            pressureUnit = pressureUnit,
+            canToggleChart = canToggleChart,
+            isChartExpanded = isChartExpanded,
+            hasRapidDrop = hasRapidDrop,
+            rawToggleLabel = rawToggleLabel,
+        )
+    }
+
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val isHovered by interactionSource.collectIsHoveredAsState()
+    val triggerTonalWash = if (isPressed || isHovered) colors.wash else Color.Transparent
+
     val cellModifier = if (canToggleChart) {
         modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = triggerMetrics.minTouchTargetDp.dp)
             .clip(RoundedCornerShape(8.dp))
+            .hoverable(interactionSource = interactionSource)
             .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
                 role = Role.Button,
-                onClickLabel = if (isChartExpanded) "Hide 48 hour pressure chart" else "Show 48 hour pressure chart",
+                onClickLabel = a11y.clickLabel,
                 onClick = onToggleChart,
             )
             .semantics(mergeDescendants = true) {
-                stateDescription = if (isChartExpanded) "48 hour chart expanded" else "48 hour chart collapsed"
-                contentDescription = buildString {
-                    append("Pressure $spokenPressure. $spokenSubtitle.")
-                    if (hasRapidDrop) append(" Rapid pressure drop storm front detected.")
-                }
+                stateDescription = a11y.stateDescription
+                contentDescription = a11y.contentDescription
             }
     } else {
         modifier.semantics(mergeDescendants = true) {
-            contentDescription = "Pressure $spokenPressure. $spokenSubtitle"
+            contentDescription = a11y.contentDescription
         }
     }
 
@@ -1605,39 +1730,38 @@ private fun PressureCell(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
-                modifier = Modifier.padding(end = 10.dp),
+                modifier = Modifier.padding(end = 8.dp),
             )
             if (canToggleChart) {
                 Row(
                     modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (isChartExpanded) colors.ink else colors.wash)
-                        .border(0.75.dp, if (isChartExpanded) colors.ink else colors.hairline, CircleShape)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(triggerTonalWash)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(triggerMetrics.itemSpacingDp.dp),
                 ) {
                     if (hasRapidDrop) {
                         Box(
                             modifier = Modifier
-                                .size(5.dp)
+                                .size(triggerMetrics.alertDotDp.dp)
                                 .clip(CircleShape)
                                 .background(colors.danger),
                         )
                     }
                     Text(
-                        text = stringResource(R.string.pressure_toggle_label),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                        text = a11y.labelText,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = if (isChartExpanded) FontWeight.SemiBold else FontWeight.Medium,
                         ),
-                        color = if (isChartExpanded) colors.paper else colors.ink,
+                        color = if (isChartExpanded) colors.ink else colors.softInk,
                         maxLines = 1,
+                        softWrap = false,
                     )
                     ChevronDisclosureGlyph(
                         expanded = isChartExpanded,
-                        color = if (isChartExpanded) colors.paper else colors.softInk,
-                        size = 10.dp,
+                        color = if (isChartExpanded) colors.ink else colors.softInk,
+                        size = triggerMetrics.chevronDp.dp,
                     )
                 }
             }
@@ -1662,7 +1786,7 @@ private fun PressureCell(
                 PressureTrendArrowGlyph(
                     direction = trend.direction,
                     color = arrowColor,
-                    size = 15.dp,
+                    size = triggerMetrics.trendArrowDp.dp,
                 )
             }
         }
@@ -2512,14 +2636,25 @@ private fun AirQualityPollenBlock(
         }
     }
 
+    val density = LocalDensity.current
+    val triggerMetrics = remember(density.fontScale) {
+        resolveAtmosphereTriggerMetrics(density.fontScale)
+    }
+    val aqiA11y = remember(resolvedScale) {
+        buildAqiTriggerA11yState(resolvedScale)
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 24.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = stringResource(R.string.air_quality).uppercase(),
@@ -2531,44 +2666,65 @@ private fun AirQualityPollenBlock(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .weight(1f)
                     .padding(end = 8.dp)
                     .semantics { heading() },
             )
 
             if (canSwitchScale) {
+                val aqiInteractionSource = remember { MutableInteractionSource() }
+                val isAqiPressed by aqiInteractionSource.collectIsPressedAsState()
+                val isAqiHovered by aqiInteractionSource.collectIsHoveredAsState()
                 Box(
                     modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(CircleShape)
+                        .sizeIn(
+                            minWidth = triggerMetrics.minTouchTargetDp.dp,
+                            minHeight = triggerMetrics.minTouchTargetDp.dp,
+                        )
+                        .clip(RoundedCornerShape(8.dp))
+                        .hoverable(interactionSource = aqiInteractionSource)
                         .clickable(
+                            interactionSource = aqiInteractionSource,
+                            indication = LocalIndication.current,
                             role = Role.Button,
-                            onClickLabel = "Switch AQI scale",
+                            onClickLabel = aqiA11y.clickLabel,
                             onClick = onToggleScale,
                         )
                         .semantics {
-                            contentDescription = "${resolvedScale.displayName}. Tap to switch between European and US AQI."
+                            contentDescription = aqiA11y.contentDescription
+                            stateDescription = aqiA11y.stateDescription
                         },
                     contentAlignment = Alignment.CenterEnd,
                 ) {
-                    Text(
-                        text = resolvedScale.shortLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.ink,
-                        maxLines = 1,
+                    Row(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(colors.wash)
-                            .border(0.75.dp, colors.hairline, CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
-                    )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isAqiPressed || isAqiHovered) colors.wash else Color.Transparent)
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(triggerMetrics.itemSpacingDp.dp),
+                    ) {
+                        Text(
+                            text = aqiA11y.labelText,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = colors.softInk,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        ChevronDownGlyph(
+                            color = colors.softInk,
+                            size = triggerMetrics.chevronDp.dp,
+                        )
+                    }
                 }
             } else {
                 Text(
-                    text = resolvedScale.shortLabel,
+                    text = aqiA11y.labelText,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
                     maxLines = 1,
+                    softWrap = false,
                 )
             }
         }

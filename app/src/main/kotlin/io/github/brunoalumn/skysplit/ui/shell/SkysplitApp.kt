@@ -38,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -99,6 +100,51 @@ internal data class TopBarCityTitleStyle(
     val lineHeightSp: Float,
     val maxLines: Int,
 )
+
+@Immutable
+internal data class TopBarGlyphMetrics(
+    val locationPinDp: Float,
+    val titleRowSpacingDp: Float,
+    val chevronDownDp: Float,
+    val pagerDotHeightDp: Float,
+    val pagerActiveDotWidthDp: Float,
+    val pagerDotSpacingDp: Float,
+    val pagerTopSpacingDp: Float,
+    val pagerStartPaddingDp: Float,
+    val refreshGlyphDp: Float,
+    val refreshSpinnerDp: Float,
+    val settingsGlyphDp: Float,
+    val updateBadgeDotDp: Float,
+    val updateBadgeInsetDp: Float,
+)
+
+/**
+ * Resolves proportional micro-glyph and page-indicator dot sizing for [SkysplitTopBar] across
+ * `1.0x–2.0x` font scales (clamped sensibly above `2.0x`) so the location pin, dropdown chevron,
+ * page indicator dots, and trailing action glyphs sit in optical harmony beside scaled city titles
+ * while keeping `1.0x` sharp and preserving `>= 48dp` action touch targets without crowding.
+ */
+internal fun resolveTopBarGlyphMetrics(fontScale: Float): TopBarGlyphMetrics {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale.coerceIn(1f, 2f) else 1f
+    val t = ((safeScale - 1f) / 1.0f).coerceIn(0f, 1f)
+    val locationPinDp = 15f + 5.5f * t
+    val titleRowSpacingDp = 6f + 2f * t
+    return TopBarGlyphMetrics(
+        locationPinDp = locationPinDp,
+        titleRowSpacingDp = titleRowSpacingDp,
+        chevronDownDp = 13f + 4.5f * t,
+        pagerDotHeightDp = 3.5f + 2.0f * t,
+        pagerActiveDotWidthDp = 10f + 5.0f * t,
+        pagerDotSpacingDp = 4f + 2.0f * t,
+        pagerTopSpacingDp = 3f + 1.5f * t,
+        pagerStartPaddingDp = locationPinDp + titleRowSpacingDp,
+        refreshGlyphDp = 17f + 4.0f * t,
+        refreshSpinnerDp = 16f + 4.0f * t,
+        settingsGlyphDp = 20f + 4.0f * t,
+        updateBadgeDotDp = 7f + 1.5f * t,
+        updateBadgeInsetDp = 11f - 1.5f * t,
+    )
+}
 
 /**
  * Resolves top-bar city title typography so long multi-word city names (e.g.
@@ -409,6 +455,9 @@ private fun SkysplitTopBar(
             val titleStyleMetrics = remember(density.fontScale) {
                 resolveTopBarCityTitleStyle(fontScale = density.fontScale)
             }
+            val glyphMetrics = remember(density.fontScale) {
+                resolveTopBarGlyphMetrics(fontScale = density.fontScale)
+            }
             // Left: tappable & horizontally swipeable City selector (>= 48dp height) with subtle dot indicator
             Box(
                 modifier = Modifier
@@ -506,12 +555,12 @@ private fun SkysplitTopBar(
                     ) { (_, animatedTitle) ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(glyphMetrics.titleRowSpacingDp.dp),
                         ) {
                             LocationPinGlyph(
                                 color = if (isUsingCurrentLocation) colors.ink else colors.softInk,
                                 filled = isUsingCurrentLocation,
-                                size = 15.dp,
+                                size = glyphMetrics.locationPinDp.dp,
                             )
                             Text(
                                 text = animatedTitle,
@@ -527,17 +576,18 @@ private fun SkysplitTopBar(
                             )
                             ChevronDownGlyph(
                                 color = colors.softInk,
-                                size = 13.dp,
+                                size = glyphMetrics.chevronDownDp.dp,
                             )
                         }
                     }
 
                     if (canSwitchCities) {
-                        Spacer(modifier = Modifier.height(3.dp))
+                        Spacer(modifier = Modifier.height(glyphMetrics.pagerTopSpacingDp.dp))
                         CityPagerDots(
                             count = switchableCities.size,
                             activeIndex = activeIndex,
-                            modifier = Modifier.padding(start = 21.dp),
+                            metrics = glyphMetrics,
+                            modifier = Modifier.padding(start = glyphMetrics.pagerStartPaddingDp.dp),
                         )
                     }
                 }
@@ -563,14 +613,14 @@ private fun SkysplitTopBar(
             ) {
                 if (isRefreshing) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(glyphMetrics.refreshSpinnerDp.dp),
                         color = colors.softInk,
                         strokeWidth = 1.6.dp,
                     )
                 } else {
                     RefreshGlyph(
                         color = colors.softInk,
-                        size = 17.dp,
+                        size = glyphMetrics.refreshGlyphDp.dp,
                     )
                 }
             }
@@ -587,14 +637,17 @@ private fun SkysplitTopBar(
             ) {
                 SettingsGearGlyph(
                     color = colors.ink,
-                    size = 20.dp,
+                    size = glyphMetrics.settingsGlyphDp.dp,
                 )
                 if (hasUpdate) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 11.dp, end = 11.dp)
-                            .size(7.dp)
+                            .padding(
+                                top = glyphMetrics.updateBadgeInsetDp.dp,
+                                end = glyphMetrics.updateBadgeInsetDp.dp,
+                            )
+                            .size(glyphMetrics.updateBadgeDotDp.dp)
                             .clip(CircleShape)
                             .background(colors.positive),
                     )
@@ -617,6 +670,7 @@ private fun SkysplitTopBar(
 private fun CityPagerDots(
     count: Int,
     activeIndex: Int,
+    metrics: TopBarGlyphMetrics,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
@@ -634,23 +688,25 @@ private fun CityPagerDots(
         )
         return
     }
+    val dotHeight = metrics.pagerDotHeightDp.dp
+    val activeDotWidth = metrics.pagerActiveDotWidthDp.dp
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(metrics.pagerDotSpacingDp.dp),
     ) {
         for (i in 0 until count) {
             key(i) {
                 val isActive = i == activeIndex
                 val dotWidth by animateDpAsState(
-                    targetValue = if (isActive) 10.dp else 3.5.dp,
+                    targetValue = if (isActive) activeDotWidth else dotHeight,
                     animationSpec = tween(160),
                     label = "CityDotWidth",
                 )
                 Box(
                     modifier = Modifier
                         .width(dotWidth)
-                        .height(3.5.dp)
+                        .height(dotHeight)
                         .clip(CircleShape)
                         .background(if (isActive) colors.ink else colors.strongLine),
                 )
