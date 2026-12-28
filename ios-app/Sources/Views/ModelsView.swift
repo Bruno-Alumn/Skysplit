@@ -25,7 +25,8 @@ struct ModelsView: View {
     }
 
     private var useTwoColumns: Bool {
-        effectiveWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
+        let minWidth: CGFloat = dynamicTypeSize >= .xxxLarge ? 780 : 680
+        return effectiveWidth >= minWidth && !dynamicTypeSize.isAccessibilitySize
     }
 
     private var useHorizontalInsights: Bool {
@@ -81,6 +82,7 @@ struct ModelsView: View {
                                 scrubber: store.scrubber
                             )
                         }
+                        .id("chart")
 
                         insightsStrip
                             .id("insights")
@@ -129,9 +131,9 @@ struct ModelsView: View {
                         emptyOrErrorState
                     }
                 }
-                .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
+                .padding(.horizontal, useTwoColumns ? 28 : (isRegularWidth ? 24 : IOSTheme.horizontalPadding))
                 .padding(.top, useTwoColumns ? 10 : 4)
-                .padding(.bottom, useTwoColumns ? 36 : 84)
+                .padding(.bottom, isRegularWidth ? 36 : 84)
             }
             .softBottomScrollEdge()
             .measureWidth($containerWidth)
@@ -712,7 +714,7 @@ struct ModelsView: View {
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: 320)
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 520 : 320)
                 }
 
                 if isNoCity {
@@ -745,18 +747,28 @@ struct ModelsView: View {
 
             if let city = store.city {
                 HairlineDivider()
-                HStack(spacing: 8) {
-                    Text(city.name)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(.primary)
-                    Text("·")
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                    Text("\(store.enabledModels.count) active models")
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
+                let cityText = Text(city.name)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary)
+                let countText = Text("\(store.enabledModels.count) active models")
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        cityText.fixedSize(horizontal: true, vertical: false)
+                        Text("·")
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                        countText.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        cityText.fixedSize(horizontal: false, vertical: true)
+                        countText.fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .padding(.vertical, 12)
             }

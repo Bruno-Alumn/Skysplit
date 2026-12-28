@@ -322,6 +322,8 @@ struct HairlineDivider: View {
 
 /// Crisp minimalist segmented control styled to match Skysplit's monochrome typography
 /// while guaranteeing >= 44pt HIG touch targets without marshmallow pill bloat.
+/// When overflowing horizontally at large Dynamic Type sizes, renders a smooth leading/trailing
+/// edge-fade cue matching Android parity, with zero fade whenever all items fit cleanly.
 struct IOSSegmentedBar<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
@@ -349,16 +351,23 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                     trackRadius: trackRadius,
                     visualSegmentHeight: visualSegmentHeight,
                     scrolling: false,
-                    strictNoShrink: true
+                    strictNoShrink: true,
+                    includeTrackBackground: true
                 )
 
-                ScrollView(.horizontal, showsIndicators: false) {
+                ScrollableSegmentedTrack(
+                    selection: selection,
+                    trackRadius: trackRadius,
+                    trackHeight: visualSegmentHeight + 6,
+                    trackFill: IOSTheme.subtleFill(scheme)
+                ) {
                     segmentsRow(
                         radius: radius,
                         trackRadius: trackRadius,
                         visualSegmentHeight: visualSegmentHeight,
                         scrolling: true,
-                        strictNoShrink: true
+                        strictNoShrink: true,
+                        includeTrackBackground: false
                     )
                 }
             }
@@ -368,7 +377,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                 trackRadius: trackRadius,
                 visualSegmentHeight: visualSegmentHeight,
                 scrolling: false,
-                strictNoShrink: false
+                strictNoShrink: false,
+                includeTrackBackground: true
             )
         }
     }
@@ -378,7 +388,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         trackRadius: CGFloat,
         visualSegmentHeight: CGFloat,
         scrolling: Bool,
-        strictNoShrink: Bool
+        strictNoShrink: Bool,
+        includeTrackBackground: Bool
     ) -> some View {
         HStack(spacing: 2) {
             ForEach(items, id: \.self) { item in
@@ -395,7 +406,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         .minimumScaleFactor(strictNoShrink ? 1.0 : 0.78)
                         .fixedSize(horizontal: strictNoShrink, vertical: false)
                         .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                        .padding(.horizontal, scrolling ? 14 : (compact ? 11 : 8))
+                        .padding(.horizontal, scrolling ? 11 : (compact ? 11 : 8))
                         .frame(
                             minWidth: 44,
                             maxWidth: (compact || scrolling) ? nil : .infinity,
@@ -421,15 +432,153 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .id(item)
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
         .padding(.horizontal, 3)
+        .background {
+            if includeTrackBackground {
+                RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
+                    .fill(IOSTheme.subtleFill(scheme))
+                    .frame(height: visualSegmentHeight + 6)
+            }
+        }
+    }
+}
+
+/// Horizontally scrolling segmented-bar container that applies a subtle leading/trailing alpha
+/// edge-fade mask only along directions with off-screen segments, while preserving the outer
+/// rounded track frame cleanly in Light & Dark modes.
+private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
+    let selection: Item
+    let trackRadius: CGFloat
+    let trackHeight: CGFloat
+    let trackFill: Color
+    @ViewBuilder let content: () -> Content
+
+    private struct EdgeFadeState: Equatable {
+        var leadingAlpha: CGFloat
+        var trailingAlpha: CGFloat
+        var viewportWidth: CGFloat
+
+        static var initialOverflow: EdgeFadeState {
+            EdgeFadeState(leadingAlpha: 0, trailingAlpha: 1, viewportWidth: 320)
+        }
+    }
+
+    @State private var fadeState: EdgeFadeState = .initialOverflow
+
+    var body: some View {
+        let trackShape = RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
+        let fadeFraction = min(44 / max(fadeState.viewportWidth, 1), 0.18)
+        let leadingOpacity = Double(1 - fadeState.leadingAlpha)
+        let trailingOpacity = Double(1 - fadeState.trailingAlpha)
+
+        ScrollViewReader { proxy in
+            scrolledContent
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(leadingOpacity), location: 0),
+                            .init(color: .black, location: fadeState.leadingAlpha > 0.01 ? fadeFraction : 0),
+                            .init(color: .black, location: fadeState.trailingAlpha > 0.01 ? (1 - fadeFraction) : 1),
+                            .init(color: .black.opacity(trailingOpacity), location: 1),
+                        ],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                }
+                .onChange(of: selection) { _, newValue in
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        proxy.scrollTo(newValue, anchor: .center)
+                    }
+                }
+        }
         .background(
-            RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
-                .fill(IOSTheme.subtleFill(scheme))
-                .frame(height: visualSegmentHeight + 6)
+            trackShape
+                .fill(trackFill)
+                .frame(height: trackHeight)
         )
+        .clipShape(trackShape)
+    }
+
+    @ViewBuilder
+    private var scrolledContent: some View {
+        if #available(iOS 18.0, *) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                content()
+            }
+            .onScrollGeometryChange(for: EdgeFadeState.self) { geo in
+                Self.computeFadeState(
+                    leadingOffset: geo.contentOffset.x + geo.contentInsets.leading,
+                    contentWidth: geo.contentSize.width,
+                    viewportWidth: geo.containerSize.width
+                )
+            } action: { _, next in
+                if fadeState != next {
+                    fadeState = next
+                }
+            }
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                content()
+                    .background(
+                        GeometryReader { contentGeo in
+                            Color.clear.preference(
+                                key: SegmentedScrollFrameKey.self,
+                                value: contentGeo.frame(in: .named("ios-segmented-scroll"))
+                            )
+                        }
+                    )
+            }
+            .coordinateSpace(name: "ios-segmented-scroll")
+            .background(
+                GeometryReader { viewportGeo in
+                    Color.clear
+                        .onAppear {
+                            fadeState.viewportWidth = max(viewportGeo.size.width, 1)
+                        }
+                        .onChange(of: viewportGeo.size.width) { _, w in
+                            fadeState.viewportWidth = max(w, 1)
+                        }
+                }
+            )
+            .onPreferenceChange(SegmentedScrollFrameKey.self) { rect in
+                let next = Self.computeFadeState(
+                    leadingOffset: -rect.minX,
+                    contentWidth: rect.width,
+                    viewportWidth: fadeState.viewportWidth
+                )
+                if fadeState != next {
+                    fadeState = next
+                }
+            }
+        }
+    }
+
+    private static func computeFadeState(
+        leadingOffset: CGFloat,
+        contentWidth: CGFloat,
+        viewportWidth: CGFloat
+    ) -> EdgeFadeState {
+        let safeViewport = max(viewportWidth, 1)
+        let maxScroll = max(contentWidth - safeViewport, 0)
+        guard maxScroll > 1 else {
+            return EdgeFadeState(leadingAlpha: 0, trailingAlpha: 0, viewportWidth: safeViewport)
+        }
+        let ramp: CGFloat = 24
+        let clampedOffset = min(max(leadingOffset, 0), maxScroll)
+        let leading = min(max(clampedOffset / ramp, 0), 1)
+        let trailing = min(max((maxScroll - clampedOffset) / ramp, 0), 1)
+        return EdgeFadeState(leadingAlpha: leading, trailingAlpha: trailing, viewportWidth: safeViewport)
+    }
+}
+
+private struct SegmentedScrollFrameKey: PreferenceKey {
+    static var defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        value = nextValue()
     }
 }
 

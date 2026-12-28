@@ -14,6 +14,7 @@ struct RadarView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption2) private var scaledTickFontSize: CGFloat = 10
 
     @State private var lastDragTranslation: CGSize = .zero
     @State private var lastPinchScale: CGFloat = 1.0
@@ -87,23 +88,29 @@ struct RadarView: View {
 
     private func nowcastBanner(_ nowcast: RainNowcast) -> some View {
         let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
-        return HStack(spacing: 6) {
+        let message: Text = {
+            let lead = Text("\(nowcast.intensityTier.label) rain \(countdown)")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+            let models = Text(" · \(nowcast.rainyModels)/\(nowcast.totalModels) models")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            return lead + models
+        }()
+        return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "cloud.rain.fill")
                 .font(.footnote)
                 .foregroundStyle(IOSTheme.rain(scheme))
                 .accessibilityHidden(true)
-            Text("\(nowcast.intensityTier.label) rain \(countdown)")
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(.primary)
-            Text("· \(nowcast.rainyModels)/\(nowcast.totalModels) models")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            message
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, isRegularWidth ? 24 : 16)
         .padding(.vertical, 9)
         .background(IOSTheme.elevated(scheme))
         .overlay(alignment: .bottom) { HairlineDivider() }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .combine)
     }
 
@@ -657,10 +664,10 @@ struct RadarView: View {
         let strokeWidth: CGFloat = contrast == .increased ? 1.0 : 0.75
 
         return VStack(spacing: 0) {
-            HStack(alignment: .top) {
+            HStack(alignment: .top, spacing: 10) {
                 unifiedTopLeftHUD(strokeWidth: strokeWidth)
 
-                Spacer(minLength: 10)
+                Spacer(minLength: 0)
 
                 // Zoom & recenter controls (44pt minimum HIG hit targets with matched frosted hairline chrome)
                 VStack(spacing: 8) {
@@ -711,14 +718,17 @@ struct RadarView: View {
                     )
                     .shadow(color: hudShadow, radius: 5, y: 1.5)
                 }
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .layoutPriority(1)
             }
             .padding(.horizontal, isRegularWidth ? 18 : 14)
             .padding(.top, 12)
 
-            Spacer(minLength: 0)
+            Spacer(minLength: 8)
 
             VStack(spacing: 8) {
                 statusBannerIfNeeded(strokeWidth: strokeWidth)
+                    .padding(.horizontal, isRegularWidth ? 18 : 14)
 
                 if let wind = store.surfaceWind {
                     HStack {
@@ -735,6 +745,9 @@ struct RadarView: View {
                 .padding(.horizontal, isRegularWidth ? 20 : 12)
                 .padding(.bottom, isRegularWidth ? 16 : 10)
         }
+        // Keep floating cartographic HUDs scaled for legibility without crowding map rings,
+        // city pins, zoom controls, or playback numerals at AX3–AX5.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     /// ONE calm frosted hairline-divided HUD capsule combining the calibrated intensity scale and storm track readout.
@@ -744,69 +757,84 @@ struct RadarView: View {
         let scaleTicks = RadarIntensityScale.stops
             .map { $0.rateLabel(for: store.precipitationUnit) }
             .joined(separator: " · ")
+        let tickSize = min(max(scaledTickFontSize, 10), 12.5)
+        let barWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 62 : 74
 
-        return VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3.5) {
-                HStack(spacing: 6) {
-                    Text("Light")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary.opacity(0.90))
-                        .lineLimit(1)
-                    LinearGradient(
-                        colors: [Color(hex: 0x38BDF8), Color(hex: 0x1D7AF2), Color(hex: 0xF5BE41), Color(hex: 0xEF4444)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                    .frame(width: 74, height: 5.5)
-                    .clipShape(Capsule())
-                    .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
-                    Text("Heavy")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.primary.opacity(0.90))
-                        .lineLimit(1)
-                }
+        return Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+            GridRow {
+                VStack(alignment: .leading, spacing: 3.5) {
+                    HStack(spacing: 6) {
+                        Text("Light")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary.opacity(0.90))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                        LinearGradient(
+                            colors: [Color(hex: 0x38BDF8), Color(hex: 0x1D7AF2), Color(hex: 0xF5BE41), Color(hex: 0xEF4444)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: barWidth, height: 5.5)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        Text("Heavy")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary.opacity(0.90))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
 
-                HStack(spacing: 4) {
-                    Text(scaleTicks)
-                        .font(.system(size: 10, weight: .medium).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Text(rateUnit)
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.secondary.opacity(0.92))
-                        .lineLimit(1)
-                }
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 7)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Rain intensity legend, light to heavy, \(scaleTicks) \(store.precipitationUnit.spokenRateName)")
-
-            if let track = radar.stormTrack {
-                let speed = store.formatter.detailed(track.speedMs, metric: .wind)
-                Rectangle()
-                    .fill(hudDivider)
-                    .frame(height: 0.5)
-
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(IOSTheme.accent(scheme))
-                        .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 45))
-                        .accessibilityHidden(true)
-                    Text("Moving \(track.compassDirection) · \(speed)")
-                        .font(.caption2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary.opacity(0.92))
-                        .lineLimit(1)
+                    HStack(spacing: 4) {
+                        Text(scaleTicks)
+                            .font(.system(size: tickSize, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                        Text(rateUnit)
+                            .font(.system(size: tickSize, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.secondary.opacity(0.92))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Storm moving \(track.compassDirection) at \(speed)")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Rain intensity legend, light to heavy, \(scaleTicks) \(store.precipitationUnit.spokenRateName)")
+            }
+
+            if let track = radar.stormTrack {
+                let speed = store.formatter.detailed(track.speedMs, metric: .wind)
+                GridRow {
+                    Rectangle()
+                        .fill(hudDivider)
+                        .frame(height: 0.5)
+                        .gridCellUnsizedAxes(.horizontal)
+                }
+
+                GridRow {
+                    HStack(alignment: .center, spacing: 5) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(IOSTheme.accent(scheme))
+                            .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 45))
+                            .accessibilityHidden(true)
+                        Text("Moving \(track.compassDirection) · \(speed)")
+                            .font(.caption2.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary.opacity(0.92))
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.88)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Storm moving \(track.compassDirection) at \(speed)")
+                }
             }
         }
-        .fixedSize(horizontal: true, vertical: true)
+        .fixedSize(horizontal: false, vertical: true)
         .background(.regularMaterial, in: shape)
         .background(hudTintFill, in: shape)
         .overlay(shape.strokeBorder(hudStroke, lineWidth: strokeWidth))
@@ -823,7 +851,7 @@ struct RadarView: View {
         return HStack(spacing: 5.5) {
             // Meteorological convention: direction is where wind comes from, arrow points where wind goes.
             Image(systemName: "location.north.fill")
-                .font(.system(size: 9.5, weight: .bold))
+                .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(.primary.opacity(0.78))
                 .rotationEffect(.degrees(wind.directionDegrees.isFinite ? wind.directionDegrees + 180 : 0))
                 .accessibilityHidden(true)
@@ -832,6 +860,7 @@ struct RadarView: View {
                 .monospacedDigit()
                 .foregroundStyle(.primary.opacity(0.92))
                 .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 6.5)
@@ -845,14 +874,16 @@ struct RadarView: View {
 
     @ViewBuilder
     private func statusBannerIfNeeded(strokeWidth: CGFloat) -> some View {
+        let bannerShape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         if radar.isLoading && radar.timeline == nil {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Loading radar…")
                     .font(.caption.weight(.medium))
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 9)
             .background(.regularMaterial, in: Capsule())
             .background(hudTintFill, in: Capsule())
             .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
@@ -866,9 +897,10 @@ struct RadarView: View {
                 Text(store.isOffline ? "Radar unavailable offline" : "Radar temporarily unavailable")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Rectangle()
                     .fill(hudDivider)
-                    .frame(width: 0.5, height: 14)
+                    .frame(width: 0.5, height: 18)
                     .accessibilityHidden(true)
                 Button {
                     radar.reload()
@@ -876,18 +908,20 @@ struct RadarView: View {
                     Text("Retry")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(IOSTheme.accent(scheme))
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 2)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Retry loading radar")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 3)
-            .background(.regularMaterial, in: Capsule())
-            .background(hudTintFill, in: Capsule())
-            .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
+            .background(.regularMaterial, in: bannerShape)
+            .background(hudTintFill, in: bannerShape)
+            .overlay(bannerShape.strokeBorder(hudStroke, lineWidth: strokeWidth))
             .shadow(color: hudShadow, radius: 4, y: 1.5)
         } else if radar.isTimelineStale && !radar.isLoading {
             HStack(spacing: 10) {
@@ -898,9 +932,10 @@ struct RadarView: View {
                 Text("Radar frames outdated")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Rectangle()
                     .fill(hudDivider)
-                    .frame(width: 0.5, height: 14)
+                    .frame(width: 0.5, height: 18)
                     .accessibilityHidden(true)
                 Button {
                     radar.reload()
@@ -908,18 +943,20 @@ struct RadarView: View {
                     Text("Refresh")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(IOSTheme.accent(scheme))
-                        .padding(.vertical, 6)
-                        .padding(.horizontal, 2)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 4)
+                        .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Refresh radar frames")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 3)
-            .background(.regularMaterial, in: Capsule())
-            .background(hudTintFill, in: Capsule())
-            .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
+            .background(.regularMaterial, in: bannerShape)
+            .background(hudTintFill, in: bannerShape)
+            .overlay(bannerShape.strokeBorder(hudStroke, lineWidth: strokeWidth))
             .shadow(color: hudShadow, radius: 4, y: 1.5)
         }
     }
@@ -957,11 +994,15 @@ struct RadarView: View {
             Text("\(radar.speed)×")
                 .font(.footnote.weight(.semibold))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.primary)
-                .frame(width: 44, height: 44)
-                .background(Circle().fill(buttonFill))
-                .overlay(Circle().strokeBorder(hudDivider, lineWidth: 0.75))
-                .contentShape(Circle())
+                .padding(.horizontal, 6)
+                .frame(minWidth: 44, minHeight: 44)
+                .background(Capsule().fill(buttonFill))
+                .overlay(Capsule().strokeBorder(hudDivider, lineWidth: 0.75))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .disabled(frames.count < 2)
@@ -978,7 +1019,7 @@ struct RadarView: View {
                 } else {
                     Color.secondary.opacity(0.75)
                 }
-                HStack(spacing: 6) {
+                let timePart = HStack(spacing: 6) {
                     Circle()
                         .fill(statusColor)
                         .frame(width: 6, height: 6)
@@ -987,9 +1028,26 @@ struct RadarView: View {
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
-                    Text(frame.isForecast ? "Forecast" : "Observed")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(frame.isForecast ? IOSTheme.warning(scheme) : .secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                let stateLabel = Text(frame.isForecast ? "Forecast" : "Observed")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(frame.isForecast ? IOSTheme.warning(scheme) : .secondary)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        timePart
+                        stateLabel
+                    }
+
+                    VStack(alignment: .leading, spacing: 1) {
+                        timePart
+                        stateLabel
+                            .padding(.leading, 12)
+                    }
                 }
             } else {
                 Text(radar.isLoading ? "Loading…" : (radar.hasFailed ? (store.isOffline ? "Offline" : "Unavailable") : "Radar"))
@@ -1008,8 +1066,8 @@ struct RadarView: View {
 
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 10) {
                         playButton
                         timelineMeta
                         Spacer(minLength: 4)
@@ -1021,6 +1079,7 @@ struct RadarView: View {
                     Text("RainViewer · OSM")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)

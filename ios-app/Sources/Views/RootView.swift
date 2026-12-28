@@ -287,7 +287,7 @@ struct RootView: View {
 
     private var iPadLayout: some View {
         let effectiveDetailWidth = detailWidth > 0 ? detailWidth : 740
-        let detailIsWide = effectiveDetailWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
+        let detailIsRegular = effectiveDetailWidth >= 560
 
         return NavigationSplitView(columnVisibility: $splitVisibility) {
             iPadSidebar
@@ -298,17 +298,17 @@ struct RootView: View {
                     case .models:
                         ModelsView(
                             store: store,
-                            isRegularWidth: detailIsWide,
+                            isRegularWidth: detailIsRegular,
                             demoScrollTarget: initialDemoScrollTarget,
                             onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) },
                             onOpenCities: { showCitiesSheet = true }
                         )
                     case .radar:
-                        RadarView(store: store, radar: store.radar, isRegularWidth: detailIsWide)
+                        RadarView(store: store, radar: store.radar, isRegularWidth: detailIsRegular)
                     case .accuracy:
                         AccuracyView(
                             store: store,
-                            isRegularWidth: detailIsWide,
+                            isRegularWidth: detailIsRegular,
                             demoScrollTarget: initialDemoScrollTarget
                         )
                     }
@@ -479,18 +479,21 @@ struct RootView: View {
                 Button {
                     store.requestCurrentLocation()
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 8) {
                         Image(systemName: store.followsLocation ? "location.fill" : "location")
                             .font(.footnote.weight(.medium))
                             .foregroundStyle(store.followsLocation ? IOSTheme.accent(scheme) : .secondary)
                             .accessibilityHidden(true)
                         Text("Use Current Location")
                             .font(.subheadline.weight(.medium))
-                            .lineLimit(2)
-                        Spacer()
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
                     }
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 12)
+                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -500,7 +503,7 @@ struct RootView: View {
                 Button {
                     openSettings()
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
                         Circle()
                             .fill(sidebarSyncDotColor)
                             .frame(width: 7, height: 7)
@@ -509,14 +512,17 @@ struct RootView: View {
                             .font(.footnote.weight(.medium))
                             .monospacedDigit()
                             .foregroundStyle(sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary)
-                            .lineLimit(2)
-                        Spacer()
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .multilineTextAlignment(.leading)
+                        Spacer(minLength: 4)
                         Image(systemName: "slider.horizontal.3")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 12)
+                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -539,7 +545,20 @@ struct RootView: View {
                 .accessibilityLabel("Add city")
             }
         }
-        .navigationSplitViewColumnWidth(min: 248, ideal: 280, max: 324)
+        .navigationSplitViewColumnWidth(
+            min: sidebarColumnWidths.min,
+            ideal: sidebarColumnWidths.ideal,
+            max: sidebarColumnWidths.max
+        )
+    }
+
+    private var sidebarColumnWidths: (min: CGFloat, ideal: CGFloat, max: CGFloat) {
+        if dynamicTypeSize >= .accessibility4 {
+            return (min: 316, ideal: 348, max: 400)
+        } else if dynamicTypeSize.isAccessibilitySize {
+            return (min: 288, ideal: 318, max: 368)
+        }
+        return (min: 248, ideal: 280, max: 324)
     }
 
     @ViewBuilder
@@ -565,6 +584,7 @@ struct RootView: View {
                     Text(detail)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 if let glance, let temp = glance.temperature {
                     HStack(spacing: 6) {
@@ -577,9 +597,11 @@ struct RootView: View {
                             .font(.headline.weight(.medium))
                             .monospacedDigit()
                             .foregroundStyle(isCachedOffline ? .secondary : .primary)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                     if isCachedOffline {
                         cachedCue
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }

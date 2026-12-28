@@ -22,7 +22,8 @@ struct AccuracyView: View {
     }
 
     private var useTwoColumns: Bool {
-        effectiveWidth >= 680 && !dynamicTypeSize.isAccessibilitySize
+        let minWidth: CGFloat = dynamicTypeSize >= .xxxLarge ? 780 : 680
+        return effectiveWidth >= minWidth && !dynamicTypeSize.isAccessibilitySize
     }
 
     private var rankings: [ModelRanking] {
@@ -87,9 +88,9 @@ struct AccuracyView: View {
                         }
                     }
                 }
-                .padding(.horizontal, useTwoColumns ? 28 : IOSTheme.horizontalPadding)
+                .padding(.horizontal, useTwoColumns ? 28 : (isRegularWidth ? 24 : IOSTheme.horizontalPadding))
                 .padding(.top, 12)
-                .padding(.bottom, useTwoColumns ? 36 : 84)
+                .padding(.bottom, isRegularWidth ? 36 : 84)
             }
             .softBottomScrollEdge()
             .measureWidth($containerWidth)
@@ -355,7 +356,7 @@ struct AccuracyView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if stackLeaderboardRow {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    HStack(alignment: .center, spacing: 8) {
                         Text(item.rank.map { "#\($0)" } ?? "·")
                             .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
@@ -364,7 +365,7 @@ struct AccuracyView: View {
                         Circle()
                             .fill(model.color(scheme))
                             .frame(width: 8, height: 8)
-                            .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + 6 }
+                            .accessibilityHidden(true)
                         Text(model.name)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
