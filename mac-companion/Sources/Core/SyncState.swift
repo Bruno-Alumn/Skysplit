@@ -763,3 +763,71 @@ enum SyncPeerList {
         return peers.first { $0.address == address }
     }
 }
+
+// MARK: - Display Formatting
+
+/// Pure-Foundation formatting helpers shared by Tailscale Sync UI surfaces.
+enum SyncDisplayFormat {
+    /// Formats a host address with an optional port, bracketing IPv6 literals cleanly (`[fd7a::1]:47835`).
+    static func hostPort(_ address: String, port: UInt16, includePort: Bool) -> String {
+        let trimmed = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        guard includePort else { return trimmed }
+        if trimmed.contains(":"), !(trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
+            return "[\(trimmed)]:\(port)"
+        }
+        return "\(trimmed):\(port)"
+    }
+
+    /// Normalizes raw Tailscale OS identifiers into crisp human-readable labels.
+    static func osDisplayName(_ rawOS: String?) -> String? {
+        guard let rawOS else { return nil }
+        let trimmed = rawOS.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        switch trimmed.lowercased() {
+        case "android": return "Android"
+        case "ios": return "iOS"
+        case "ipados": return "iPadOS"
+        case "macos", "darwin": return "macOS"
+        case "linux": return "Linux"
+        case "windows": return "Windows"
+        default: return trimmed
+        }
+    }
+
+    /// Secondary metadata line for a peer row, e.g. `"100.88.14.2 · Android"` or `"100.92.7.31 · Android · Offline"`.
+    static func peerDetail(_ peer: SyncPeer) -> String {
+        var parts: [String] = []
+        switch peer.origin {
+        case .tailscale:
+            if let address = peer.address, !address.isEmpty { parts.append(address) }
+            if let os = osDisplayName(peer.os) { parts.append(os) }
+            if peer.isOnline == false { parts.append("Offline") }
+        case .localNetwork:
+            parts.append("Local network")
+        case .manual:
+            parts.append("Manual")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// Concise tabular device summary for section headers, e.g. `"2/3 online"` or `"3 devices"`.
+    static func peerCountSummary(online: Int, total: Int) -> String? {
+        guard total > 0 else { return nil }
+        let clampedOnline = min(max(online, 0), total)
+        if clampedOnline < total {
+            return "\(clampedOnline)/\(total) online"
+        }
+        return UnitFormatter.plural(total, "device")
+    }
+
+    /// Concise relative sync age: `"just now"`, `"2 min ago"`, `"3 h ago"`, `"yesterday"`, `"3 days ago"`.
+    static func relativeAge(_ date: Date, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince(date))
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600)) h ago" }
+        let days = Int(seconds / 86_400)
+        return days == 1 ? "yesterday" : "\(days) days ago"
+    }
+}

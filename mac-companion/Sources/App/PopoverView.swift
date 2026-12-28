@@ -162,7 +162,8 @@ private struct NoticeBar: View {
             case let .available(release):
                 notice("arrow.down.circle.fill", "Skysplit \(release.version) is available", tint: Theme.accent(scheme)) {
                     Button("Update") { Task { await updates.install(release) } }
-                        .controlSize(.small)
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 9))
+                        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                         .help("Installs the new version and opens Skysplit again")
                 }
             case let .installing(release):
@@ -171,8 +172,12 @@ private struct NoticeBar: View {
                 }
             case let .installFailed(release, failure):
                 notice("exclamationmark.triangle.fill", failure.message, tint: Theme.warning(scheme)) {
-                    Button("Get It on GitHub") { updates.openPage(of: release) }.controlSize(.small)
-                    Button("Try Again") { Task { await updates.install(release) } }.controlSize(.small)
+                    Button("Get It on GitHub") { updates.openPage(of: release) }
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 8))
+                        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+                    Button("Try Again") { Task { await updates.install(release) } }
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 8))
+                        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 }
             case .checking where updates.isManualCheck:
                 notice("arrow.triangle.2.circlepath", "Checking for updates…", tint: .secondary) {
@@ -182,7 +187,9 @@ private struct NoticeBar: View {
                 notice("checkmark.circle.fill", upToDate, tint: Theme.color(for: .high, scheme: scheme)) { EmptyView() }
             case .failed:
                 notice("exclamationmark.triangle.fill", "Couldn't check for updates", tint: Theme.warning(scheme)) {
-                    Button("Try Again") { Task { await updates.check() } }.controlSize(.small)
+                    Button("Try Again") { Task { await updates.check() } }
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 9))
+                        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 }
             default:
                 EmptyView()
@@ -190,11 +197,15 @@ private struct NoticeBar: View {
             switch store.locationState {
             case .denied:
                 notice("location.slash.fill", "Skysplit isn't allowed to use your location", tint: Theme.warning(scheme)) {
-                    Button("Open Settings") { LocationService.openSettings() }.controlSize(.small)
+                    Button("Open Settings") { LocationService.openSettings() }
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 9))
+                        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 }
             case .failed:
                 notice("location.slash.fill", "Couldn't find where you are", tint: Theme.warning(scheme)) {
-                    Button("Try Again") { store.useCurrentLocation() }.controlSize(.small)
+                    Button("Try Again") { store.useCurrentLocation() }
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 9))
+                        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 }
             case .locating:
                 notice("location.fill", "Finding where you are…", tint: .secondary) {
@@ -212,7 +223,9 @@ private struct NoticeBar: View {
                         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") {
                             NSWorkspace.shared.open(url)
                         }
-                    }.controlSize(.small)
+                    }
+                    .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 9))
+                    .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 }
             }
             if let exportNotice = store.exportNotice {
@@ -795,7 +808,8 @@ private struct OfflineStaleBanner: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
             Button("Try Again", action: onRetry)
-                .controlSize(.small)
+                .buttonStyle(InstrumentButtonStyle(minHeight: 22, horizontalPadding: 9))
+                .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 .accessibilityHint("Retry fetching fresh weather forecasts")
         }
         .padding(.horizontal, 10)
@@ -813,6 +827,13 @@ private struct StatusCard: View {
     var openSync: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var secondaryTint: Color {
+        let effective = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        return effective == .increased ? Color.primary.opacity(0.78) : Color.secondary
+    }
 
     var body: some View {
         VStack(spacing: 12) {
@@ -827,22 +848,23 @@ private struct StatusCard: View {
                         .accessibilityAddTraits(.isHeader)
                     Text(failure.message)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTint)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 270)
                 }
                 .accessibilityElement(children: .combine)
                 Button("Try Again") { store.refresh(force: true) }
-                    .controlSize(.small)
+                    .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
+                    .keyboardFocusRing(cornerRadius: Theme.controlRadius)
             } else if store.isRefreshing {
                 ProgressView().controlSize(.small)
                 Text("Asking \(UnitFormatter.plural(store.visibleModels.count, "model"))…")
                     .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTint)
             } else {
                 Image(systemName: store.needsAEMETKeyForCurrentCity ? "key.fill" : "cloud.slash")
                     .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTint)
                     .accessibilityHidden(true)
                 VStack(spacing: 4) {
                     Text("No forecast available")
@@ -852,7 +874,7 @@ private struct StatusCard: View {
                         ? "Add an AEMET API key in Tailscale Sync or enable another model below."
                         : "Enable a weather model below or try again.")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTint)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 270)
                 }
@@ -860,10 +882,12 @@ private struct StatusCard: View {
                 HStack(spacing: 8) {
                     if store.needsAEMETKeyForCurrentCity {
                         Button("Set Key…", action: openSync)
-                            .controlSize(.small)
+                            .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
+                            .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                     }
                     Button("Try Again") { store.refresh(force: true) }
-                        .controlSize(.small)
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
+                        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 }
             }
         }
@@ -1053,13 +1077,13 @@ private struct DiagnosticsCard: View {
 
             HStack(spacing: 8) {
                 Button("Clear Tile Cache", action: onClearTiles)
-                    .controlSize(.small)
-                    .keyboardFocusRing(cornerRadius: 5, demoTarget: .diagnosticsClearCache)
+                    .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
+                    .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .diagnosticsClearCache)
                     .disabled(diagnostics.radarTileCount == 0 && diagnostics.radarTileBytes == 0)
                 Spacer()
                 Button("Refresh", action: onRefresh)
-                    .controlSize(.small)
-                    .keyboardFocusRing(cornerRadius: 5, demoTarget: .diagnosticsRefresh)
+                    .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
+                    .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .diagnosticsRefresh)
             }
         }
         .padding(Theme.cardPadding)

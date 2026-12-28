@@ -4294,6 +4294,61 @@ enum RunTests {
             expectEqual(SyncPeerList.peer(at: "192.168.1.50", in: peers), nil)
             expectEqual(SyncPeerList.peer(at: nil, in: peers), nil)
         }
+
+        test("SyncDisplayFormat formats IPv4/IPv6 host-ports, OS labels, peer details, counts, and relative ages") {
+            expectEqual(SyncDisplayFormat.hostPort("100.101.102.103", port: 47835, includePort: true), "100.101.102.103:47835")
+            expectEqual(SyncDisplayFormat.hostPort("100.101.102.103", port: 47835, includePort: false), "100.101.102.103")
+            expectEqual(SyncDisplayFormat.hostPort("fd7a:115c:a1e0::1", port: 47835, includePort: true), "[fd7a:115c:a1e0::1]:47835")
+            expectEqual(SyncDisplayFormat.hostPort("[fd7a:115c:a1e0::1]", port: 47835, includePort: true), "[fd7a:115c:a1e0::1]:47835")
+            expectEqual(SyncDisplayFormat.hostPort("fd7a:115c:a1e0::1", port: 47835, includePort: false), "fd7a:115c:a1e0::1")
+            expectEqual(SyncDisplayFormat.hostPort("   ", port: 47835, includePort: true), "")
+
+            expectEqual(SyncDisplayFormat.osDisplayName("android"), "Android")
+            expectEqual(SyncDisplayFormat.osDisplayName("ios"), "iOS")
+            expectEqual(SyncDisplayFormat.osDisplayName("iPadOS"), "iPadOS")
+            expectEqual(SyncDisplayFormat.osDisplayName("macos"), "macOS")
+            expectEqual(SyncDisplayFormat.osDisplayName("darwin"), "macOS")
+            expectEqual(SyncDisplayFormat.osDisplayName("linux"), "Linux")
+            expectEqual(SyncDisplayFormat.osDisplayName("windows"), "Windows")
+            expectEqual(SyncDisplayFormat.osDisplayName("FreeBSD"), "FreeBSD")
+            expectEqual(SyncDisplayFormat.osDisplayName("   "), nil)
+            expectEqual(SyncDisplayFormat.osDisplayName(nil), nil)
+
+            let onlineAndroid = SyncPeer(
+                id: "ts:100.88.14.2", name: "oppo-find-n5", route: .host("100.88.14.2"),
+                origin: .tailscale, os: "android", isOnline: true, manualEntry: nil
+            )
+            let offlineIOS = SyncPeer(
+                id: "ts:100.92.7.31", name: "iphone", route: .host("100.92.7.31"),
+                origin: .tailscale, os: "ios", isOnline: false, manualEntry: nil
+            )
+            let lanPeer = SyncPeer(
+                id: "lan:Pixel 9", name: "Pixel 9", route: .bonjour(name: "Pixel 9", domain: "local."),
+                origin: .localNetwork, os: nil, isOnline: true, manualEntry: nil
+            )
+            let manualPeer = SyncPeer(
+                id: "host:studio.ts.net", name: "studio.ts.net", route: .host("studio.ts.net"),
+                origin: .manual, os: nil, isOnline: nil, manualEntry: "studio.ts.net"
+            )
+            expectEqual(SyncDisplayFormat.peerDetail(onlineAndroid), "100.88.14.2 · Android")
+            expectEqual(SyncDisplayFormat.peerDetail(offlineIOS), "100.92.7.31 · iOS · Offline")
+            expectEqual(SyncDisplayFormat.peerDetail(lanPeer), "Local network")
+            expectEqual(SyncDisplayFormat.peerDetail(manualPeer), "Manual")
+
+            expectEqual(SyncDisplayFormat.peerCountSummary(online: 0, total: 0), nil)
+            expectEqual(SyncDisplayFormat.peerCountSummary(online: 1, total: 1), "1 device")
+            expectEqual(SyncDisplayFormat.peerCountSummary(online: 3, total: 3), "3 devices")
+            expectEqual(SyncDisplayFormat.peerCountSummary(online: 2, total: 3), "2/3 online")
+            expectEqual(SyncDisplayFormat.peerCountSummary(online: 0, total: 2), "0/2 online")
+
+            let now = Date(timeIntervalSince1970: 1_798_444_800)
+            expectEqual(SyncDisplayFormat.relativeAge(now.addingTimeInterval(30), now: now), "just now")
+            expectEqual(SyncDisplayFormat.relativeAge(now.addingTimeInterval(-45), now: now), "just now")
+            expectEqual(SyncDisplayFormat.relativeAge(now.addingTimeInterval(-140), now: now), "2 min ago")
+            expectEqual(SyncDisplayFormat.relativeAge(now.addingTimeInterval(-7_200), now: now), "2 h ago")
+            expectEqual(SyncDisplayFormat.relativeAge(now.addingTimeInterval(-90_000), now: now), "yesterday")
+            expectEqual(SyncDisplayFormat.relativeAge(now.addingTimeInterval(-3 * 86_400), now: now), "3 days ago")
+        }
     }
 
     // MARK: Sync over TCP

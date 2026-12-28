@@ -29,7 +29,13 @@ struct ModelChips: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let showsAEMETPrompt = store.needsAEMETKeyForCurrentCity
+            || (store.isCityInSpain && store.status(of: .aemet) == .failed(.invalidKey))
+        let isInvalidKey = !store.needsAEMETKeyForCurrentCity
+            && store.isCityInSpain
+            && store.status(of: .aemet) == .failed(.invalidKey)
+
+        VStack(alignment: .leading, spacing: 0) {
             ModelLegendFlow(horizontalSpacing: 4, verticalSpacing: 2) {
                 ForEach(Array(store.visibleModels.enumerated()), id: \.element.id) { index, model in
                     let isOn = store.isEnabled(model)
@@ -65,14 +71,15 @@ struct ModelChips: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 5)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .card(cornerRadius: Theme.cornerRadius)
 
-            if store.needsAEMETKeyForCurrentCity {
-                aemetNoticeRow(isInvalidKey: false)
-            } else if store.isCityInSpain && store.status(of: .aemet) == .failed(.invalidKey) {
-                aemetNoticeRow(isInvalidKey: true)
+            if showsAEMETPrompt {
+                Rectangle()
+                    .fill(Theme.border(scheme, contrast: effectiveContrast))
+                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
+                aemetNoticeRow(isInvalidKey: isInvalidKey)
             }
         }
+        .card(cornerRadius: Theme.cornerRadius)
         .onReceive(
             store.scrubber.$hoveredModelID
                 .combineLatest(store.scrubber.$pinnedModelID)
@@ -83,34 +90,36 @@ struct ModelChips: View {
         }
     }
 
-    /// Calm, borderless single-line instrument row matching iOS & Android Spain AEMET inline CTA.
+    /// Calm hairline-integrated footer row inside the model legend card, aligned on the exact 12 pt card grid.
     private func aemetNoticeRow(isInvalidKey: Bool) -> some View {
-        let leadText = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1 h Spain model ")
-            .foregroundColor(secondaryInk)
-        let sepText = Text("· ")
-            .foregroundColor(effectiveContrast == .increased ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.6))
-        let actionText = Text(isInvalidKey ? "Fix key…" : "Set key…")
-            .fontWeight(.semibold)
-            .foregroundColor(Theme.accent(scheme))
-            .underline(isAEMETNoticeHovered)
-
-        return Button(action: openSync) {
+        Button(action: openSync) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: isInvalidKey ? "exclamationmark.triangle.fill" : "key.fill")
                     .font(.system(size: 9.5, weight: .medium))
                     .foregroundStyle(isInvalidKey ? Theme.warning(scheme) : secondaryInk)
                     .accessibilityHidden(true)
-                (leadText + sepText + actionText)
+                Text(isInvalidKey ? "AEMET key rejected" : "AEMET 1 h Spain model")
                     .font(.system(size: 11))
+                    .foregroundStyle(isInvalidKey ? Theme.warning(scheme) : secondaryInk)
                     .lineLimit(1)
-                Spacer(minLength: 0)
+                Spacer(minLength: 8)
+                Text(isInvalidKey ? "Fix key…" : "Set key…")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.accent(scheme))
+                    .underline(isAEMETNoticeHovered)
             }
-            .padding(.horizontal, 4)
-            .padding(.vertical, 2)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .fill(isAEMETNoticeHovered ? Theme.innerWash(scheme, isHovered: true) : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .aemetKeyNotice)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
         .onHover { isAEMETNoticeHovered = $0 }
         .help(
             isInvalidKey

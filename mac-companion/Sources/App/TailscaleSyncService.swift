@@ -1012,12 +1012,7 @@ final class TailscaleSyncService: ObservableObject {
 
     /// "just now", "2 min ago", "3 days ago".
     static func relativeAge(_ date: Date, now: Date) -> String {
-        let seconds = max(0, now.timeIntervalSince(date))
-        if seconds < 60 { return "just now" }
-        if seconds < 3600 { return "\(Int(seconds / 60)) min ago" }
-        if seconds < 86_400 { return "\(Int(seconds / 3600)) h ago" }
-        let days = Int(seconds / 86_400)
-        return days == 1 ? "yesterday" : "\(days) days ago"
+        SyncDisplayFormat.relativeAge(date, now: now)
     }
 
     /// A few words for the row of the peer.

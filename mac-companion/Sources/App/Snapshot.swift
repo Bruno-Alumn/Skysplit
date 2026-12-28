@@ -593,6 +593,9 @@ enum Snapshot {
                 if options.showPressureChart || options.hasPressureFrontDemo {
                     return [.solarArc, .pressureChart]
                 }
+                if options.hasAEMETNeedsKeyDemo {
+                    return [.headerRefresh, .tabModels, .modelLegendFirst, .aemetKeyNotice]
+                }
                 return [
                     options.hasCitiesDemo ? .cityPagerNext : .headerRefresh,
                     .tabModels,
