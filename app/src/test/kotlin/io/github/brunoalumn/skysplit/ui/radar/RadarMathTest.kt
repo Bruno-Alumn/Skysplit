@@ -769,4 +769,106 @@ class RadarMathTest {
         val invalid = RadarMath.computeGraticuleLines(madrid, zoom = 7.0, viewportWidthPx = Float.NaN, viewportHeightPx = 1920f, tileDrawSizePx = 768f)
         assertTrue(invalid.meridianXs.isEmpty() && invalid.parallelYs.isEmpty())
     }
+
+    @Test
+    fun `radar 2x font-scale helpers preserve exact 1x defaults and prevent HUD collisions at 2x`() {
+        // 1. Font scale capping leaves 1.0x completely unchanged and bounds 2.0x cleanly
+        assertEquals(13f, RadarMath.scaledHudFontSp(13f, systemFontScale = 1.0f, maxEffectiveScale = 1.50f), 1e-4f)
+        assertEquals(13f, RadarMath.scaledHudFontSp(13f, systemFontScale = 1.30f, maxEffectiveScale = 1.50f), 1e-4f)
+        assertEquals(13f * 1.50f, RadarMath.scaledHudFontSp(13f, systemFontScale = 2.0f, maxEffectiveScale = 1.50f) * 2.0f, 1e-3f)
+        assertEquals(1.0f, RadarMath.effectiveHudScale(1.0f, 1.45f), 1e-4f)
+        assertEquals(1.45f, RadarMath.effectiveHudScale(2.0f, 1.45f), 1e-4f)
+        assertEquals(1.0f, RadarMath.effectiveHudScale(Float.NaN, 1.45f), 1e-4f)
+
+        // 2. Top-left HUD stays single-row at 1.0x and on 701dp foldable at 2.0x, stacks cleanly on phone at 2.0x
+        assertFalse(RadarMath.shouldStackTopHud(availableWidthDp = 319f, systemFontScale = 1.0f, hasWindReadout = true))
+        assertTrue(RadarMath.shouldStackTopHud(availableWidthDp = 319f, systemFontScale = 2.0f, hasWindReadout = true))
+        assertTrue(RadarMath.shouldStackTopHud(availableWidthDp = 268f, systemFontScale = 2.0f, hasWindReadout = true))
+        assertFalse(RadarMath.shouldStackTopHud(availableWidthDp = 609f, systemFontScale = 2.0f, hasWindReadout = true))
+        assertFalse(RadarMath.shouldStackTopHud(availableWidthDp = 268f, systemFontScale = 2.0f, hasWindReadout = false))
+
+        // 3. Bottom scrubber clearance preserves 86dp at 1.0x and exact 16dp gap above GlassNavBar at 2.0x
+        assertEquals(86f, RadarMath.bottomScrubberClearanceDp(systemFontScale = 1.0f, usesSideRail = false), 1e-4f)
+        assertEquals(58f * 1.55f + 28f, RadarMath.bottomScrubberClearanceDp(systemFontScale = 2.0f, usesSideRail = false), 1e-3f)
+        assertEquals(16f, RadarMath.bottomScrubberClearanceDp(systemFontScale = 2.0f, usesSideRail = true), 1e-4f)
+
+        // 4. Scrubber Play / 1x button tonal circle stays 34dp at 1.0x and expands cleanly to 42dp at 2.0x
+        assertEquals(34f, RadarMath.scrubberButtonCircleDp(1.0f), 1e-4f)
+        assertEquals(42f, RadarMath.scrubberButtonCircleDp(2.0f), 1e-4f)
+
+        // 5. Scrubber Now label placement never collides with -2h or +30m in LTR or RTL
+        val ltrOffset = RadarMath.computeScrubberNowLabelOffsetPx(
+            trackWidthPx = 650f,
+            nowFraction = 0.76f,
+            startLabelWidthPx = 90f,
+            nowLabelWidthPx = 110f,
+            endLabelWidthPx = 140f,
+            minGapPx = 16f,
+            isRtl = false,
+        )
+        assertNotNull(ltrOffset)
+        assertTrue(ltrOffset!! >= 90f + 16f - 0.1f)
+        assertTrue(ltrOffset + 110f <= 650f - 140f - 16f + 0.1f)
+
+        val rtlOffset = RadarMath.computeScrubberNowLabelOffsetPx(
+            trackWidthPx = 650f,
+            nowFraction = 0.76f,
+            startLabelWidthPx = 90f,
+            nowLabelWidthPx = 110f,
+            endLabelWidthPx = 140f,
+            minGapPx = 16f,
+            isRtl = true,
+        )
+        assertNotNull(rtlOffset)
+        assertTrue(rtlOffset!! >= 140f + 16f - 0.1f)
+        assertTrue(rtlOffset + 110f <= 650f - 90f - 16f + 0.1f)
+
+        // Ultra-tight track where all 3 cannot fit -> gracefully omits middle Now caption
+        assertNull(
+            RadarMath.computeScrubberNowLabelOffsetPx(
+                trackWidthPx = 300f,
+                nowFraction = 0.5f,
+                startLabelWidthPx = 100f,
+                nowLabelWidthPx = 110f,
+                endLabelWidthPx = 120f,
+                minGapPx = 16f,
+            ),
+        )
+
+        // 6. Precipitation intensity legend switches to balanced 2x2 grid when single row would overflow
+        assertFalse(RadarMath.shouldUseTwoRowIntensityLegend(availableWidthPx = 900f, totalStopsWidthPx = 680f, stopCount = 4, minGapPx = 16f))
+        assertTrue(RadarMath.shouldUseTwoRowIntensityLegend(availableWidthPx = 680f, totalStopsWidthPx = 760f, stopCount = 4, minGapPx = 16f))
+
+        // 7. Inner range-ring label collision guard hides inner label only when it would collide with outer ring or pin readout
+        assertTrue(
+            RadarMath.shouldDrawInnerRingLabel(
+                innerRadiusPx = 168f,
+                outerRadiusPx = 336f,
+                innerLabelHeightPx = 42f,
+                outerLabelHeightPx = 42f,
+                pinTopClearancePx = 40f,
+                minGapPx = 10f,
+            ),
+        )
+        assertFalse(
+            RadarMath.shouldDrawInnerRingLabel(
+                innerRadiusPx = 90f,
+                outerRadiusPx = 135f,
+                innerLabelHeightPx = 44f,
+                outerLabelHeightPx = 44f,
+                pinTopClearancePx = 40f,
+                minGapPx = 10f,
+            ),
+        )
+        assertFalse(
+            RadarMath.shouldDrawInnerRingLabel(
+                innerRadiusPx = 110f,
+                outerRadiusPx = 280f,
+                innerLabelHeightPx = 44f,
+                outerLabelHeightPx = 44f,
+                pinTopClearancePx = 95f, // e.g. pin readout placed above pin for southward storm vector
+                minGapPx = 10f,
+            ),
+        )
+    }
 }

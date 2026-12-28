@@ -20,10 +20,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -179,11 +181,28 @@ internal fun WindSummaryContent(
     windDirectionDeg: Double,
     windUnit: WindUnit,
     modifier: Modifier = Modifier,
+    maxFontScale: Float? = null,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
     val speedLabel = RadarMath.formatWindSpeed(windSpeedMs, windUnit)
     val hudLabel = RadarMath.formatRadarHudWindLabel(windSpeedMs, windDirectionDeg, windUnit)
     val spokenDir = RadarMath.windDirectionSpoken(windDirectionDeg)
+
+    val baseLabelSp = MaterialTheme.typography.labelMedium.fontSize.let {
+        if (it.isSp) it.value else 12f
+    }
+    val effectiveScale = if (maxFontScale != null) {
+        RadarMath.effectiveHudScale(density.fontScale, maxFontScale)
+    } else {
+        density.fontScale.coerceAtLeast(1f)
+    }
+    val resolvedFontSp = if (maxFontScale != null) {
+        RadarMath.scaledHudFontSp(baseLabelSp, density.fontScale, maxFontScale).sp
+    } else {
+        MaterialTheme.typography.labelMedium.fontSize
+    }
+    val arrowSize = (13f * effectiveScale.coerceIn(1f, 1.35f)).dp
 
     Row(
         modifier = modifier.semantics(mergeDescendants = true) {
@@ -195,11 +214,12 @@ internal fun WindSummaryContent(
         WindArrowGlyph(
             fromDegrees = windDirectionDeg,
             color = colors.ink,
-            size = 13.dp,
+            size = arrowSize,
         )
         Text(
             text = hudLabel,
             style = MaterialTheme.typography.labelMedium.copy(
+                fontSize = resolvedFontSp,
                 fontWeight = FontWeight.Medium,
                 fontFeatureSettings = "tnum",
             ),

@@ -599,6 +599,168 @@ object RadarMath {
     }
 
     /**
+     * Returns an adjusted `.sp` font size so floating map HUD / cartographic text scales up
+     * accessibly with [systemFontScale] while staying bounded at [maxEffectiveScale] (preserving
+     * exact [baseSp] at `1.0x` and preventing map overlays from colliding or clipping at `2.0x`).
+     */
+    fun scaledHudFontSp(
+        baseSp: Float,
+        systemFontScale: Float,
+        maxEffectiveScale: Float = 1.45f,
+    ): Float {
+        if (!baseSp.isFinite() || baseSp <= 0f) return 0f
+        if (!systemFontScale.isFinite() || systemFontScale <= 1f) return baseSp
+        val cap = if (maxEffectiveScale.isFinite()) maxEffectiveScale.coerceAtLeast(1f) else 1.45f
+        return if (systemFontScale <= cap) baseSp else baseSp * (cap / systemFontScale)
+    }
+
+    /**
+     * Effective visual multiplier actually rendered for a HUD element capped at [maxEffectiveScale].
+     * Always `1f` when `systemFontScale <= 1f`.
+     */
+    fun effectiveHudScale(
+        systemFontScale: Float,
+        maxEffectiveScale: Float = 1.45f,
+    ): Float {
+        if (!systemFontScale.isFinite() || systemFontScale <= 1f) return 1f
+        val cap = if (maxEffectiveScale.isFinite()) maxEffectiveScale.coerceAtLeast(1f) else 1.45f
+        return systemFontScale.coerceIn(1f, cap)
+    }
+
+    /**
+     * Determines whether the top-left unified frosted HUD (`Now · time | wind`) should adapt from
+     * a single-row horizontal capsule into a calm 2-row stacked capsule so timestamp & wind never
+     * truncate or collide with the right-edge 2-pill Maps controls.
+     */
+    fun shouldStackTopHud(
+        availableWidthDp: Float,
+        systemFontScale: Float,
+        hasWindReadout: Boolean,
+        isForecast: Boolean = false,
+        maxEffectiveScale: Float = 1.50f,
+    ): Boolean {
+        if (!hasWindReadout) return false
+        if (!availableWidthDp.isFinite() || availableWidthDp <= 0f) return false
+        val effScale = effectiveHudScale(systemFontScale, maxEffectiveScale)
+        val requiredSingleRowDp = (if (isForecast) 296f else 232f) * effScale
+        return availableWidthDp < requiredSingleRowDp
+    }
+
+    /**
+     * Bottom clearance (in dp) for the floating radar scrubber deck above `GlassNavBar` (or inset
+     * beside `GlassRail`), preserving exact `86dp` at `1.0x` and exact `16dp` clearance at `2.0x`.
+     */
+    fun bottomScrubberClearanceDp(
+        systemFontScale: Float,
+        usesSideRail: Boolean,
+    ): Float {
+        if (usesSideRail) return 16f
+        val safeScale = if (systemFontScale.isFinite()) systemFontScale.coerceIn(1f, 1.55f) else 1f
+        return 58f * safeScale + 28f
+    }
+
+    /**
+     * Inner tonal circle diameter (in dp) for Play/Pause and `1×`/`2×` speed controls inside their
+     * `48dp` hit targets: `34dp` at `1.0x`, expanding cleanly up to `42dp` at `2.0x` so `1×`/`2×`
+     * never clips against the circular edge.
+     */
+    fun scrubberButtonCircleDp(systemFontScale: Float): Float {
+        val safeScale = if (systemFontScale.isFinite()) systemFontScale.coerceIn(1f, 2f) else 1f
+        return (34f + (safeScale - 1f) * 8f).coerceIn(34f, 42f)
+    }
+
+    /**
+     * Computes the exact physical left-offset (in px) for the `"Now"` scrubber caption so it stays
+     * aligned with [nowFraction] while NEVER overlapping the start (`-2h`) or end (`+30m`) captions
+     * in either LTR or RTL. Returns `null` only if the track is too narrow to fit all three labels.
+     */
+    fun computeScrubberNowLabelOffsetPx(
+        trackWidthPx: Float,
+        nowFraction: Float,
+        startLabelWidthPx: Float,
+        nowLabelWidthPx: Float,
+        endLabelWidthPx: Float,
+        minGapPx: Float,
+        isRtl: Boolean = false,
+    ): Float? {
+        if (!trackWidthPx.isFinite() ||
+            !nowFraction.isFinite() ||
+            !startLabelWidthPx.isFinite() ||
+            !nowLabelWidthPx.isFinite() ||
+            !endLabelWidthPx.isFinite() ||
+            !minGapPx.isFinite() ||
+            trackWidthPx <= 0f ||
+            nowLabelWidthPx <= 0f
+        ) {
+            return null
+        }
+        val safeStartW = startLabelWidthPx.coerceAtLeast(0f)
+        val safeEndW = endLabelWidthPx.coerceAtLeast(0f)
+        val safeGap = minGapPx.coerceAtLeast(0f)
+        val leftEdgeLabelW = if (isRtl) safeEndW else safeStartW
+        val rightEdgeLabelW = if (isRtl) safeStartW else safeEndW
+        val minLeft = leftEdgeLabelW + safeGap
+        val maxLeft = trackWidthPx - rightEdgeLabelW - nowLabelWidthPx - safeGap
+        if (minLeft > maxLeft) return null
+        val targetCenterX = scrubberXForFraction(nowFraction, trackWidthPx, isRtl)
+        return (targetCenterX - nowLabelWidthPx / 2f).coerceIn(minLeft, maxLeft)
+    }
+
+    /**
+     * Returns true when the 4 precipitation intensity stops (`Light 0.5 ... Storm 50+`) cannot fit
+     * comfortably on one row without crowding or creating an orphan wrap, triggering a balanced
+     * color-keyed 2×2 legend grid instead.
+     */
+    fun shouldUseTwoRowIntensityLegend(
+        availableWidthPx: Float,
+        totalStopsWidthPx: Float,
+        stopCount: Int,
+        minGapPx: Float,
+    ): Boolean {
+        if (!availableWidthPx.isFinite() ||
+            !totalStopsWidthPx.isFinite() ||
+            !minGapPx.isFinite() ||
+            availableWidthPx <= 0f ||
+            stopCount <= 1
+        ) {
+            return false
+        }
+        val requiredPx = totalStopsWidthPx + (stopCount - 1) * minGapPx.coerceAtLeast(0f)
+        return requiredPx > availableWidthPx
+    }
+
+    /**
+     * Returns true when the inner range-ring label (`50 km`) has clean vertical clearance from
+     * both the outer ring label (`100 km`) above it and the center city pin / readout below it.
+     */
+    fun shouldDrawInnerRingLabel(
+        innerRadiusPx: Float,
+        outerRadiusPx: Float,
+        innerLabelHeightPx: Float,
+        outerLabelHeightPx: Float,
+        pinTopClearancePx: Float,
+        minGapPx: Float,
+    ): Boolean {
+        if (!innerRadiusPx.isFinite() ||
+            !outerRadiusPx.isFinite() ||
+            !innerLabelHeightPx.isFinite() ||
+            !outerLabelHeightPx.isFinite() ||
+            !pinTopClearancePx.isFinite() ||
+            !minGapPx.isFinite() ||
+            innerRadiusPx <= 0f
+        ) {
+            return false
+        }
+        val gap = minGapPx.coerceAtLeast(0f)
+        val innerTopFromCenter = innerRadiusPx + innerLabelHeightPx / 2f
+        val innerBottomFromCenter = innerRadiusPx - innerLabelHeightPx / 2f
+        val outerBottomFromCenter = outerRadiusPx - outerLabelHeightPx / 2f
+        val clearsOuter = outerBottomFromCenter - innerTopFromCenter >= gap
+        val clearsPin = innerBottomFromCenter - pinTopClearancePx.coerceAtLeast(0f) >= gap
+        return clearsOuter && clearsPin
+    }
+
+    /**
      * Computes the clamped horizontal fraction `[minEdgeFraction, maxEdgeFraction]` for placing the
      * `"Now"` caption underneath the scrubber track's past/forecast boundary without colliding with
      * the start (`-2h`) or end (`+30m`) endpoint captions.

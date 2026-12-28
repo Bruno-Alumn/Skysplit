@@ -127,29 +127,33 @@ internal fun RadarMapCanvas(
             )
         }
     }
+    val effectiveMapLabelScale = RadarMath.effectiveHudScale(density.fontScale, maxEffectiveScale = 1.40f)
+    val ringLabelFontSp = RadarMath.scaledHudFontSp(10f, density.fontScale, maxEffectiveScale = 1.40f).sp
+    val pinLabelFontSp = RadarMath.scaledHudFontSp(12f, density.fontScale, maxEffectiveScale = 1.40f).sp
+
     val ringLabelStyle = MaterialTheme.typography.labelSmall.copy(
-        fontSize = 10.sp,
+        fontSize = ringLabelFontSp,
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = "tnum",
     )
-    val ringLabelHaloStroke = remember(density) {
-        with(density) { Stroke(width = 3.dp.toPx(), join = StrokeJoin.Round) }
+    val ringLabelHaloStroke = remember(density, effectiveMapLabelScale) {
+        with(density) { Stroke(width = (3f * effectiveMapLabelScale).dp.toPx(), join = StrokeJoin.Round) }
     }
-    val measuredInnerRing = remember(rangeRings?.innerLabel, ringLabelStyle) {
+    val measuredInnerRing = remember(rangeRings?.innerLabel, ringLabelStyle, density) {
         rangeRings?.innerLabel?.let { textMeasurer.measure(it, ringLabelStyle) }
     }
-    val measuredOuterRing = remember(rangeRings?.outerLabel, ringLabelStyle) {
+    val measuredOuterRing = remember(rangeRings?.outerLabel, ringLabelStyle, density) {
         rangeRings?.outerLabel?.let { textMeasurer.measure(it, ringLabelStyle) }
     }
     val pinLabelStyle = MaterialTheme.typography.labelMedium.copy(
-        fontSize = 12.sp,
+        fontSize = pinLabelFontSp,
         fontWeight = FontWeight.SemiBold,
         fontFeatureSettings = "tnum",
     )
-    val pinLabelHaloStroke = remember(density) {
-        with(density) { Stroke(width = 4.dp.toPx(), join = StrokeJoin.Round) }
+    val pinLabelHaloStroke = remember(density, effectiveMapLabelScale) {
+        with(density) { Stroke(width = (4f * effectiveMapLabelScale).dp.toPx(), join = StrokeJoin.Round) }
     }
-    val measuredPinReadout = remember(markerReadout, pinLabelStyle) {
+    val measuredPinReadout = remember(markerReadout, pinLabelStyle, density) {
         markerReadout?.takeIf { it.isNotBlank() }?.let { textMeasurer.measure(it, pinLabelStyle) }
     }
 
@@ -679,8 +683,25 @@ internal fun RadarMapCanvas(
                     }
                 }
 
+                val placePinAbove = RadarMath.shouldPlacePinLabelAbove(
+                    if (radarState.showRangeRings) radarState.stormTrack?.bearingToDegrees else null,
+                )
+                val pinTopClearancePx = if (placePinAbove && measuredPinReadout != null) {
+                    7.4.dp.toPx() + 6.dp.toPx() + measuredPinReadout.size.height.toFloat()
+                } else {
+                    15.dp.toPx()
+                }
+                val showInnerLabel = measuredInnerRing != null && RadarMath.shouldDrawInnerRingLabel(
+                    innerRadiusPx = rangeRings.innerRadiusPx,
+                    outerRadiusPx = rangeRings.outerRadiusPx,
+                    innerLabelHeightPx = measuredInnerRing.size.height.toFloat(),
+                    outerLabelHeightPx = measuredOuterRing?.size?.height?.toFloat() ?: 0f,
+                    pinTopClearancePx = pinTopClearancePx,
+                    minGapPx = 4.dp.toPx(),
+                )
+
                 drawRing(rangeRings.outerRadiusPx, measuredOuterRing)
-                drawRing(rangeRings.innerRadiusPx, measuredInnerRing)
+                drawRing(rangeRings.innerRadiusPx, if (showInnerLabel) measuredInnerRing else null)
             }
 
             // 3b. Storm-direction motion vector (observed cell motion with 30m / 60m projected ticks)
