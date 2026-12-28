@@ -68,6 +68,10 @@ struct SnapshotOptions {
     var hasAccuracyEmptyDemo = false
     /// Forces the Radar load-failure overlay state for visual QA.
     var hasRadarErrorDemo = false
+    /// Forces a deterministic Radar storm-motion bearing in degrees (`0 = N`, `45 = NE`, `315 = NW`) for visual QA.
+    var demoStormBearingDegrees: Double?
+    /// Forces the Radar storm-motion vector off (`nil`) for unobstructed default-ring visual QA.
+    var forceNoStormDemo = false
     /// Highlights deterministic keyboard focus rings for visual QA (`--focus-demo` or `--focus-demo <preset>`).
     var focusDemo: String?
 
@@ -115,6 +119,8 @@ struct SnapshotOptions {
         hasOfflineStaleDemo = arguments.contains("--offline-stale-demo")
         hasAccuracyEmptyDemo = arguments.contains("--accuracy-empty-demo")
         hasRadarErrorDemo = arguments.contains("--radar-error-demo")
+        demoStormBearingDegrees = value(of: "--storm-bearing").flatMap(Double.init)
+        forceNoStormDemo = arguments.contains("--no-storm-demo")
         if arguments.contains("--focus-demo") {
             let candidate = value(of: "--focus-demo")
             if let candidate, !candidate.hasPrefix("--") {
@@ -536,6 +542,13 @@ enum Snapshot {
             if options.hasNowcastDemo {
                 store.radar.injectNowcastDemoFramesIfNeeded()
                 store.radar.injectStormTrackDemoIfNeeded()
+            }
+            if options.forceNoStormDemo {
+                store.radar.clearDemoStormTrack()
+            } else if let bearing = options.demoStormBearingDegrees {
+                store.radar.setDemoStormTrack(bearingToDegrees: bearing)
+            }
+            if options.hasNowcastDemo || options.forceNoStormDemo || options.demoStormBearingDegrees != nil {
                 try? await Task.sleep(nanoseconds: 350_000_000)
             }
             try? await Task.sleep(nanoseconds: 500_000_000)

@@ -701,6 +701,26 @@ final class RadarStore: ObservableObject {
         stormTrack = StormTrack(bearingToDegrees: 52, speedMs: 10.6, correlation: 0.84)
     }
 
+    /// Forces a deterministic storm motion bearing for `--storm-bearing` visual QA snapshots.
+    func setDemoStormTrack(bearingToDegrees: Double, speedMs: Double = 10.6) {
+        stormTrackTask?.cancel()
+        stormTrackTask = nil
+        stormTrack = StormTrack(
+            bearingToDegrees: positiveRemainder(bearingToDegrees, 360.0),
+            speedMs: speedMs,
+            correlation: 0.86
+        )
+        revision += 1
+    }
+
+    /// Clears any live or seeded storm track vector for `--no-storm-demo` visual QA snapshots.
+    func clearDemoStormTrack() {
+        stormTrackTask?.cancel()
+        stormTrackTask = nil
+        stormTrack = nil
+        revision += 1
+    }
+
     /// Whether everything the map needs for this image is there, or will never be.
     func isFrameLoaded(_ frame: Int) -> Bool {
         let now = Date()

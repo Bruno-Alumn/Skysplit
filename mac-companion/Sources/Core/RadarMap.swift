@@ -609,6 +609,59 @@ struct RadarRangeRings: Equatable, Sendable {
     let outerLabel: String
     let innerRadiusPt: Double
     let outerRadiusPt: Double
+
+    /// Default compass azimuth for range-ring distance labels (12 o'clock / due North) when unobstructed.
+    static let defaultLabelAzimuthDegrees: Double = 0.0
+    /// Minimum angular clearance (in degrees) kept between range-ring labels and an active storm-motion vector.
+    static let minimumStormClearanceDegrees: Double = 42.0
+    /// Peak deflection (in degrees from 12 o'clock) when a storm vector points directly toward North (`0°`),
+    /// placing labels calmly near 2 o'clock (`60°`) or 10 o'clock (`300°`), clear of top HUD overlays and the bottom pin arc.
+    static let peakLabelDeflectionDegrees: Double = 60.0
+
+    /// Shortest signed angular delta `target - reference` in `(-180, 180]`.
+    static func signedAngularDelta(from referenceDegrees: Double, to targetDegrees: Double) -> Double {
+        guard referenceDegrees.isFinite, targetDegrees.isFinite else { return 0.0 }
+        let diff = positiveRemainder(targetDegrees - referenceDegrees + 180.0, 360.0) - 180.0
+        return diff == -180.0 ? 180.0 : diff
+    }
+
+    /// Shortest unsigned angular distance between two compass bearings in `[0, 180]`.
+    static func angularDistance(_ aDegrees: Double, _ bDegrees: Double) -> Double {
+        abs(signedAngularDelta(from: aDegrees, to: bDegrees))
+    }
+
+    /// Chooses a clean compass azimuth (degrees clockwise from 12 o'clock North, in `[0, 360)`)
+    /// for concentric range-ring distance labels (`30 mi`/`60 mi`, `25 km`/`50 km`).
+    ///
+    /// - Defaults to `0°` (12 o'clock) when there is no storm track or when the storm-motion bearing
+    ///   is clear of 12 o'clock (`>= minimumStormClearanceDegrees`, e.g. NE `45°`, NW `315°`, E, S, W).
+    /// - When a storm-motion arrow approaches 12 o'clock (e.g. N `0°`, NNE `20°`, NNW `340°`),
+    ///   rotates smoothly away from the storm vector into an unobstructed upper-right (`(0°, 60°]`)
+    ///   or upper-left (`[300°, 360°)`) arc — staying clear of the storm arrow, top HUD chrome,
+    ///   and the bottom (`180°`) city-label arc (`>= 120°` clearance from South).
+    static func labelAzimuthDegrees(stormBearingDegrees: Double?) -> Double {
+        guard let bearing = stormBearingDegrees, bearing.isFinite else {
+            return defaultLabelAzimuthDegrees
+        }
+        let deltaFromNorth = signedAngularDelta(from: defaultLabelAzimuthDegrees, to: bearing)
+        let absDelta = abs(deltaFromNorth)
+        guard absDelta < minimumStormClearanceDegrees else {
+            return defaultLabelAzimuthDegrees
+        }
+        // Ease-out sine ramp holds generous clearance near N/NNE/NNW and returns smoothly to 0° at ±42°.
+        let normalizedProximity = 1.0 - (absDelta / minimumStormClearanceDegrees)
+        let deflection = peakLabelDeflectionDegrees * sin(normalizedProximity * (.pi / 2.0))
+        // Rotate opposite the storm's lean; tie-break due North (0°) east (60°) to stay well clear of the top-left HUD.
+        let signedAzimuth = deltaFromNorth > 0 ? -deflection : deflection
+        return positiveRemainder(signedAzimuth, 360.0)
+    }
+
+    /// Screen-space offset `(dx, dy)` (x right, y down) for a label on a ring of `radius` at `azimuthDegrees`.
+    static func labelOffset(radius: Double, azimuthDegrees: Double) -> (dx: Double, dy: Double) {
+        guard radius.isFinite, radius >= 0, azimuthDegrees.isFinite else { return (0, 0) }
+        let radians = azimuthDegrees * .pi / 180.0
+        return (dx: sin(radians) * radius, dy: -cos(radians) * radius)
+    }
 }
 
 extension RadarCamera {

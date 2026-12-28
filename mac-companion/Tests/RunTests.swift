@@ -12364,5 +12364,84 @@ enum RunTests {
             expectEqual(UnitFormatter.truncateAtWordBoundary("", maxCharacters: 20), "")
             expectEqual(UnitFormatter.truncateAtWordBoundary("Wind advisory", maxCharacters: 0), "")
         }
+
+        test("RadarRangeRings.labelAzimuthDegrees de-collides storm vectors near 12 o'clock while preserving default North and bottom-arc clearance") {
+            let minStormClearance = RadarRangeRings.minimumStormClearanceDegrees
+            let minBottomClearance = 120.0
+
+            // No storm / non-finite bearings -> default 12 o'clock (0°)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: nil), 0.0, accuracy: 1e-9)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: .nan), 0.0, accuracy: 1e-9)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: .infinity), 0.0, accuracy: 1e-9)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: -.infinity), 0.0, accuracy: 1e-9)
+
+            // Unobstructed bearings (NE 45°, NW 315°, E 90°, S 180°, W 270°) stay calmly at 12 o'clock (0°)
+            for unobstructed in [45.0, 90.0, 180.0, 270.0, 315.0] {
+                let az = RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: unobstructed)
+                expectClose(az, 0.0, accuracy: 1e-9)
+                expect(RadarRangeRings.angularDistance(az, unobstructed) >= minStormClearance - 1e-9)
+                expect(RadarRangeRings.angularDistance(az, 180.0) >= minBottomClearance - 1e-9)
+            }
+
+            // Due North (0°): rotates cleanly east into ENE (60°) to clear both the vertical arrow and top-left HUD
+            let azN = RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 0.0)
+            expectClose(azN, 60.0, accuracy: 1e-9)
+            expect(RadarRangeRings.angularDistance(azN, 0.0) >= minStormClearance - 1e-9)
+            expect(RadarRangeRings.angularDistance(azN, 180.0) >= minBottomClearance - 1e-9)
+
+            // NNE (20°): storm leans right of 12 o'clock -> label rotates left (WNW/NW, ~316°) away from the arrow
+            let azNNE = RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 20.0)
+            expect(azNNE >= 300.0 && azNNE < 360.0)
+            expect(RadarRangeRings.angularDistance(azNNE, 20.0) >= 60.0)
+            expect(RadarRangeRings.angularDistance(azNNE, 180.0) >= minBottomClearance - 1e-9)
+
+            // NNW (340°): storm leans left of 12 o'clock -> label rotates right (NE/ENE, ~44°) away from the arrow
+            let azNNW = RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 340.0)
+            expect(azNNW > 0.0 && azNNW <= 60.0)
+            expect(RadarRangeRings.angularDistance(azNNW, 340.0) >= 60.0)
+            expect(RadarRangeRings.angularDistance(azNNW, 180.0) >= minBottomClearance - 1e-9)
+            // Mirror symmetry between NNE (+20°) and NNW (-20° / 340°)
+            expectClose(360.0 - azNNE, azNNW, accuracy: 1e-9)
+
+            // Wrapped / negative bearings match canonical [0, 360) equivalents
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 360.0), azN, accuracy: 1e-9)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: -360.0), azN, accuracy: 1e-9)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 380.0), azNNE, accuracy: 1e-9)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: -20.0), azNNW, accuracy: 1e-9)
+
+            // Smooth boundary convergence at ±42° (zero jump into default 0°)
+            let justInsideEast = RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 41.5)
+            let justInsideWest = RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 318.5)
+            expect(RadarRangeRings.angularDistance(justInsideEast, 0.0) < 2.0)
+            expect(RadarRangeRings.angularDistance(justInsideWest, 0.0) < 2.0)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 42.0), 0.0, accuracy: 1e-9)
+            expectClose(RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 318.0), 0.0, accuracy: 1e-9)
+
+            // Exhaustive 360° invariant sweep: every integer bearing guarantees strict storm AND bottom-arc clearance
+            for deg in 0..<360 {
+                let bearing = Double(deg)
+                let az = RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: bearing)
+                expect(az.isFinite && az >= 0.0 && az < 360.0)
+                expect(RadarRangeRings.angularDistance(az, bearing) >= minStormClearance - 1e-9)
+                expect(RadarRangeRings.angularDistance(az, 180.0) >= minBottomClearance - 1e-9)
+            }
+
+            // Screen-space labelOffset projection checks (x right, y down)
+            let northOff = RadarRangeRings.labelOffset(radius: 100, azimuthDegrees: 0)
+            expectClose(northOff.dx, 0.0, accuracy: 1e-9)
+            expectClose(northOff.dy, -100.0, accuracy: 1e-9)
+
+            let eastOff = RadarRangeRings.labelOffset(radius: 100, azimuthDegrees: 90)
+            expectClose(eastOff.dx, 100.0, accuracy: 1e-9)
+            expectClose(eastOff.dy, 0.0, accuracy: 1e-9)
+
+            let eneOff = RadarRangeRings.labelOffset(radius: 100, azimuthDegrees: 60)
+            expectClose(eneOff.dx, 100.0 * sin(60.0 * .pi / 180.0), accuracy: 1e-9)
+            expectClose(eneOff.dy, -50.0, accuracy: 1e-9)
+
+            let invalidOff = RadarRangeRings.labelOffset(radius: .nan, azimuthDegrees: 60)
+            expectClose(invalidOff.dx, 0.0, accuracy: 1e-9)
+            expectClose(invalidOff.dy, 0.0, accuracy: 1e-9)
+        }
     }
 }

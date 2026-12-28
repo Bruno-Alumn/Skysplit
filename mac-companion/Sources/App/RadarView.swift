@@ -380,7 +380,10 @@ private struct RadarCanvas: View, Animatable {
                 if radar.showRangeRings,
                    let rings = radar.camera.rangeRings(for: location, tileSize: radar.tileSize, useImperial: useImperialDistance)
                 {
-                    drawRangeRings(&context, rings, center: pin, in: size)
+                    let labelAzimuth = RadarRangeRings.labelAzimuthDegrees(
+                        stormBearingDegrees: radar.stormTrack?.bearingToDegrees
+                    )
+                    drawRangeRings(&context, rings, center: pin, labelAzimuthDegrees: labelAzimuth, in: size)
                 }
                 if radar.showRangeRings, let track = radar.stormTrack {
                     drawStormTrack(&context, track, from: pin, location: location)
@@ -393,7 +396,13 @@ private struct RadarCanvas: View, Animatable {
         }
     }
 
-    private func drawRangeRings(_ context: inout GraphicsContext, _ rings: RadarRangeRings, center: CGPoint, in size: CGSize) {
+    private func drawRangeRings(
+        _ context: inout GraphicsContext,
+        _ rings: RadarRangeRings,
+        center: CGPoint,
+        labelAzimuthDegrees: Double,
+        in size: CGSize
+    ) {
         let isDark = scheme == .dark
         let increased = contrast == .increased
         let ringColor = isDark
@@ -401,14 +410,18 @@ private struct RadarCanvas: View, Animatable {
             : Color.black.opacity(increased ? 0.52 : 0.32)
         let ringWidth: CGFloat = increased ? 1.25 : 1.0
         let labelColor = isDark
-            ? Color.white.opacity(increased ? 1.0 : 0.90)
-            : Color.black.opacity(increased ? 0.94 : 0.78)
+            ? Color.white.opacity(increased ? 1.0 : 0.92)
+            : Color(hex: 0x161A20, opacity: increased ? 0.98 : 0.84)
+        // Map-matched feathered backdrop softly quiets the dashed ring & OSM linework without a heavy pill box.
+        let backdropHalo = isDark
+            ? Color(hex: 0x1B2027, opacity: increased ? 0.78 : 0.62)
+            : Color(hex: 0xECEEEB, opacity: increased ? 0.84 : 0.68)
         let labelHalo = isDark
-            ? Color.black.opacity(increased ? 0.92 : 0.80)
-            : Color.white.opacity(increased ? 0.98 : 0.92)
+            ? Color(hex: 0x13171D, opacity: increased ? 0.95 : 0.86)
+            : Color(hex: 0xF5F6F4, opacity: increased ? 0.98 : 0.92)
         let haloOffsets: [(CGFloat, CGFloat)] = [
-            (-1.1, 0), (1.1, 0), (0, -1.1), (0, 1.1),
-            (-0.8, -0.8), (0.8, -0.8), (-0.8, 0.8), (0.8, 0.8),
+            (-1.15, 0), (1.15, 0), (0, -1.15), (0, 1.15),
+            (-0.82, -0.82), (0.82, -0.82), (-0.82, 0.82), (0.82, 0.82),
         ]
 
         func drawOne(radius: CGFloat, label: String) {
@@ -416,7 +429,8 @@ private struct RadarCanvas: View, Animatable {
             let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
             context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: ringWidth, dash: [4, 4]))
 
-            let textPoint = CGPoint(x: center.x, y: center.y - radius)
+            let labelOffset = RadarRangeRings.labelOffset(radius: Double(radius), azimuthDegrees: labelAzimuthDegrees)
+            let textPoint = CGPoint(x: center.x + CGFloat(labelOffset.dx), y: center.y + CGFloat(labelOffset.dy))
             let resolvedText = context.resolve(
                 Text(label)
                     .font(.system(size: 9, weight: .semibold))
@@ -434,7 +448,21 @@ private struct RadarCanvas: View, Animatable {
                 return
             }
 
-            // Borderless cartographic text halo: legible over OSM roads & labels without boxed rectangles.
+            // Soft feathered map-matched halo + borderless cartographic glyph outline.
+            let backdropRect = CGRect(
+                x: textPoint.x - textSize.width / 2 - 3.5,
+                y: textPoint.y - textSize.height / 2 - 1.5,
+                width: textSize.width + 7,
+                height: textSize.height + 3
+            )
+            context.drawLayer { haloLayer in
+                haloLayer.addFilter(.blur(radius: 2.6))
+                haloLayer.fill(
+                    Path(roundedRect: backdropRect, cornerRadius: backdropRect.height / 2),
+                    with: .color(backdropHalo)
+                )
+            }
+
             let resolvedHalo = context.resolve(
                 Text(label)
                     .font(.system(size: 9, weight: .semibold))
