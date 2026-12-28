@@ -270,8 +270,17 @@ extension UnitFormatter {
 }
 
 extension WeatherModel {
+    /// Harmonized cross-platform model palette separating ICON (teal) from GEM (sage-olive)
+    /// without modifying shared `mac-companion/Sources/Core/WeatherModel.swift`.
     func color(_ scheme: ColorScheme) -> Color {
-        Color(hex: scheme == .dark ? darkColor : lightColor)
+        switch id {
+        case WeatherModel.icon.id:
+            return Color(hex: scheme == .dark ? 0x2DD4BF : 0x0F9D9A)
+        case WeatherModel.gem.id:
+            return Color(hex: scheme == .dark ? 0xA3C940 : 0x6B8E23)
+        default:
+            return Color(hex: scheme == .dark ? darkColor : lightColor)
+        }
     }
 }
 

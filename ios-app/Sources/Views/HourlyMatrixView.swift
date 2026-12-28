@@ -65,21 +65,21 @@ private struct HourlyMatrixGridView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 92
-    @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 54
-    @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 24
-    @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 44
+    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 86
+    @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 45
+    @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 22
+    @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 33
 
-    private var modelLabelWidth: CGFloat { max(90, min(scaledLabelWidth, 144)) }
-    private var cellWidth: CGFloat { max(50, min(scaledCellWidth, 88)) }
-    private var headerHeight: CGFloat { min(scaledHeaderHeight, 38) }
-    private var rowHeight: CGFloat { max(44, min(scaledRowHeight, 54)) }
-    private var visualCellHeight: CGFloat { max(32, rowHeight - 10) }
+    private var modelLabelWidth: CGFloat { max(86, min(scaledLabelWidth, 136)) }
+    private var cellWidth: CGFloat { max(44, min(scaledCellWidth, 84)) }
+    private var headerHeight: CGFloat { min(scaledHeaderHeight, 36) }
+    private var rowHeight: CGFloat { max(32, min(scaledRowHeight, 48)) }
+    private var visualCellHeight: CGFloat { max(28, rowHeight - 4) }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            // Pinned left model names column with generous gutter so "• M-France" never touches data cells
-            VStack(alignment: .leading, spacing: 0) {
+        HStack(alignment: .top, spacing: 6) {
+            // Pinned left model names column with clean gutter so "• M-France" never touches data cells
+            VStack(alignment: .leading, spacing: 2) {
                 Color.clear
                     .frame(width: modelLabelWidth, height: headerHeight)
                     .accessibilityHidden(true)
@@ -117,9 +117,9 @@ private struct HourlyMatrixGridView: View {
                 }
             }
 
-            // Horizontally scrolling hour columns
+            // Horizontally scrolling hour columns with subtle trailing edge fade
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 4) {
+                LazyHStack(alignment: .top, spacing: 3) {
                     ForEach(Array(columns.enumerated()), id: \.offset) { colIndex, col in
                         let hourIndex = col.hours.lowerBound
                         let isSelected = scrubber.scrubbedHour.map { col.hours.contains($0) } ?? false
@@ -127,7 +127,7 @@ private struct HourlyMatrixGridView: View {
                         Button {
                             scrubber.scrubbedHour = isSelected ? nil : hourIndex
                         } label: {
-                            VStack(spacing: 0) {
+                            VStack(spacing: 2) {
                                 Text(timeText)
                                     .font(.caption2.weight(isSelected ? .bold : .medium))
                                     .monospacedDigit()
@@ -164,6 +164,19 @@ private struct HourlyMatrixGridView: View {
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                     }
                 }
+                .padding(.trailing, 14)
+            }
+            .overlay(alignment: .trailing) {
+                LinearGradient(
+                    colors: [
+                        IOSTheme.background(scheme).opacity(0),
+                        IOSTheme.background(scheme).opacity(0.92),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 16)
+                .allowsHitTesting(false)
             }
         }
     }

@@ -193,21 +193,15 @@ struct RootView: View {
                 .navigationTitle(store.city?.name ?? "Skysplit")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(store.city?.name ?? "Skysplit")
-                                .font(.headline)
-                                .foregroundStyle(.primary)
-                                .fixedSize(horizontal: true, vertical: false)
-                            if let subtitle = store.city?.subtitle, !subtitle.isEmpty {
-                                Text(subtitle)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
+                    if #available(iOS 26.0, *) {
+                        ToolbarItem(placement: .topBarLeading) {
+                            iPadDetailCityTitle
                         }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isHeader)
+                        .sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .topBarLeading) {
+                            iPadDetailCityTitle
+                        }
                     }
 
                     ToolbarItem(placement: .principal) {
@@ -268,6 +262,24 @@ struct RootView: View {
         }
         .navigationSplitViewStyle(.balanced)
         .tint(IOSTheme.accent(scheme))
+    }
+
+    private var iPadDetailCityTitle: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(store.city?.name ?? "Skysplit")
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: true, vertical: false)
+            if let subtitle = store.city?.subtitle, !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+        }
+        .padding(.leading, 4)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 
     private var iPadSidebar: some View {

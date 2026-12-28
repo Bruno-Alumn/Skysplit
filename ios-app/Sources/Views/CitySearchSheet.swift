@@ -231,12 +231,12 @@ struct CitySearchSheet: View {
                     .foregroundStyle(.primary)
                     .frame(minWidth: 34, alignment: .trailing)
             }
-            if isSelected {
-                Image(systemName: "checkmark")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(IOSTheme.accent(scheme))
-                    .accessibilityHidden(true)
-            }
+            Image(systemName: "checkmark")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(IOSTheme.accent(scheme))
+                .frame(width: 18, alignment: .trailing)
+                .opacity(isSelected ? 1 : 0)
+                .accessibilityHidden(true)
         }
 
         if dynamicTypeSize.isAccessibilitySize {
