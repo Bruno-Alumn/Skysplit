@@ -77,6 +77,12 @@ struct AccuracySection: View {
                 }
 
                 let ranking = report.ranking(of: metric)
+                let rankedCount = ranking.filter { $0.rank != nil }.count
+                let headlineScores: [String: String] = ranking.reduce(into: [:]) { acc, item in
+                    if item.rank != nil, let score = item.score, score.isFinite {
+                        acc[item.modelID] = UnitFormatter.fixed(score, 0)
+                    }
+                }
                 if store.accuracy == nil && store.city != nil {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
@@ -89,19 +95,20 @@ struct AccuracySection: View {
                     .card()
                 } else if report.isLearning(metric) {
                     LearningCard(report: report, metric: metric, labels: store.timeLabels)
+                    WeightedConsensusRow(store: store, rankedCount: rankedCount)
+                        .padding(Theme.cardPadding)
+                        .card()
                 } else {
                     LeaderCard(
+                        store: store,
                         report: report,
                         ranking: ranking,
+                        rankedCount: rankedCount,
                         metric: metric,
                         cityName: store.city?.name ?? "",
                         formatter: store.formatter
                     )
                 }
-                WeightedConsensusCard(
-                    store: store,
-                    rankedCount: ranking.filter { $0.rank != nil }.count
-                )
                 let rankedIDs = Set(ranking.filter { $0.rank != nil }.map(\.modelID))
                 let rawTrend = report.trend(of: metric)
                 let filteredTrend = AccuracyTrend(
@@ -109,7 +116,12 @@ struct AccuracySection: View {
                     series: rawTrend.series.filter { rankedIDs.contains($0.modelID) }
                 )
                 if filteredTrend.days.count >= 2, !filteredTrend.series.isEmpty {
-                    AccuracyTrendCard(trend: filteredTrend, metric: metric)
+                    AccuracyTrendCard(
+                        trend: filteredTrend,
+                        metric: metric,
+                        headlineScores: headlineScores,
+                        demoScrubIndex: store.demoAccuracyScrubIndex
+                    )
                 }
                 Leaderboard(
                     ranking: ranking,
@@ -232,57 +244,70 @@ private struct LearningCard: View {
     }
 }
 
-/// The model that was right the most often, and how far ahead it is.
+/// The model that was right the most often, and how far ahead it is, with the inline weighting toggle.
 private struct LeaderCard: View {
+    @ObservedObject var store: WeatherStore
     let report: AccuracyReport
     let ranking: [ModelRanking]
+    let rankedCount: Int
     let metric: AccuracyMetric
     let cityName: String
     let formatter: UnitFormatter
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         if let best = ranking.first(where: { $0.rank == 1 }) {
             let model = WeatherModel.named(best.modelID)
             let accent = model?.color(scheme) ?? Theme.accent(scheme)
-            VStack(alignment: .leading, spacing: 4) {
-                SectionEyebrow(cityName.isEmpty ? title : "\(title) in \(cityName)")
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    HStack(spacing: 7) {
-                        Circle()
-                            .fill(accent)
-                            .frame(width: 8, height: 8)
-                            .accessibilityHidden(true)
-                        Text(model?.name ?? best.modelID)
-                            .font(.system(size: 20, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.primary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
+            VStack(alignment: .leading, spacing: 9) {
+                VStack(alignment: .leading, spacing: 4) {
+                    SectionEyebrow(cityName.isEmpty ? title : "\(title) in \(cityName)")
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        HStack(spacing: 7) {
+                            Circle()
+                                .fill(accent)
+                                .frame(width: 8, height: 8)
+                                .accessibilityHidden(true)
+                            Text(model?.name ?? best.modelID)
+                                .font(.system(size: 20, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                        }
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text(AccuracyLabels.value(of: best.accuracy, metric: metric, formatter: formatter) ?? "–")
+                                .font(.system(size: 22, weight: .semibold, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                            Text(AccuracyLabels.unit(of: metric))
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .fixedSize()
                     }
-                    Spacer(minLength: 4)
-                    VStack(alignment: .trailing, spacing: 0) {
-                        Text(AccuracyLabels.value(of: best.accuracy, metric: metric, formatter: formatter) ?? "–")
-                            .font(.system(size: 22, weight: .semibold, design: .rounded))
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
-                        Text(AccuracyLabels.unit(of: metric))
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
-                    .fixedSize()
+                    Text(standing(of: best))
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(standing(of: best))
-                    .font(.system(size: 11, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isHeader)
+
+                Rectangle()
+                    .fill(Theme.border(scheme, contrast: effectiveContrast))
+                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
+
+                WeightedConsensusRow(store: store, rankedCount: rankedCount)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Theme.cardPadding)
             .card()
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -474,19 +499,16 @@ private struct WaitingRow: View {
 
 // MARK: - Weighted Consensus & History Trend
 
-private struct WeightedConsensusCard: View {
+private struct WeightedConsensusRow: View {
     @ObservedObject var store: WeatherStore
     let rankedCount: Int
 
-    @Environment(\.colorScheme) private var scheme
-
     var body: some View {
         HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1.5) {
                 Text("Weight consensus by accuracy")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .accessibilityAddTraits(.isHeader)
                 Text(subtitle)
                     .font(.system(size: 10.5))
                     .monospacedDigit()
@@ -496,14 +518,10 @@ private struct WeightedConsensusCard: View {
             Spacer(minLength: 8)
             Toggle("", isOn: $store.weightConsensusByAccuracy)
                 .labelsHidden()
-                .toggleStyle(.switch)
-                .tint(Theme.accent(scheme))
-                .controlSize(.small)
+                .toggleStyle(InstrumentSwitchStyle())
                 .accessibilityLabel("Weight consensus by accuracy")
                 .accessibilityHint(subtitle)
         }
-        .padding(Theme.cardPadding)
-        .card()
     }
 
     private var subtitle: String {
@@ -533,10 +551,19 @@ private struct WeightedConsensusCard: View {
 private struct AccuracyTrendCard: View {
     let trend: AccuracyTrend
     let metric: AccuracyMetric
+    var headlineScores: [String: String] = [:]
+    var demoScrubIndex: Int? = nil
 
+    @State private var hoveredDayIndex: Int?
+    @State private var pinnedDayIndex: Int?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private static let padX: CGFloat = 5
+    private static let padY: CGFloat = 6
+    private static let plotHeight: CGFloat = 116
+    private static let tooltipWidth: CGFloat = 132
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
@@ -545,6 +572,17 @@ private struct AccuracyTrendCard: View {
     private var firstDay: Int { trend.days.first ?? 0 }
     private var lastDay: Int { trend.days.last ?? firstDay }
     private var spanDays: Int { max(lastDay - firstDay, 1) }
+
+    private var resolvedDemoIndex: Int? {
+        guard let idx = demoScrubIndex, !trend.days.isEmpty else { return nil }
+        return min(max(idx, 0), trend.days.count - 1)
+    }
+
+    private var activeDayIndex: Int? {
+        let raw = hoveredDayIndex ?? pinnedDayIndex ?? resolvedDemoIndex
+        guard let idx = raw, trend.days.indices.contains(idx) else { return nil }
+        return idx
+    }
 
     private var domain: (min: Double, max: Double) {
         let scores = trend.series.flatMap { $0.points.map(\.score) }.filter(\.isFinite)
@@ -567,18 +605,82 @@ private struct AccuracyTrendCard: View {
         return (low, max(low + 20, high))
     }
 
+    private func xPosition(for day: Int, width: CGFloat) -> CGFloat {
+        let usable = max(width - Self.padX * 2, 1)
+        return Self.padX + CGFloat(day - firstDay) / CGFloat(spanDays) * usable
+    }
+
+    private func yPosition(for score: Double, bounds: (min: Double, max: Double), height: CGFloat) -> CGFloat {
+        let usable = max(height - Self.padY * 2, 1)
+        let scoreSpan = max(bounds.max - bounds.min, 1)
+        let normY = min(max((score - bounds.min) / scoreSpan, 0), 1)
+        return Self.padY + (1 - CGFloat(normY)) * usable
+    }
+
+    private func nearestDayIndex(at x: CGFloat, width: CGFloat) -> Int? {
+        guard !trend.days.isEmpty else { return nil }
+        let usable = max(width - Self.padX * 2, 1)
+        let fraction = min(max((x - Self.padX) / usable, 0), 1)
+        let targetDay = Double(firstDay) + Double(fraction) * Double(spanDays)
+        var bestIdx = 0
+        var bestDist = Double.infinity
+        for (i, day) in trend.days.enumerated() {
+            let dist = abs(Double(day) - targetDay)
+            if dist < bestDist {
+                bestDist = dist
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    private struct ScrubRow: Identifiable {
+        let modelID: String
+        let shortName: String
+        let color: Color
+        let score: Double
+        var id: String { modelID }
+    }
+
+    private func scrubRows(for day: Int) -> [ScrubRow] {
+        trend.series.compactMap { series in
+            guard let pt = series.points.first(where: { $0.day == day }), pt.score.isFinite else { return nil }
+            let catalog = WeatherModel.named(series.modelID)
+            return ScrubRow(
+                modelID: series.modelID,
+                shortName: catalog?.shortName ?? series.modelID,
+                color: catalog?.color(scheme) ?? .secondary,
+                score: pt.score
+            )
+        }
+        .sorted { lhs, rhs in
+            if abs(lhs.score - rhs.score) > 0.05 { return lhs.score > rhs.score }
+            return lhs.shortName < rhs.shortName
+        }
+    }
+
     var body: some View {
         let bounds = domain
         let startLabel = Self.dayLabel(firstDay)
         let endLabel = Self.dayLabel(lastDay)
+        let activeIdx = activeDayIndex
+        let activeDay = activeIdx.map { trend.days[$0] }
+
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 SectionEyebrow("History trend")
                 Spacer()
-                Text("\(startLabel) – \(endLabel)")
-                    .font(.system(size: 10, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                if let activeDay {
+                    Text(Self.dayLabel(activeDay))
+                        .font(.system(size: 10, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                } else {
+                    Text("\(startLabel) – \(endLabel)")
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
             }
 
             HStack(spacing: 6) {
@@ -594,75 +696,148 @@ private struct AccuracyTrendCard: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 22)
 
-                Canvas { context, size in
-                    let padX: CGFloat = 4
-                    let padY: CGFloat = 5
-                    let w = max(size.width - padX * 2, 1)
-                    let h = max(size.height - padY * 2, 1)
-                    let scoreSpan = max(bounds.max - bounds.min, 1)
+                GeometryReader { proxy in
+                    let plotSize = proxy.size
+                    let clampedTooltipW = CGFloat(ChartLayout.tooltipWidth(
+                        preferred: Double(Self.tooltipWidth),
+                        containerWidth: Double(plotSize.width)
+                    ))
 
-                    let guideColor = Theme.border(scheme, contrast: effectiveContrast)
-                    for step in 0...2 {
-                        let y = padY + h * CGFloat(step) / 2
-                        var guide = Path()
-                        guide.move(to: CGPoint(x: 0, y: y))
-                        guide.addLine(to: CGPoint(x: size.width, y: y))
-                        context.stroke(guide, with: .color(guideColor), lineWidth: 0.6)
-                    }
+                    ZStack(alignment: .topLeading) {
+                        Canvas { context, size in
+                            let guideColor = Theme.border(scheme, contrast: effectiveContrast)
+                            let usableH = max(size.height - Self.padY * 2, 1)
+                            for step in 0...2 {
+                                let y = Self.padY + usableH * CGFloat(step) / 2
+                                var guide = Path()
+                                guide.move(to: CGPoint(x: 0, y: y))
+                                guide.addLine(to: CGPoint(x: size.width, y: y))
+                                context.stroke(guide, with: .color(guideColor), lineWidth: 0.6)
+                            }
 
-                    for modelTrend in trend.series {
-                        let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
-                        var path = Path()
-                        var isDrawing = false
-                        var validCount = 0
-                        var lastPoint: CGPoint?
-                        for pt in modelTrend.points {
-                            guard pt.score.isFinite else {
-                                isDrawing = false
-                                continue
+                            for modelTrend in trend.series {
+                                let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
+                                var run: [CGPoint] = []
+                                var lastPoint: CGPoint?
+                                func flushRun() {
+                                    defer { run.removeAll(keepingCapacity: true) }
+                                    guard !run.isEmpty else { return }
+                                    if run.count == 1, let pt = run.first {
+                                        let dot = CGRect(x: pt.x - 2.3, y: pt.y - 2.3, width: 4.6, height: 4.6)
+                                        context.fill(Path(ellipseIn: dot), with: .color(color))
+                                        return
+                                    }
+                                    let curve = Self.smoothMonotonePath(run)
+                                    context.stroke(
+                                        curve,
+                                        with: .color(color),
+                                        style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                                    )
+                                }
+                                for pt in modelTrend.points {
+                                    guard pt.score.isFinite else {
+                                        flushRun()
+                                        continue
+                                    }
+                                    let point = CGPoint(
+                                        x: xPosition(for: pt.day, width: size.width),
+                                        y: yPosition(for: pt.score, bounds: bounds, height: size.height)
+                                    )
+                                    run.append(point)
+                                    lastPoint = point
+                                }
+                                flushRun()
+                                if activeDay == nil, let end = lastPoint {
+                                    let dot = CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)
+                                    context.fill(Path(ellipseIn: dot), with: .color(color))
+                                }
                             }
-                            let x = padX + CGFloat(pt.day - firstDay) / CGFloat(spanDays) * w
-                            let normY = min(max((pt.score - bounds.min) / scoreSpan, 0), 1)
-                            let y = padY + (1 - CGFloat(normY)) * h
-                            let point = CGPoint(x: x, y: y)
-                            if !isDrawing {
-                                path.move(to: point)
-                                isDrawing = true
-                            } else {
-                                path.addLine(to: point)
+
+                            // Interactive scrub hairline rule + highlighted haloed dots on each ranked model curve
+                            if let activeDay {
+                                let ruleX = xPosition(for: activeDay, width: size.width)
+                                var rule = Path()
+                                rule.move(to: CGPoint(x: ruleX, y: Self.padY))
+                                rule.addLine(to: CGPoint(x: ruleX, y: size.height - Self.padY))
+                                context.stroke(rule, with: .color(.primary.opacity(0.48)), lineWidth: 1)
+
+                                let halo = Theme.canvasHalo(scheme)
+                                for modelTrend in trend.series {
+                                    guard let pt = modelTrend.points.first(where: { $0.day == activeDay }),
+                                          pt.score.isFinite
+                                    else { continue }
+                                    let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
+                                    let y = yPosition(for: pt.score, bounds: bounds, height: size.height)
+                                    let r: CGFloat = 3.5
+                                    let dot = Path(ellipseIn: CGRect(x: ruleX - r, y: y - r, width: r * 2, height: r * 2))
+                                    context.fill(dot, with: .color(color))
+                                    context.stroke(dot, with: .color(halo), lineWidth: 1.15)
+                                }
                             }
-                            validCount += 1
-                            lastPoint = point
                         }
-                        if validCount >= 2 {
-                            context.stroke(
-                                path,
-                                with: .color(color),
-                                style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
-                            )
-                        }
-                        if let end = lastPoint {
-                            let dot = CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)
-                            context.fill(Path(ellipseIn: dot), with: .color(color))
+
+                        if let activeDay {
+                            let rows = scrubRows(for: activeDay)
+                            if !rows.isEmpty {
+                                let ruleX = xPosition(for: activeDay, width: plotSize.width)
+                                let tipX = CGFloat(ChartLayout.tooltipX(
+                                    anchorX: Double(ruleX),
+                                    plotMidX: Double(plotSize.width / 2),
+                                    containerWidth: Double(plotSize.width),
+                                    tooltipWidth: Double(clampedTooltipW),
+                                    gap: 10
+                                ))
+                                AccuracyTrendTooltip(
+                                    dateLabel: Self.dayLabel(activeDay),
+                                    rows: rows
+                                )
+                                .frame(width: clampedTooltipW)
+                                .offset(x: tipX, y: 2)
+                            }
                         }
                     }
+                    .environment(\.layoutDirection, .leftToRight)
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case let .active(location):
+                            let next = nearestDayIndex(at: location.x, width: plotSize.width)
+                            if hoveredDayIndex != next { hoveredDayIndex = next }
+                        case .ended:
+                            if hoveredDayIndex != nil { hoveredDayIndex = nil }
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                let next = nearestDayIndex(at: value.location.x, width: plotSize.width)
+                                if hoveredDayIndex != next { hoveredDayIndex = next }
+                            }
+                            .onEnded { value in
+                                let tapped = nearestDayIndex(at: value.location.x, width: plotSize.width)
+                                if abs(value.translation.width) <= 4, let tapped {
+                                    pinnedDayIndex = pinnedDayIndex == tapped ? nil : tapped
+                                }
+                                hoveredDayIndex = nil
+                            }
+                    )
                 }
-                .frame(height: 78)
+                .frame(height: Self.plotHeight)
             }
 
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 84), alignment: .leading)],
-                alignment: .leading,
-                spacing: 4
-            ) {
+            AccuracyLegendFlow(horizontalSpacing: 10, verticalSpacing: 4) {
                 ForEach(trend.series, id: \.modelID) { item in
                     let catalog = WeatherModel.named(item.modelID)
                     let dotColor = catalog?.color(scheme) ?? .secondary
+                    let scoreStr = headlineScores[item.modelID]
+                        ?? (item.latestScore.isFinite ? "\(Int(item.latestScore.rounded()))" : "–")
                     HStack(spacing: 4) {
                         Circle().fill(dotColor).frame(width: 6, height: 6)
-                        let scoreStr = item.latestScore.isFinite ? "\(Int(item.latestScore.rounded()))" : "–"
-                        Text("\(catalog?.shortName ?? item.modelID) \(scoreStr)")
+                        Text(catalog?.shortName ?? item.modelID)
                             .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Text(scoreStr)
+                            .font(.system(size: 10, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
                         if let delta = item.deltaPoints, delta.isFinite, abs(delta) >= 0.5 {
@@ -683,8 +858,73 @@ private struct AccuracyTrendCard: View {
         }
         .padding(Theme.cardPadding)
         .card()
-        .accessibilityElement(children: .combine)
+        .onValueChange(of: metric) { _ in
+            hoveredDayIndex = nil
+            pinnedDayIndex = nil
+        }
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary(startLabel: startLabel, endLabel: endLabel))
+        .accessibilityValue(scrubAccessibilityValue(activeDay: activeDay))
+        .accessibilityHint("Adjust value to inspect daily scores across models")
+        .accessibilityAdjustableAction { direction in
+            guard !trend.days.isEmpty else { return }
+            let lastIdx = trend.days.count - 1
+            let current = activeDayIndex ?? (direction == .increment ? -1 : lastIdx + 1)
+            pinnedDayIndex = min(max(current + (direction == .increment ? 1 : -1), 0), lastIdx)
+        }
+    }
+
+    private func scrubAccessibilityValue(activeDay: Int?) -> String {
+        guard let activeDay else { return "" }
+        let rows = scrubRows(for: activeDay)
+        let scores = rows.map { "\($0.shortName) \(Int($0.score.rounded()))" }.joined(separator: ", ")
+        return "\(Self.dayLabel(activeDay)): \(scores)"
+    }
+
+    /// Fritsch–Carlson monotone cubic Hermite spline: passes cleanly through every daily point
+    /// with organic curvature and zero vertical overshoot.
+    private static func smoothMonotonePath(_ points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        let n = points.count
+        guard n > 2 else {
+            for pt in points.dropFirst() { path.addLine(to: pt) }
+            return path
+        }
+        var d = [CGFloat](repeating: 0, count: n - 1)
+        for k in 0..<(n - 1) {
+            let dx = points[k + 1].x - points[k].x
+            d[k] = dx > 1e-6 ? (points[k + 1].y - points[k].y) / dx : 0
+        }
+        var m = [CGFloat](repeating: 0, count: n)
+        m[0] = d[0]
+        m[n - 1] = d[n - 2]
+        for k in 1..<(n - 1) {
+            m[k] = (d[k - 1] * d[k] <= 0) ? 0 : (d[k - 1] + d[k]) * 0.5
+        }
+        for k in 0..<(n - 1) {
+            if abs(d[k]) < 1e-6 {
+                m[k] = 0
+                m[k + 1] = 0
+            } else {
+                let a = m[k] / d[k]
+                let b = m[k + 1] / d[k]
+                let r2 = a * a + b * b
+                if r2 > 9 {
+                    let tau = 3 / r2.squareRoot()
+                    m[k] = tau * a * d[k]
+                    m[k + 1] = tau * b * d[k]
+                }
+            }
+        }
+        for k in 0..<(n - 1) {
+            let h = points[k + 1].x - points[k].x
+            let cp1 = CGPoint(x: points[k].x + h / 3, y: points[k].y + m[k] * h / 3)
+            let cp2 = CGPoint(x: points[k + 1].x - h / 3, y: points[k + 1].y - m[k + 1] * h / 3)
+            path.addCurve(to: points[k + 1], control1: cp1, control2: cp2)
+        }
+        return path
     }
 
     private func accessibilitySummary(startLabel: String, endLabel: String) -> String {
@@ -706,5 +946,144 @@ private struct AccuracyTrendCard: View {
     private static func dayLabel(_ utcDay: Int) -> String {
         let date = Date(timeIntervalSince1970: Double(utcDay) * 86_400)
         return utcDayFormatter.string(from: date)
+    }
+
+    private struct AccuracyTrendTooltip: View {
+        let dateLabel: String
+        let rows: [ScrubRow]
+
+        @Environment(\.colorScheme) private var scheme
+        @Environment(\.colorSchemeContrast) private var contrast
+        @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+        @Environment(\.displayAccessibility) private var displayAccessibility
+
+        private var effectiveContrast: ColorSchemeContrast {
+            displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        }
+
+        private var effectiveReduceTransparency: Bool {
+            displayAccessibility?.reduceTransparency ?? reduceTransparency
+        }
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: rows.count > 5 ? 1 : 2) {
+                HStack(spacing: 4) {
+                    Text(dateLabel)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    Text("pts")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.bottom, 1)
+
+                ForEach(rows) { row in
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(row.color)
+                            .frame(width: 6, height: 6)
+                        Text(row.shortName)
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("\(Int(row.score.rounded()))")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                    }
+                }
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(tooltipBackground)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(
+                        Theme.border(scheme, contrast: effectiveContrast),
+                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                    )
+            )
+            .shadow(color: .black.opacity(scheme == .dark ? 0.35 : 0.14), radius: 8, y: 2)
+            .allowsHitTesting(false)
+        }
+
+        @ViewBuilder
+        private var tooltipBackground: some View {
+            if effectiveReduceTransparency {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Theme.cardFill(scheme, reduceTransparency: true))
+            } else {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(.regularMaterial)
+            }
+        }
+    }
+}
+
+/// Compact natural-width flow layout for the Accuracy trend legend so model readouts wrap cleanly
+/// without sparse equal-width grid gaps.
+private struct AccuracyLegendFlow: Layout {
+    let horizontalSpacing: CGFloat
+    let verticalSpacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        let rows = computeRows(maxWidth: maxWidth, subviews: subviews)
+        let totalHeight = rows.reduce(CGFloat(0)) { $0 + $1.height }
+            + CGFloat(max(rows.count - 1, 0)) * verticalSpacing
+        let maxRowWidth = rows.map(\.width).max() ?? 0
+        return CGSize(width: proposal.width ?? maxRowWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = computeRows(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            var x = bounds.minX
+            for item in row.items {
+                let itemY = y + (row.height - item.size.height) / 2
+                subviews[item.index].place(
+                    at: CGPoint(x: x, y: itemY),
+                    anchor: .topLeading,
+                    proposal: ProposedViewSize(item.size)
+                )
+                x += item.size.width + horizontalSpacing
+            }
+            y += row.height + verticalSpacing
+        }
+    }
+
+    private struct RowItem {
+        let index: Int
+        let size: CGSize
+    }
+
+    private struct Row {
+        var items: [RowItem] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func computeRows(maxWidth: CGFloat, subviews: Subviews) -> [Row] {
+        var rows: [Row] = []
+        var current = Row()
+        for (index, subview) in subviews.enumerated() {
+            let size = subview.sizeThatFits(.unspecified)
+            let needed = current.items.isEmpty ? size.width : current.width + horizontalSpacing + size.width
+            if !current.items.isEmpty && needed > maxWidth {
+                rows.append(current)
+                current = Row(items: [RowItem(index: index, size: size)], width: size.width, height: size.height)
+            } else {
+                current.items.append(RowItem(index: index, size: size))
+                current.width = needed
+                current.height = max(current.height, size.height)
+            }
+        }
+        if !current.items.isEmpty {
+            rows.append(current)
+        }
+        return rows
     }
 }

@@ -162,14 +162,7 @@ enum ShareCardRenderer {
         }
 
         func agreementColor(_ confidence: Confidence, isDark: Bool) -> NSColor {
-            switch (confidence, isDark) {
-            case (.high, true): return Self.color(0x28C48B)
-            case (.high, false): return Self.color(0x1A8F5C)
-            case (.medium, true): return Self.color(0xE8A825)
-            case (.medium, false): return Self.color(0xC98500)
-            case (.low, true): return Self.color(0xF06A5E)
-            case (.low, false): return Self.color(0xD6453A)
-            }
+            Self.color(isDark ? confidence.darkColor : confidence.lightColor)
         }
 
         func modelColor(_ model: WeatherModel, isDark: Bool) -> NSColor {

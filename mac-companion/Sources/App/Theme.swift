@@ -218,14 +218,7 @@ enum Theme {
 
     /// Always shown next to the name of the level, so that color is not the only way to tell them apart.
     static func color(for confidence: Confidence, scheme: ColorScheme) -> Color {
-        switch (confidence, scheme) {
-        case (.high, .dark): return Color(hex: 0x3DBE6C)
-        case (.high, _): return Color(hex: 0x0B7A34)
-        case (.medium, .dark): return Color(hex: 0xF2B33D)
-        case (.medium, _): return Color(hex: 0x9A6200)
-        case (.low, .dark): return Color(hex: 0xFF7B72)
-        case (.low, _): return Color(hex: 0xC62828)
-        }
+        Color(hex: scheme == .dark ? confidence.darkColor : confidence.lightColor)
     }
 
     /// Rain at its strongest. Lighter rain is more transparent.
@@ -546,5 +539,59 @@ struct SegmentedBar<Item: Hashable>: View {
             return scheme == .dark ? Color(hex: 0x2A2D33) : Color.white
         }
         return isHovered ? Color.primary.opacity(0.04) : Color.clear
+    }
+}
+
+/// Crisp native-proportioned switch toggle that always renders its active accent reliably across
+/// macOS 13–26 and inactive/snapshot windows (avoiding grayed-out ON tracks on `NSSwitch`).
+struct InstrumentSwitchStyle: ToggleStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        let isOn = configuration.isOn
+        let trackFill: Color = isOn
+            ? Theme.accent(scheme)
+            : Color.primary.opacity(scheme == .dark ? 0.16 : 0.14)
+        let trackBorder: Color = isOn
+            ? Color.clear
+            : Theme.border(scheme, contrast: effectiveContrast)
+
+        Button {
+            if reduceMotion {
+                configuration.isOn.toggle()
+            } else {
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    configuration.isOn.toggle()
+                }
+            }
+        } label: {
+            ZStack(alignment: isOn ? .trailing : .leading) {
+                Capsule(style: .continuous)
+                    .fill(trackFill)
+                    .overlay(
+                        Capsule(style: .continuous)
+                            .strokeBorder(trackBorder, lineWidth: effectiveContrast == .increased ? 1 : 0.5)
+                    )
+                    .frame(width: 30, height: 17)
+
+                Circle()
+                    .fill(Color.white)
+                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.18), radius: 1.5, y: 0.5)
+                    .frame(width: 13, height: 13)
+                    .padding(.horizontal, 2)
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.45)
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }

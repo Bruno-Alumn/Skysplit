@@ -269,6 +269,7 @@ final class WeatherStore: ObservableObject {
         }
         selectedDayIndex = nil
         expandedDayIndex = nil
+        demoAccuracyScrubIndex = nil
     }
     /// True while macOS is sleeping, displays are asleep, or the screen is locked.
     @Published private(set) var isSystemSuspended = false
@@ -319,6 +320,8 @@ final class WeatherStore: ObservableObject {
     @Published var demoRainNowcast: RainNowcast?
     /// Optional demo override used only by `--advisory-demo` snapshots.
     @Published var demoAdvisories: [WeatherAdvisory]?
+    /// Optional demo override used only by `--accuracy-scrub` snapshots to showcase the scrubbed trend tooltip.
+    @Published var demoAccuracyScrubIndex: Int?
     /// Cached severe-weather advisories rebuilt only on forecast/warning/unit/time-zone updates (never per SwiftUI render).
     private(set) var cachedSevereAdvisories: [WeatherAdvisory] = []
     @Published private var radarNowcastStart: Date?

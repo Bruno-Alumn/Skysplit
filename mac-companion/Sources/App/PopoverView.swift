@@ -299,16 +299,16 @@ private struct HeaderBar: View {
                 .accessibilityHint("Switch saved cities or search for a new city")
 
                 if switchable.count >= 2, let activeIdx {
-                    Text("\(activeIdx + 1)/\(switchable.count)")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize()
-                        .help("City \(activeIdx + 1) of \(switchable.count) (⌘[ / ⌘])")
-                        .accessibilityHidden(true)
+                    CityPagerControl(
+                        index: activeIdx,
+                        total: switchable.count,
+                        onPrevious: { store.stepCity(by: -1) },
+                        onNext: { store.stepCity(by: 1) }
+                    )
+                    .fixedSize()
                 }
             }
-            .frame(maxWidth: 212, alignment: .leading)
+            .frame(maxWidth: 238, alignment: .leading)
 
             Spacer(minLength: 4)
 
@@ -605,6 +605,82 @@ private struct HeaderBar: View {
             return "\(base) · \(store.formatter.temperature(temp))"
         }
         return base
+    }
+}
+
+/// Quiet inline saved-city pager (`‹ 2 of 7 ›`) in the popover header.
+/// Clearly reads as saved-city pagination without mimicking the model-count readout below.
+private struct CityPagerControl: View {
+    let index: Int
+    let total: Int
+    let onPrevious: () -> Void
+    let onNext: () -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+    @State private var hoveredPrev = false
+    @State private var hoveredNext = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    var body: some View {
+        HStack(spacing: 1) {
+            Button(action: onPrevious) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(hoveredPrev ? Color.primary : Color.secondary)
+                    .frame(width: 15, height: 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(hoveredPrev ? Theme.innerWash(scheme, isHovered: true) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredPrev = $0 }
+            .help("Previous saved city (⌘[)")
+            .accessibilityLabel("Previous saved city")
+
+            Text("\(index + 1) of \(total)")
+                .font(.system(size: 10, weight: .medium))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 2)
+                .accessibilityLabel("Saved city \(index + 1) of \(total)")
+
+            Button(action: onNext) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(hoveredNext ? Color.primary : Color.secondary)
+                    .frame(width: 15, height: 18)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(hoveredNext ? Theme.innerWash(scheme, isHovered: true) : Color.clear)
+                    )
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hoveredNext = $0 }
+            .help("Next saved city (⌘])")
+            .accessibilityLabel("Next saved city")
+        }
+        .padding(.horizontal, 2)
+        .frame(height: 20)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                .fill(Theme.innerWash(scheme))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                .strokeBorder(
+                    Theme.border(scheme, contrast: effectiveContrast),
+                    lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                )
+        )
+        .help("Saved city \(index + 1) of \(total) (⌘[ / ⌘])")
     }
 }
 

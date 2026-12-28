@@ -178,6 +178,17 @@ struct MatrixView: View {
                         }
                     }
                 }
+                .mask(
+                    HStack(spacing: 0) {
+                        Color.black
+                        LinearGradient(
+                            colors: [.black, .black.opacity(0.28)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 12)
+                    }
+                )
             }
         }
         .accessibilityElement(children: .ignore)
@@ -212,8 +223,8 @@ struct MatrixView: View {
             Text(data.formatter.unitLabel(for: data.metric))
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
+                .padding(.bottom, 3)
                 .frame(height: MatrixData.headerHeight, alignment: .bottomLeading)
-                .padding(.bottom, 0)
             HStack(spacing: 5) {
                 Circle()
                     .strokeBorder(Color.primary, lineWidth: 1.5)

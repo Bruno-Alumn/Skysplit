@@ -1194,8 +1194,8 @@ private struct ScrubberAxisLabels: View {
                         .styled(Theme.color(for: .high, scheme: scheme))
                 )
                 let nowW = now.measure(in: CGSize(width: 60, height: 20)).width
-                let minCenter = firstW + 4 + nowW / 2
-                let maxCenter = size.width - lastW - 3 - nowW / 2
+                let minCenter = firstW + 8 + nowW / 2
+                let maxCenter = size.width - lastW - 8 - nowW / 2
                 if minCenter <= maxCenter {
                     let clampedCenter = min(max(pastEndX, minCenter), maxCenter)
                     context.draw(now, at: CGPoint(x: clampedCenter, y: cy), anchor: .center)

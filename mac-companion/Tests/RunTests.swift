@@ -11562,5 +11562,34 @@ enum RunTests {
                 expectEqual(NetworkSecurity.isValidRasterImage(data), isPNG || isJPEG || isWebP)
             }
         }
+
+        test("Cross-platform color tokens: canonical hex parity for all 7 models and 3 confidence levels") {
+            let expectedModels: [(model: WeatherModel, shortName: String, light: UInt32, dark: UInt32)] = [
+                (.ecmwf, "ECMWF", 0x2A78D6, 0x4DA3FF),
+                (.gfs, "GFS", 0xE05A2B, 0xF27449),
+                (.icon, "ICON", 0x16A394, 0x26C4B3),
+                (.meteoFrance, "M-France", 0xD49B00, 0xF0B829),
+                (.metNorway, "MET No", 0xD95D8B, 0xF078A8),
+                (.gem, "GEM", 0x5C8A3C, 0x82B85E),
+                (.aemet, "AEMET", 0x7C4DFF, 0xA47CFF),
+            ]
+            expectEqual(WeatherModel.catalog.count, expectedModels.count)
+            for item in expectedModels {
+                expectEqual(item.model.shortName, item.shortName)
+                expectEqual(item.model.lightColor, item.light)
+                expectEqual(item.model.darkColor, item.dark)
+            }
+
+            let expectedConfidence: [(level: Confidence, light: UInt32, dark: UInt32)] = [
+                (.high, 0x0B7A34, 0x3DBE6C),
+                (.medium, 0x9A6200, 0xF2B33D),
+                (.low, 0xC62828, 0xFF7B72),
+            ]
+            expectEqual(Confidence.allCases.count, expectedConfidence.count)
+            for item in expectedConfidence {
+                expectEqual(item.level.lightColor, item.light)
+                expectEqual(item.level.darkColor, item.dark)
+            }
+        }
     }
 }

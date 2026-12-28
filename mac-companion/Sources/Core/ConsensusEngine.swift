@@ -40,6 +40,24 @@ enum Confidence: Int, Comparable, CaseIterable, Sendable {
         case .high: return "High"
         }
     }
+
+    /// Canonical cross-platform light-mode sRGB hex token shared across macOS, iOS, and Android.
+    var lightColor: UInt32 {
+        switch self {
+        case .high: return 0x0B7A34
+        case .medium: return 0x9A6200
+        case .low: return 0xC62828
+        }
+    }
+
+    /// Canonical cross-platform dark-mode sRGB hex token shared across macOS, iOS, and Android.
+    var darkColor: UInt32 {
+        switch self {
+        case .high: return 0x3DBE6C
+        case .medium: return 0xF2B33D
+        case .low: return 0xFF7B72
+        }
+    }
 }
 
 enum PressureTrendDirection: String, Equatable, Sendable {

@@ -23,6 +23,8 @@ struct SnapshotOptions {
     var tab: PopoverTab?
     /// Fills the Accuracy tab with made-up checks, as it takes days to get real ones.
     var hasAccuracyDemo = false
+    /// Pins a specific day index on the Accuracy History trend chart to showcase the scrubbed tooltip.
+    var accuracyScrubIndex: Int?
     /// Injects approaching-rain nowcast state (and synthetic forecast radar frames when needed) for visual QA.
     var hasNowcastDemo = false
     /// Injects a calm minimalist official + consensus severe-weather advisory strip for visual QA.
@@ -70,6 +72,7 @@ struct SnapshotOptions {
         hasPressureFrontDemo = arguments.contains("--pressure-front-demo")
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
+        accuracyScrubIndex = value(of: "--accuracy-scrub").flatMap { Int($0) }
         hasNowcastDemo = arguments.contains("--nowcast-demo")
         hasAdvisoryDemo = arguments.contains("--advisory-demo")
         hasCitiesDemo = arguments.contains("--cities-demo")
@@ -238,41 +241,57 @@ enum Snapshot {
         return false
     }
 
-    /// Three weeks of checks, some models being better than others at one thing or another.
+    /// Three weeks of checks with organic multi-day synoptic drift and realistic model variance
+    /// (matching iOS's organic trend curves without mechanical day-to-day sawtooth).
     private static func demoHistory(now: Date = Date()) -> AccuracyHistory {
-        // Average error on temperature and its bias in °C, share of hits and of false alarms about rain, then the
-        // same as temperature for wind in m/s.
-        // misses and alarms are how many times out of 10 rain came without being forecast, or didn't come.
         let models: [(id: String, temperature: Double, warm: Double, misses: Int, alarms: Int, wind: Double, windy: Double)] = [
-            ("ecmwf_ifs025", 0.7, 0.1, 0, 1, 0.8, 0.2),
-            ("icon_seamless", 0.9, -0.7, 1, 0, 0.9, 0.1),
-            ("meteofrance_seamless", 1.1, 0.2, 1, 1, 1.0, 0.3),
-            ("gfs_seamless", 1.3, 0.9, 0, 3, 1.6, 1.3),
-            ("metno", 1.0, 0.0, 1, 1, 1.2, -0.2),
+            ("ecmwf_ifs025", 0.65, 0.1, 0, 1, 0.75, 0.2),
+            ("icon_seamless", 1.0, -0.7, 1, 0, 0.95, 0.1),
+            ("metno", 1.05, 0.0, 1, 1, 1.1, -0.2),
+            ("meteofrance_seamless", 1.15, 0.2, 1, 1, 1.05, 0.3),
+            ("gfs_seamless", 1.35, 0.9, 0, 3, 1.6, 1.3),
         ]
         let today = AccuracyEngine.day(of: now)
         var history = AccuracyHistory()
         for (mIdx, model) in models.enumerated() {
             for day in 0..<21 {
-                // Slight realistic day-to-day trajectory variation so the history sparkline shows distinct trends.
+                // Smooth multi-day synoptic drift & low-frequency meteorological waves (no odd/even sawtooth).
                 let progress = Double(20 - day) / 20.0
-                let drift: Double
+                let d = Double(day)
+                let tempDrift: Double
+                let windDrift: Double
                 switch mIdx {
-                case 0: drift = -0.18 * progress // ECMWF improving steadily
-                case 1: drift = 0.06 * sin(Double(day) * 0.7) // ICON steady
-                case 2: drift = 0.14 * cos(Double(day) * 0.5) // M-France oscillating
-                case 3: drift = 0.22 * progress - 0.10 // GFS drifting slightly softer
-                default: drift = -0.08 * progress + 0.08 * sin(Double(day) * 0.9)
+                case 0:
+                    // ECMWF improving steadily with a gentle mid-window swell
+                    tempDrift = -0.18 * progress + 0.06 * sin(d * 0.35)
+                    windDrift = -0.12 * progress + 0.05 * cos(d * 0.29)
+                case 1:
+                    // ICON steady with mild synoptic oscillation
+                    tempDrift = -0.04 * progress + 0.07 * sin(d * 0.41 + 0.6)
+                    windDrift = -0.03 * progress + 0.06 * sin(d * 0.36 + 0.9)
+                case 2:
+                    // MET No gradual tightening over the second half of the window
+                    tempDrift = -0.07 * progress + 0.08 * sin(d * 0.37 + 1.3)
+                    windDrift = -0.05 * progress + 0.07 * cos(d * 0.33 + 0.5)
+                case 3:
+                    // M-France smooth multi-day wave across frontal passages
+                    tempDrift = 0.12 * cos(d * 0.31) + 0.04 * sin(d * 0.56)
+                    windDrift = 0.09 * cos(d * 0.34 + 0.4)
+                default:
+                    // GFS drifting slightly softer with realistic convective variance
+                    tempDrift = 0.19 * progress - 0.08 + 0.08 * sin(d * 0.44 + 0.3)
+                    windDrift = 0.14 * progress - 0.06 + 0.08 * cos(d * 0.40)
                 }
                 for (index, lead) in AccuracyEngine.leadHours.enumerated() {
                     let count = 10
-                    // Forecasts get worse with time. The first two models are wrong about rain every other day.
                     let factor = 1 + 0.18 * Double(index)
-                    let isQuiet = model.misses + model.alarms == 1 && day % 2 == 1
-                    let misses = isQuiet ? 0 : model.misses + (index == 2 ? 1 : 0)
-                    let alarms = isQuiet ? 0 : model.alarms
-                    let dayTempErr = max(0.25, model.temperature + drift)
-                    let dayWindErr = max(0.3, model.wind + drift * 0.6)
+                    // Occasional 24h-lead rain miss during synoptic front windows rather than alternating every day.
+                    let inFrontWindow = (6...8).contains(day) || (14...15).contains(day)
+                    let frontMiss = (index == 2 && inFrontWindow && (mIdx == 1 || mIdx == 3 || mIdx == 4)) ? 1 : 0
+                    let misses = model.misses + frontMiss
+                    let alarms = model.alarms
+                    let dayTempErr = max(0.25, model.temperature + tempDrift)
+                    let dayWindErr = max(0.3, model.wind + windDrift)
                     history.buckets.append(AccuracyBucket(
                         modelID: model.id,
                         day: today - day,
@@ -283,7 +302,7 @@ enum Snapshot {
                         windCount: count,
                         windErrorSum: dayWindErr * factor * Double(count),
                         rainCount: count,
-                        rainHits: count - misses - alarms,
+                        rainHits: max(0, count - misses - alarms),
                         temperatureBiasSum: model.warm * Double(count),
                         windBiasSum: model.windy * Double(count),
                         rainFalseAlarms: alarms
@@ -294,7 +313,7 @@ enum Snapshot {
         // One model that has only just been added.
         history.buckets.append(AccuracyBucket(
             modelID: "gem_seamless", day: today, leadHours: 6, sampleCount: 3,
-            temperatureCount: 3, temperatureErrorSum: 3.6, windCount: 3, windErrorSum: 3, rainCount: 3, rainHits: 2
+            temperatureCount: 3, temperatureErrorSum: 3.6, windCount: 3, windErrorSum: 3.0, rainCount: 3, rainHits: 2
         ))
         return history
     }
@@ -407,6 +426,7 @@ enum Snapshot {
         if options.hasAEMETDemo {
             seedDemoAEMETIfNeeded(into: store)
         }
+        store.demoAccuracyScrubIndex = options.accuracyScrubIndex
         store.scrubber.pinned = options.pinnedHour
         store.scrubber.pinnedModelID = options.focusedModelID
         try? await Task.sleep(nanoseconds: 1_000_000_000)

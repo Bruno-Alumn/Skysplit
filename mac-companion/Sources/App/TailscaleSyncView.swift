@@ -67,9 +67,7 @@ struct TailscaleSyncView: View {
             Spacer(minLength: 8)
             Toggle("Tailscale Sync", isOn: Binding(get: { service.isEnabled }, set: { service.setEnabled($0) }))
                 .labelsHidden()
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .tint(Theme.accent(colorScheme))
+                .toggleStyle(InstrumentSwitchStyle())
                 .accessibilityLabel("Tailscale Sync")
                 .accessibilityHint("Toggle automatic sync across your Tailscale devices")
         }
