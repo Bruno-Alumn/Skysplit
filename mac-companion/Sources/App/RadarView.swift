@@ -53,6 +53,11 @@ private struct RadarMap: View {
 
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let showMapControls = RadarOverlayVisibility.showsMapControls(
+            hasTimeline: radar.timeline != nil,
+            hasFailed: radar.hasFailed,
+            hasLoadedMapTiles: radar.hasLoadedMapTiles
+        )
         GeometryReader { proxy in
             ZStack {
                 RadarCanvas(
@@ -78,7 +83,7 @@ private struct RadarMap: View {
                 }
                 .accessibilityLabel("Rain radar around \(store.city?.name ?? "the city")")
                 .accessibilityHint("Drag to pan, pinch to zoom, use left and right arrows to step frames, press Space to play or pause")
-                if radar.showCityPins {
+                if radar.showCityPins && showMapControls {
                     RadarCityPinsLayer(
                         camera: radar.camera,
                         location: radar.location,
@@ -192,20 +197,35 @@ private struct RadarMap: View {
 
     private var overlays: some View {
         let _ = radar.revision
-        let showAttribution = RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: radar.hasLoadedMapTiles)
+        let hasTimeline = radar.timeline != nil
+        let hasFailed = radar.hasFailed
+        let hasLoadedMapTiles = radar.hasLoadedMapTiles
+        let showAttribution = RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: hasLoadedMapTiles)
+        let showWindBadge = RadarOverlayVisibility.showsWindBadge(
+            hasTimeline: hasTimeline,
+            hasFailed: hasFailed,
+            hasLoadedMapTiles: hasLoadedMapTiles
+        )
+        let showMapControls = RadarOverlayVisibility.showsMapControls(
+            hasTimeline: hasTimeline,
+            hasFailed: hasFailed,
+            hasLoadedMapTiles: hasLoadedMapTiles
+        )
         return ZStack {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    TopLeftHudBar(
-                        timeline: radar.timeline,
-                        frameIndex: radar.frameIndex,
-                        labels: store.timeLabels,
-                        nowcast: store.rainNowcast,
-                        stormTrack: radar.showRangeRings ? radar.stormTrack : nil,
-                        stormSpeed: radar.stormTrack.map { store.formatter.detailed($0.speedMs, metric: .wind) }
-                    )
+                    if showMapControls {
+                        TopLeftHudBar(
+                            timeline: radar.timeline,
+                            frameIndex: radar.frameIndex,
+                            labels: store.timeLabels,
+                            nowcast: store.rainNowcast,
+                            stormTrack: radar.showRangeRings ? radar.stormTrack : nil,
+                            stormSpeed: radar.stormTrack.map { store.formatter.detailed($0.speedMs, metric: .wind) }
+                        )
+                    }
                     Spacer(minLength: 8)
-                    if radar.showWindOverlay, let wind {
+                    if showWindBadge, radar.showWindOverlay, let wind {
                         WindBadge(
                             speed: store.formatter.detailed(wind.speed, metric: .wind),
                             direction: wind.direction
@@ -218,7 +238,9 @@ private struct RadarMap: View {
                         Attribution()
                     }
                     Spacer(minLength: 8)
-                    MapButtons(store: store, radar: radar)
+                    if showMapControls {
+                        MapButtons(store: store, radar: radar)
+                    }
                 }
             }
             .padding(8)

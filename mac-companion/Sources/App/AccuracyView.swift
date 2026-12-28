@@ -146,7 +146,7 @@ struct AccuracySection: View {
                     Text(Self.explanation)
                         .font(.system(size: 10))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.85)
                         .help("Forecasts for 6, 12, and 24 h ahead are verified against Open-Meteo observations and merged across your Tailscale devices without double-counting.")
@@ -165,8 +165,11 @@ struct AccuracySection: View {
 private struct AccuracyMeshFootnote: View {
     @ObservedObject var store: WeatherStore
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         let isSynced = store.accuracyMeshLastSyncedAt != nil
         let dotColor = isSynced ? Theme.color(for: .high, scheme: scheme) : Theme.accent(scheme)
         HStack(spacing: 5) {
@@ -177,7 +180,7 @@ private struct AccuracyMeshFootnote: View {
             Text(detail)
                 .font(.system(size: 10))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
@@ -247,7 +250,7 @@ private struct LearningCard: View {
                 Text(detail)
                     .font(.system(size: 11))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
@@ -324,14 +327,14 @@ private struct LeaderCard: View {
                                 .foregroundStyle(.primary)
                             Text(AccuracyLabels.unit(of: metric))
                                 .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                         }
                         .fixedSize()
                     }
                     Text(standing(of: best))
                         .font(.system(size: 11, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
@@ -435,7 +438,7 @@ private struct LeaderboardRow: View {
             Text("#\(rank)")
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(rank == 1 ? .primary : .secondary)
+                .foregroundStyle(rank == 1 ? .primary : (effectiveContrast == .increased ? Color.primary.opacity(0.78) : .secondary))
                 .frame(width: 20, alignment: .leading)
                 .padding(.top, 1)
             VStack(alignment: .leading, spacing: 4) {
@@ -462,7 +465,7 @@ private struct LeaderboardRow: View {
                     Text(note)
                         .font(.system(size: 10.5))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -555,7 +558,11 @@ private struct WeightedConsensusRow: View {
     @ObservedObject var store: WeatherStore
     let rankedCount: Int
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 1.5) {
                 Text("Weight consensus by accuracy")
@@ -564,7 +571,7 @@ private struct WeightedConsensusRow: View {
                 Text(subtitle)
                     .font(.system(size: 10.5))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
@@ -608,6 +615,7 @@ private struct AccuracyTrendCard: View {
 
     @State private var hoveredDayIndex: Int?
     @State private var pinnedDayIndex: Int?
+    @FocusState private var isChartFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
@@ -731,7 +739,7 @@ private struct AccuracyTrendCard: View {
                     Text("\(startLabel) – \(endLabel)")
                         .font(.system(size: 10, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                 }
             }
 
@@ -745,7 +753,7 @@ private struct AccuracyTrendCard: View {
                 }
                 .font(.system(size: 9, weight: .medium))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                 .frame(width: 22)
 
                 GeometryReader { proxy in
@@ -784,7 +792,11 @@ private struct AccuracyTrendCard: View {
                                     context.stroke(
                                         curve,
                                         with: .color(color),
-                                        style: StrokeStyle(lineWidth: 1.75, lineCap: .round, lineJoin: .round)
+                                        style: StrokeStyle(
+                                            lineWidth: effectiveContrast == .increased ? 2.1 : 1.75,
+                                            lineCap: .round,
+                                            lineJoin: .round
+                                        )
                                     )
                                 }
                                 for pt in modelTrend.points {
@@ -892,7 +904,7 @@ private struct AccuracyTrendCard: View {
                         Circle().fill(dotColor).frame(width: 6, height: 6)
                         Text(catalog?.shortName ?? item.modelID)
                             .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary)
                         Text(scoreStr)
                             .font(.system(size: 10, weight: .semibold))
                             .monospacedDigit()
@@ -915,6 +927,27 @@ private struct AccuracyTrendCard: View {
         }
         .padding(Theme.cardPadding)
         .card()
+        .focusable(true)
+        .focused($isChartFocused)
+        .keyboardFocusRing(
+            cornerRadius: Theme.cornerRadius,
+            isFocusedOverride: isChartFocused,
+            demoTarget: .accuracyTrendChart
+        )
+        .onMoveCommand { direction in
+            switch direction {
+            case .left:
+                stepDay(by: -1)
+            case .right:
+                stepDay(by: 1)
+            default:
+                break
+            }
+        }
+        .onExitCommand {
+            hoveredDayIndex = nil
+            pinnedDayIndex = nil
+        }
         .onValueChange(of: metric) { _ in
             hoveredDayIndex = nil
             pinnedDayIndex = nil
@@ -922,13 +955,17 @@ private struct AccuracyTrendCard: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilitySummary(startLabel: startLabel, endLabel: endLabel))
         .accessibilityValue(scrubAccessibilityValue(activeDay: activeDay))
-        .accessibilityHint("Adjust value to inspect daily scores across models")
+        .accessibilityHint("Use Left and Right arrows to inspect daily scores across models")
         .accessibilityAdjustableAction { direction in
-            guard !trend.days.isEmpty else { return }
-            let lastIdx = trend.days.count - 1
-            let current = activeDayIndex ?? (direction == .increment ? -1 : lastIdx + 1)
-            pinnedDayIndex = min(max(current + (direction == .increment ? 1 : -1), 0), lastIdx)
+            stepDay(by: direction == .increment ? 1 : -1)
         }
+    }
+
+    private func stepDay(by delta: Int) {
+        guard !trend.days.isEmpty else { return }
+        let lastIdx = trend.days.count - 1
+        let current = activeDayIndex ?? (delta > 0 ? -1 : lastIdx + 1)
+        pinnedDayIndex = min(max(current + delta, 0), lastIdx)
     }
 
     private func scrubAccessibilityValue(activeDay: Int?) -> String {

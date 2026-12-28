@@ -1050,8 +1050,17 @@ enum RadarScrubberLayout {
     }
 }
 
-/// Pure visibility rules for radar basemap attribution and empty-canvas center overlays.
+/// Pure visibility rules for radar basemap attribution, canvas overlays, and floating map chrome.
 enum RadarOverlayVisibility {
+    /// True when the radar failed to load with zero basemap or radar timeline context on screen.
+    static func isEmptyErrorCanvas(
+        hasTimeline: Bool,
+        hasFailed: Bool,
+        hasLoadedMapTiles: Bool
+    ) -> Bool {
+        !hasTimeline && hasFailed && !hasLoadedMapTiles
+    }
+
     /// Basemap attribution (`© OpenStreetMap · RainViewer`) only renders when at least one
     /// basemap tile is actually displayed on the canvas (suppressed on offline/error empty canvas).
     static func showsAttribution(hasLoadedMapTiles: Bool) -> Bool {
@@ -1065,6 +1074,38 @@ enum RadarOverlayVisibility {
         hasFailed: Bool,
         hasLoadedMapTiles: Bool
     ) -> Bool {
-        !hasTimeline && hasFailed && !hasLoadedMapTiles
+        isEmptyErrorCanvas(
+            hasTimeline: hasTimeline,
+            hasFailed: hasFailed,
+            hasLoadedMapTiles: hasLoadedMapTiles
+        )
+    }
+
+    /// Floating surface-wind pill is suppressed on an empty/offline error canvas with zero basemap
+    /// or radar timeline context so the error card sits in a serene frame.
+    static func showsWindBadge(
+        hasTimeline: Bool,
+        hasFailed: Bool,
+        hasLoadedMapTiles: Bool
+    ) -> Bool {
+        !isEmptyErrorCanvas(
+            hasTimeline: hasTimeline,
+            hasFailed: hasFailed,
+            hasLoadedMapTiles: hasLoadedMapTiles
+        )
+    }
+
+    /// Floating map overlay controls (layers, zoom/recenter pills, HUD bar, and saved-city pins)
+    /// are suppressed on an empty/offline error canvas and restored once basemap or radar context loads.
+    static func showsMapControls(
+        hasTimeline: Bool,
+        hasFailed: Bool,
+        hasLoadedMapTiles: Bool
+    ) -> Bool {
+        !isEmptyErrorCanvas(
+            hasTimeline: hasTimeline,
+            hasFailed: hasFailed,
+            hasLoadedMapTiles: hasLoadedMapTiles
+        )
     }
 }

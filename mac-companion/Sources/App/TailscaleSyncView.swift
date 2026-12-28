@@ -52,6 +52,10 @@ struct TailscaleSyncView: View {
         return Color.black.opacity(effectiveContrast == .increased ? 0.54 : 0.36)
     }
 
+    private var secondaryTint: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
@@ -97,13 +101,13 @@ struct TailscaleSyncView: View {
                     .accessibilityAddTraits(.isHeader)
                 Text("Cities, models, accuracy & keys across your tailnet")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTint)
                     .lineLimit(1)
             }
             Spacer(minLength: 8)
             Toggle("Tailscale Sync", isOn: Binding(get: { service.isEnabled }, set: { service.setEnabled($0) }))
                 .labelsHidden()
-                .toggleStyle(InstrumentSwitchStyle())
+                .toggleStyle(InstrumentSwitchStyle(demoTarget: .syncEnableToggle))
                 .accessibilityLabel("Tailscale Sync")
                 .accessibilityHint("Toggle automatic sync across your Tailscale devices")
         }
@@ -125,7 +129,7 @@ struct TailscaleSyncView: View {
                             let hostLabel = service.listener == .off ? address : "\(address):\(String(SyncCrypto.port))"
                             Text(hostLabel)
                                 .font(.system(size: 11.5, weight: .regular, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryTint)
                                 .textSelection(.enabled)
                         } else {
                             HStack(spacing: 4) {
@@ -145,7 +149,7 @@ struct TailscaleSyncView: View {
                             Text("Last synced \(TailscaleSyncService.relativeAge(last, now: timeline.date))")
                                 .font(.system(size: 10.5))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryTint)
                         }
                     }
                     if let failure = service.failure {
@@ -167,11 +171,11 @@ struct TailscaleSyncView: View {
                             .font(.system(size: 12, weight: .medium))
                         if service.isEnabled {
                             Text("·")
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.6) : Color.secondary.opacity(0.75))
                             Text(meshStatusText)
                                 .font(.system(size: 11.5))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryTint)
                         }
                         Spacer(minLength: 8)
                         homeAssistantStatus
@@ -180,7 +184,7 @@ struct TailscaleSyncView: View {
                         HStack(spacing: 8) {
                             Text(endpoint)
                                 .font(.system(size: 11.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryTint)
                                 .textSelection(.enabled)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -191,6 +195,7 @@ struct TailscaleSyncView: View {
                                 hasCopiedHAEndpoint = true
                             }
                             .controlSize(.small)
+                            .keyboardFocusRing(cornerRadius: 5, demoTarget: .syncCopyEndpoint)
                             .help("Copy read-only local/tailnet JSON API URL (zero secrets)")
                         }
                     }
@@ -199,13 +204,13 @@ struct TailscaleSyncView: View {
                             Text(homeAssistantCaption(now: timeline.date))
                                 .font(.system(size: 10.5))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryTint)
                                 .lineLimit(1)
                         }
                     } else {
                         Text(homeAssistantCaption(now: Date()))
                             .font(.system(size: 10.5))
-                            .foregroundStyle(isHomeAssistantFailed ? Theme.warning(colorScheme) : .secondary)
+                            .foregroundStyle(isHomeAssistantFailed ? Theme.warning(colorScheme) : secondaryTint)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -318,7 +323,7 @@ struct TailscaleSyncView: View {
                             .font(.system(size: 12, weight: .medium))
                         Text("Optional")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryTint)
                     }
                     HStack(spacing: 6) {
                         secretField(
@@ -327,15 +332,19 @@ struct TailscaleSyncView: View {
                             targetName: "passphrase",
                             text: $passphraseDraft,
                             isVisible: $isPassphraseVisible,
-                            focus: .passphrase
+                            focus: .passphrase,
+                            demoTarget: .syncPassphraseField,
+                            revealDemoTarget: .syncPassphraseReveal
                         ) {
                             service.setPassphrase(passphraseDraft)
                         }
                         if hasUnsavedPassphrase {
                             Button("Save") { service.setPassphrase(passphraseDraft) }
                                 .keyboardShortcut(.defaultAction)
+                                .keyboardFocusRing(cornerRadius: 5)
                         } else if !service.passphrase.isEmpty {
                             Button(hasCopied ? "Copied" : "Copy", action: copyPassphrase)
+                                .keyboardFocusRing(cornerRadius: 5)
                                 .help("Copies the passphrase, to paste it in Skysplit on another device")
                         }
                         Button("Generate") {
@@ -345,6 +354,7 @@ struct TailscaleSyncView: View {
                                 isConfirmingNewPassphrase = true
                             }
                         }
+                        .keyboardFocusRing(cornerRadius: 5, demoTarget: .syncGeneratePassphrase)
                         .help("Makes a passphrase that can't be guessed")
                     }
                     .controlSize(.small)
@@ -352,7 +362,7 @@ struct TailscaleSyncView: View {
 
                     Text(passphraseNote)
                         .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTint)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(.horizontal, Theme.cardPadding)
@@ -384,18 +394,22 @@ struct TailscaleSyncView: View {
                             targetName: "AEMET API key",
                             text: $keyDraft,
                             isVisible: $isKeyVisible,
-                            focus: .aemetKey
+                            focus: .aemetKey,
+                            demoTarget: .syncAemetKeyField,
+                            revealDemoTarget: .syncAemetKeyReveal
                         ) {
                             service.setAEMETKey(keyDraft)
                         }
                         if hasUnsavedAEMETKey {
                             Button("Save") { service.setAEMETKey(keyDraft) }
+                                .keyboardFocusRing(cornerRadius: 5)
                         }
                         if !service.aemetKey.isEmpty {
                             Button("Clear") {
                                 keyDraft = ""
                                 service.setAEMETKey("")
                             }
+                            .keyboardFocusRing(cornerRadius: 5, demoTarget: .syncClearAemetKey)
                             .help("Remove the AEMET API key from this Mac")
                         }
                     }
@@ -408,7 +422,7 @@ struct TailscaleSyncView: View {
                                 .font(.system(size: 11.5, weight: .medium))
                             Text(keysNote)
                                 .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryTint)
                                 .lineLimit(1)
                         }
                         Spacer(minLength: 8)
@@ -417,7 +431,7 @@ struct TailscaleSyncView: View {
                             isOn: Binding(get: { service.syncsAPIKeys }, set: { service.setSyncsAPIKeys($0) })
                         )
                         .labelsHidden()
-                        .toggleStyle(InstrumentSwitchStyle())
+                        .toggleStyle(InstrumentSwitchStyle(demoTarget: .syncAPIKeysToggle))
                         .accessibilityLabel("Share weather API keys across tailnet")
                         .accessibilityHint(keysNote)
                     }
@@ -466,14 +480,14 @@ struct TailscaleSyncView: View {
                     .accessibilityHidden(true)
                 Text(label)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTint)
                     .lineLimit(1)
             }
             .accessibilityLabel("AEMET key status: \(label)")
         } else {
             Text("Not set")
                 .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryTint)
                 .accessibilityLabel("AEMET key status: Not set")
         }
     }
@@ -505,6 +519,7 @@ struct TailscaleSyncView: View {
                     Image(systemName: "arrow.clockwise")
                 }
                 .controlSize(.small)
+                .keyboardFocusRing(cornerRadius: 5, demoTarget: .syncRefreshPeers)
                 .disabled(!canAsk)
                 .help("Refresh tailnet devices")
                 .accessibilityLabel("Refresh the devices")
@@ -512,6 +527,7 @@ struct TailscaleSyncView: View {
                     Task { await service.syncAllPeers() }
                 }
                 .controlSize(.small)
+                .keyboardFocusRing(cornerRadius: 5, demoTarget: .syncAllPeers)
                 .disabled(!canAsk || service.isSyncingAll || service.peers.isEmpty)
             }
 
@@ -519,7 +535,7 @@ struct TailscaleSyncView: View {
                 if service.peers.isEmpty {
                     Text(emptyNote)
                         .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTint)
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 24)
@@ -535,7 +551,13 @@ struct TailscaleSyncView: View {
                                             .frame(height: hairlineHeight)
                                             .padding(.horizontal, Theme.cardPadding)
                                     }
-                                    PeerRow(service: service, peer: peer, canAsk: canAsk, now: timeline.date)
+                                    PeerRow(
+                                        service: service,
+                                        peer: peer,
+                                        canAsk: canAsk,
+                                        now: timeline.date,
+                                        syncDemoTarget: peer.id == service.peers.first?.id ? .syncFirstPeer : nil
+                                    )
                                 }
                             }
                         }
@@ -552,9 +574,11 @@ struct TailscaleSyncView: View {
                             accessibilityLabel: "Add device by name or Tailscale IP address",
                             text: $newPeer,
                             focus: .newPeer,
+                            demoTarget: .syncAddPeerField,
                             onSubmit: addPeer
                         )
                         Button("Add", action: addPeer)
+                            .keyboardFocusRing(cornerRadius: 5, demoTarget: .syncAddPeerButton)
                             .disabled(newPeer.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                     .controlSize(.small)
@@ -563,7 +587,7 @@ struct TailscaleSyncView: View {
                         Text("Last incoming sync: \(incoming.name), \(service.localTimeLabels.time(incoming.date))")
                             .font(.system(size: 10.5))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryTint)
                             .lineLimit(1)
                     }
                 }
@@ -601,6 +625,7 @@ struct TailscaleSyncView: View {
         accessibilityLabel: String,
         text: Binding<String>,
         focus: FocusField,
+        demoTarget: FocusDemoTarget? = nil,
         onSubmit: @escaping () -> Void
     ) -> some View {
         let isFocused = focusedField == focus
@@ -617,6 +642,7 @@ struct TailscaleSyncView: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 11.5))
                 .focused($focusedField, equals: focus)
+                .suppressSystemFocusEffect()
                 .onSubmit(onSubmit)
                 .accessibilityLabel(accessibilityLabel)
         }
@@ -628,10 +654,12 @@ struct TailscaleSyncView: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                    .strokeBorder(
-                        isFocused ? Theme.accent(colorScheme).opacity(0.85) : hairline,
-                        lineWidth: isFocused ? 1.25 : hairlineHeight
-                    )
+                    .strokeBorder(hairline, lineWidth: hairlineHeight)
+            )
+            .keyboardFocusRing(
+                cornerRadius: Theme.controlRadius,
+                isFocusedOverride: isFocused,
+                demoTarget: demoTarget
             )
     }
 
@@ -643,6 +671,8 @@ struct TailscaleSyncView: View {
         text: Binding<String>,
         isVisible: Binding<Bool>,
         focus: FocusField,
+        demoTarget: FocusDemoTarget? = nil,
+        revealDemoTarget: FocusDemoTarget? = nil,
         onSubmit: @escaping () -> Void
     ) -> some View {
         let isFocused = focusedField == focus
@@ -667,6 +697,7 @@ struct TailscaleSyncView: View {
                 .font(.system(size: 11.5, design: isVisible.wrappedValue && !text.wrappedValue.isEmpty ? .monospaced : .default))
                 .autocorrectionDisabled()
                 .focused($focusedField, equals: focus)
+                .suppressSystemFocusEffect()
                 .onSubmit(onSubmit)
                 .accessibilityLabel(accessibilityLabel)
             }
@@ -677,12 +708,12 @@ struct TailscaleSyncView: View {
                 } label: {
                     Image(systemName: isVisible.wrappedValue ? "eye.slash" : "eye")
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryTint)
                         .frame(width: 16, height: 16)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .keyboardFocusRing(cornerRadius: 4)
+                .keyboardFocusRing(cornerRadius: 4, demoTarget: revealDemoTarget)
                 .help(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
                 .accessibilityLabel(isVisible.wrappedValue ? "Hide \(targetName)" : "Show \(targetName)")
             }
@@ -695,10 +726,12 @@ struct TailscaleSyncView: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                .strokeBorder(
-                    isFocused ? Theme.accent(colorScheme).opacity(0.85) : hairline,
-                    lineWidth: isFocused ? 1.25 : hairlineHeight
-                )
+                .strokeBorder(hairline, lineWidth: hairlineHeight)
+        )
+        .keyboardFocusRing(
+            cornerRadius: Theme.controlRadius,
+            isFocusedOverride: isFocused,
+            demoTarget: demoTarget
         )
     }
 }
@@ -713,11 +746,16 @@ private struct PeerRow: View {
     let peer: SyncPeer
     let canAsk: Bool
     let now: Date
+    var syncDemoTarget: FocusDemoTarget? = nil
 
     @State private var isHovered = false
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var secondaryTint: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
     }
 
     var body: some View {
@@ -735,7 +773,7 @@ private struct PeerRow: View {
                     .truncationMode(.middle)
                 Text(detail)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryTint)
                     .monospacedDigit()
                     .lineLimit(1)
             }
@@ -757,6 +795,7 @@ private struct PeerRow: View {
                         .font(.system(size: 10.5))
                 }
                 .buttonStyle(.borderless)
+                .keyboardFocusRing(cornerRadius: 4)
                 .disabled(!canAsk || isBusy)
                 .help("Test connection latency")
                 .accessibilityLabel("Test connection to \(peer.name)")
@@ -766,6 +805,7 @@ private struct PeerRow: View {
                 Task { await service.sync(with: peer) }
             }
             .fixedSize()
+            .keyboardFocusRing(cornerRadius: 5, demoTarget: syncDemoTarget)
             .disabled(!canAsk || isBusy)
             .opacity(isOffline ? (effectiveContrast == .increased ? 0.72 : 0.55) : 1)
             .accessibilityLabel("Sync now with \(peer.name)")
@@ -774,9 +814,11 @@ private struct PeerRow: View {
                 Button {
                     service.removePeer(peer)
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.68) : Color.secondary.opacity(0.75))
                 }
                 .buttonStyle(.borderless)
+                .keyboardFocusRing(isCapsule: true)
                 .help("Remove from the list")
                 .accessibilityLabel("Remove \(peer.name)")
             }
@@ -848,8 +890,8 @@ private struct PeerRow: View {
         case let .failed(reason)?:
             return (reason, Theme.warning(colorScheme))
         case .synced?, nil:
-            guard let date = service.lastSynced[peer.id] else { return ("Never synced", .secondary) }
-            return ("Synced " + TailscaleSyncService.relativeAge(date, now: now), .secondary)
+            guard let date = service.lastSynced[peer.id] else { return ("Never synced", secondaryTint) }
+            return ("Synced " + TailscaleSyncService.relativeAge(date, now: now), secondaryTint)
         }
     }
 }

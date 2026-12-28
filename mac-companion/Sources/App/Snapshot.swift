@@ -162,10 +162,12 @@ enum Snapshot {
                 let a11yOverride: DisplayAccessibility? = options.increaseContrast
                     ? DisplayAccessibility(reduceTransparency: true, increaseContrast: true)
                     : nil
+                let focusTargets = resolvedFocusDemoTargets(for: options)
                 let view = NSHostingView(
                     rootView: TailscaleSyncView(service: sync)
                         .background(Color(nsColor: .windowBackgroundColor))
                         .environment(\.displayAccessibility, a11yOverride)
+                        .environment(\.focusDemoTargets, focusTargets)
                         .environment(\.controlActiveState, .key)
                 )
                 let frame = NSRect(origin: .zero, size: TailscaleSyncView.size)
@@ -507,6 +509,17 @@ enum Snapshot {
         let preset = raw.lowercased()
         switch preset {
         case "auto":
+            if options.syncDemo != nil {
+                return [
+                    .syncEnableToggle,
+                    .syncCopyEndpoint,
+                    .syncPassphraseField,
+                    .syncAemetKeyReveal,
+                    .syncAPIKeysToggle,
+                    .syncFirstPeer,
+                    .syncAddPeerField,
+                ]
+            }
             if options.searchQuery != nil {
                 return [.searchField]
             }
@@ -523,7 +536,7 @@ enum Snapshot {
             case .radar:
                 return [.tabRadar, .radarWindToggle, .radarPlay]
             case .accuracy:
-                return [.tabAccuracy, .accuracyExport]
+                return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle, .accuracyTrendChart]
             }
         case "header":
             return [options.hasCitiesDemo ? .cityPagerNext : .headerRefresh, .headerCityMenu]
@@ -540,7 +553,17 @@ enum Snapshot {
         case "radar":
             return [.radarWindToggle, .radarPlay]
         case "accuracy":
-            return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle]
+            return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle, .accuracyTrendChart]
+        case "sync":
+            return [
+                .syncEnableToggle,
+                .syncCopyEndpoint,
+                .syncPassphraseField,
+                .syncAemetKeyReveal,
+                .syncAPIKeysToggle,
+                .syncFirstPeer,
+                .syncAddPeerField,
+            ]
         default:
             let tokens = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             let parsed = Set(tokens.compactMap(FocusDemoTarget.init(rawValue:)))

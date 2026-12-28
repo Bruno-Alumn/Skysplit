@@ -11716,16 +11716,49 @@ enum RunTests {
             expectEqual(RadarScrubberLayout.frameIndex(for: 0.5, count: 13, latestPast: 12, hasForecast: false), 6)
         }
 
-        test("RadarOverlayVisibility suppresses basemap attribution and center overlays on empty error canvas") {
+        test("RadarOverlayVisibility suppresses attribution, wind badge, map controls, and center overlays on empty error canvas") {
             expectEqual(RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: false), false)
             expectEqual(RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: true), true)
 
+            // Empty/offline error canvas: zero basemap tiles + failed timeline => serene frame
+            expectEqual(
+                RadarOverlayVisibility.isEmptyErrorCanvas(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: false),
+                true
+            )
             expectEqual(
                 RadarOverlayVisibility.hidesCenterOverlays(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: false),
                 true
             )
             expectEqual(
+                RadarOverlayVisibility.showsWindBadge(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: false),
+                false
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsMapControls(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: false),
+                false
+            )
+
+            // Once basemap tiles are loaded (even if radar timeline failed), every overlay control stays intact
+            expectEqual(
+                RadarOverlayVisibility.isEmptyErrorCanvas(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: true),
+                false
+            )
+            expectEqual(
                 RadarOverlayVisibility.hidesCenterOverlays(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: true),
+                false
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsWindBadge(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: true),
+                true
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsMapControls(hasTimeline: false, hasFailed: true, hasLoadedMapTiles: true),
+                true
+            )
+
+            // Live radar timeline loaded (with or without basemap tiles): every overlay control stays intact
+            expectEqual(
+                RadarOverlayVisibility.isEmptyErrorCanvas(hasTimeline: true, hasFailed: false, hasLoadedMapTiles: false),
                 false
             )
             expectEqual(
@@ -11733,8 +11766,38 @@ enum RunTests {
                 false
             )
             expectEqual(
+                RadarOverlayVisibility.showsWindBadge(hasTimeline: true, hasFailed: false, hasLoadedMapTiles: false),
+                true
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsMapControls(hasTimeline: true, hasFailed: false, hasLoadedMapTiles: false),
+                true
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsWindBadge(hasTimeline: true, hasFailed: false, hasLoadedMapTiles: true),
+                true
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsMapControls(hasTimeline: true, hasFailed: false, hasLoadedMapTiles: true),
+                true
+            )
+
+            // Initial loading state (not failed yet): wind badge & map controls remain available
+            expectEqual(
+                RadarOverlayVisibility.isEmptyErrorCanvas(hasTimeline: false, hasFailed: false, hasLoadedMapTiles: false),
+                false
+            )
+            expectEqual(
                 RadarOverlayVisibility.hidesCenterOverlays(hasTimeline: false, hasFailed: false, hasLoadedMapTiles: false),
                 false
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsWindBadge(hasTimeline: false, hasFailed: false, hasLoadedMapTiles: false),
+                true
+            )
+            expectEqual(
+                RadarOverlayVisibility.showsMapControls(hasTimeline: false, hasFailed: false, hasLoadedMapTiles: false),
+                true
             )
         }
 

@@ -85,6 +85,21 @@ enum FocusDemoTarget: String, Hashable, Sendable {
     case accuracySegment
     case accuracyExport
     case accuracyWeightedToggle
+    case accuracyTrendChart
+    case syncEnableToggle
+    case syncCopyEndpoint
+    case syncPassphraseField
+    case syncPassphraseReveal
+    case syncGeneratePassphrase
+    case syncAemetKeyField
+    case syncAemetKeyReveal
+    case syncClearAemetKey
+    case syncAPIKeysToggle
+    case syncRefreshPeers
+    case syncAllPeers
+    case syncFirstPeer
+    case syncAddPeerField
+    case syncAddPeerButton
 }
 
 private struct FocusDemoTargetsKey: EnvironmentKey {
@@ -363,16 +378,20 @@ extension Metric {
 struct SectionEyebrow: View {
     let title: String
 
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
     init(_ title: String) {
         self.title = title
     }
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         Text(title)
             .textCase(.uppercase)
             .font(.system(size: 10, weight: .semibold))
             .tracking(0.7)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary)
             .lineLimit(1)
             .accessibilityAddTraits(.isHeader)
     }
@@ -462,11 +481,11 @@ struct KeyboardFocusRing: ViewModifier {
     private func focusOutline(lineWidth: CGFloat, color: Color) -> some View {
         if isCapsule {
             if inset < 0 {
-                Capsule(style: .continuous)
+                Capsule(style: .circular)
                     .inset(by: inset)
                     .stroke(color, lineWidth: lineWidth)
             } else {
-                Capsule(style: .continuous)
+                Capsule(style: .circular)
                     .inset(by: inset)
                     .strokeBorder(color, lineWidth: lineWidth)
             }
@@ -735,10 +754,10 @@ struct InstrumentSwitchStyle: ToggleStyle {
             }
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule(style: .continuous)
+                Capsule(style: .circular)
                     .fill(trackFill)
                     .overlay(
-                        Capsule(style: .continuous)
+                        Capsule(style: .circular)
                             .strokeBorder(trackBorder, lineWidth: increased ? 1 : 0.5)
                     )
                     .frame(width: 30, height: 17)
@@ -756,10 +775,11 @@ struct InstrumentSwitchStyle: ToggleStyle {
                     .frame(width: 13, height: 13)
                     .padding(.horizontal, 2)
             }
-            .contentShape(Capsule())
+            .padding(3)
+            .contentShape(Capsule(style: .circular))
         }
         .buttonStyle(.plain)
-        .keyboardFocusRing(isCapsule: true, inset: -2, demoTarget: demoTarget)
+        .keyboardFocusRing(isCapsule: true, inset: 0, demoTarget: demoTarget)
         .opacity(isEnabled ? 1 : 0.45)
         .accessibilityValue(isOn ? "On" : "Off")
     }
