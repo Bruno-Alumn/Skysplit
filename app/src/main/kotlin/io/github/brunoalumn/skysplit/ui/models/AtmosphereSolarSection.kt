@@ -34,6 +34,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,8 +55,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
@@ -85,6 +88,7 @@ import io.github.brunoalumn.skysplit.core.model.AirQualityPoint
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MoonPhaseInfo
 import io.github.brunoalumn.skysplit.core.model.PollenLevel
 import io.github.brunoalumn.skysplit.core.model.PressureHistory48h
@@ -97,6 +101,77 @@ import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+/**
+ * Maps a horizontal canvas touch [xPx] across `[plotLeft, plotRight]` for a 24-hour solar day
+ * `[dayStartMillis, dayEndMillis)` to the nearest available [HourlyConsensus] global index in
+ * [hourly] within that solar day (falling back to the nearest overall forecast hour if no hour
+ * falls inside the solar day). Respects RTL mirroring and clamps safely to available hours.
+ */
+internal fun solarArcHourIndexForX(
+    xPx: Float,
+    plotLeft: Float,
+    plotRight: Float,
+    dayStartMillis: Long,
+    dayEndMillis: Long,
+    hourly: List<HourlyConsensus>,
+    isRtl: Boolean = false,
+): Int? {
+    if (hourly.isEmpty() || !xPx.isFinite() || !plotLeft.isFinite() || !plotRight.isFinite()) {
+        return null
+    }
+    if (hourly.size == 1) return 0
+
+    val plotWidth = (plotRight - plotLeft).coerceAtLeast(1f)
+    val rawFraction = if (isRtl) {
+        (plotRight - xPx) / plotWidth
+    } else {
+        (xPx - plotLeft) / plotWidth
+    }
+    val fraction = rawFraction.coerceIn(0f, 1f).toDouble()
+    val daySpan = (dayEndMillis - dayStartMillis).coerceAtLeast(1L)
+    val targetMillis = dayStartMillis + (fraction * daySpan.toDouble()).roundToLong()
+
+    var bestDayIdx = -1
+    var bestDayDiff = Long.MAX_VALUE
+    var bestOverallIdx = 0
+    var bestOverallDiff = Long.MAX_VALUE
+
+    for (i in hourly.indices) {
+        val ts = hourly[i].epochMillis
+        val diff = abs(ts - targetMillis)
+        if (diff < bestOverallDiff) {
+            bestOverallDiff = diff
+            bestOverallIdx = i
+        }
+        if (ts >= dayStartMillis && ts < dayEndMillis && diff < bestDayDiff) {
+            bestDayDiff = diff
+            bestDayIdx = i
+        }
+    }
+
+    return if (bestDayIdx >= 0) bestDayIdx else bestOverallIdx
+}
+
+/**
+ * Resolves the next selected hour for a horizontal drag scrub event: always pins [targetHourIndex]
+ * without toggling off when dragging repeatedly over the same hour.
+ */
+internal fun resolveDragScrubHour(targetHourIndex: Int?): Int? =
+    targetHourIndex?.takeIf { it >= 0 }
+
+/**
+ * Resolves the next selected hour for a discrete tap: pins [targetHourIndex], or clears selection
+ * (`null`) if the user explicitly tapped the already-pinned hour.
+ */
+internal fun resolveTapScrubHour(
+    currentSelectedHourIndex: Int?,
+    targetHourIndex: Int?,
+): Int? {
+    val target = targetHourIndex?.takeIf { it >= 0 } ?: return currentSelectedHourIndex
+    return if (currentSelectedHourIndex == target) null else target
+}
 
 /**
  * Minimalist editorial Atmosphere & Solar section rendered with pure custom Canvas graphics
@@ -111,7 +186,8 @@ fun AtmosphereSolarSection(
     modifier: Modifier = Modifier,
     airQuality: AirQualityForecast? = null,
     onSetAqiScale: (AqiScale) -> Unit = {},
-    onSelectHour: ((Int) -> Unit)? = null,
+    onScrubHour: ((Int?) -> Unit)? = null,
+    onScrubActiveChange: (Boolean) -> Unit = {},
 ) {
     val colors = LocalSkysplitColors.current
     val hourIndex = (activeGlobalHourIndex ?: 0).coerceIn(0, (comparison.hourly.size - 1).coerceAtLeast(0))
@@ -251,8 +327,14 @@ fun AtmosphereSolarSection(
             solarDay = solarDay,
             moonPhase = moonPhase,
             elevationSamples = elevationSamples,
+            hourly = comparison.hourly,
+            activeGlobalHourIndex = activeGlobalHourIndex,
+            resolvedHourIndex = hourIndex,
+            isInspecting = isInspecting,
             timeZoneId = tzId,
             use24Hour = use24Hour,
+            onScrubHour = onScrubHour,
+            onScrubActiveChange = onScrubActiveChange,
         )
 
         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -395,7 +477,8 @@ fun AtmosphereSolarSection(
                         activeGlobalHourIndex = activeGlobalHourIndex,
                         timeZoneId = tzId,
                         use24Hour = use24Hour,
-                        onSelectHour = onSelectHour,
+                        onScrubHour = onScrubHour,
+                        onScrubActiveChange = onScrubActiveChange,
                     )
                 }
             }
@@ -514,10 +597,17 @@ private fun SolarDaylightArcBlock(
     solarDay: SolarDay,
     moonPhase: MoonPhaseInfo,
     elevationSamples: DoubleArray,
+    hourly: List<HourlyConsensus>,
+    activeGlobalHourIndex: Int?,
+    resolvedHourIndex: Int,
+    isInspecting: Boolean,
     timeZoneId: String,
     use24Hour: Boolean,
+    onScrubHour: ((Int?) -> Unit)?,
+    onScrubActiveChange: (Boolean) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val haptic = LocalHapticFeedback.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val sunColor = if (colors.isDark) Color(0xFFF5BE41) else Color(0xFFD98B00)
     val goldenColor = if (colors.isDark) Color(0xFFFFB240) else Color(0xFFD47B00)
@@ -566,8 +656,44 @@ private fun SolarDaylightArcBlock(
     val arcDescription = remember(solarDay, moonPhase, timeZoneId, use24Hour) {
         buildSolarArcA11ySummary(solarDay, moonPhase, timeZoneId, use24Hour)
     }
+    val solarDayHourIndices = remember(hourly, solarDay.dayStartMillis, solarDay.dayEndMillis) {
+        hourly.indices.filter { idx ->
+            val ts = hourly[idx].epochMillis
+            ts >= solarDay.dayStartMillis && ts < solarDay.dayEndMillis
+        }
+    }
+    val activeSolarStateDesc = remember(hourly, resolvedHourIndex, isInspecting, daylightSubtitle, timeZoneId, use24Hour) {
+        val activeEpoch = hourly.getOrNull(resolvedHourIndex)?.epochMillis
+        if (isInspecting && activeEpoch != null) {
+            "${formatDayAndTime(activeEpoch, timeZoneId, use24Hour)}, $daylightSubtitle"
+        } else {
+            ""
+        }
+    }
 
     val density = LocalDensity.current
+    val padXPx = with(density) { 8.dp.toPx() }
+    val currentHourly by rememberUpdatedState(hourly)
+    val currentDayStart by rememberUpdatedState(solarDay.dayStartMillis)
+    val currentDayEnd by rememberUpdatedState(solarDay.dayEndMillis)
+    val currentIsRtl by rememberUpdatedState(isRtl)
+    val currentPadXPx by rememberUpdatedState(padXPx)
+    val currentActiveGlobalHourIndex by rememberUpdatedState(activeGlobalHourIndex)
+    val currentResolvedHourIndex by rememberUpdatedState(resolvedHourIndex)
+    val currentSolarDayHourIndices by rememberUpdatedState(solarDayHourIndices)
+    val currentOnScrubHour by rememberUpdatedState(onScrubHour)
+    val currentOnScrubActiveChange by rememberUpdatedState(onScrubActiveChange)
+    val isDraggingRef = remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isDraggingRef.value) {
+                isDraggingRef.value = false
+                currentOnScrubActiveChange(false)
+            }
+        }
+    }
+
     val dayPath = remember { Path() }
     val dayFillPath = remember { Path() }
     val nightPath = remember { Path() }
@@ -601,13 +727,136 @@ private fun SolarDaylightArcBlock(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .semantics(mergeDescendants = true) { contentDescription = arcDescription },
+            .semantics(mergeDescendants = true) {
+                contentDescription = arcDescription
+                if (activeSolarStateDesc.isNotEmpty()) {
+                    stateDescription = activeSolarStateDesc
+                }
+                if (currentOnScrubHour != null && solarDayHourIndices.isNotEmpty()) {
+                    val actions = ArrayList<CustomAccessibilityAction>(3)
+                    val pos = solarDayHourIndices.indexOf(resolvedHourIndex)
+                    if (pos < 0 || pos < solarDayHourIndices.lastIndex) {
+                        actions.add(
+                            CustomAccessibilityAction("Next solar hour") {
+                                val indices = currentSolarDayHourIndices
+                                if (indices.isEmpty()) return@CustomAccessibilityAction false
+                                val curPos = indices.indexOf(currentResolvedHourIndex)
+                                val nextIdx = if (curPos < 0) indices.first() else indices[(curPos + 1).coerceAtMost(indices.lastIndex)]
+                                currentOnScrubHour?.invoke(nextIdx)
+                                true
+                            },
+                        )
+                    }
+                    if (pos > 0) {
+                        actions.add(
+                            CustomAccessibilityAction("Previous solar hour") {
+                                val indices = currentSolarDayHourIndices
+                                if (indices.isEmpty()) return@CustomAccessibilityAction false
+                                val curPos = indices.indexOf(currentResolvedHourIndex)
+                                if (curPos <= 0) return@CustomAccessibilityAction false
+                                currentOnScrubHour?.invoke(indices[curPos - 1])
+                                true
+                            },
+                        )
+                    }
+                    if (isInspecting) {
+                        actions.add(
+                            CustomAccessibilityAction("Reset to now") {
+                                currentOnScrubHour?.invoke(null)
+                                true
+                            },
+                        )
+                    }
+                    if (actions.isNotEmpty()) {
+                        customActions = actions
+                    }
+                }
+            },
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(72.dp)
+                .pointerInput(Unit) {
+                    fun hourAt(xPx: Float): Int? {
+                        val plotLeft = currentPadXPx
+                        val plotRight = (size.width.toFloat() - currentPadXPx).coerceAtLeast(plotLeft + 1f)
+                        return solarArcHourIndexForX(
+                            xPx = xPx,
+                            plotLeft = plotLeft,
+                            plotRight = plotRight,
+                            dayStartMillis = currentDayStart,
+                            dayEndMillis = currentDayEnd,
+                            hourly = currentHourly,
+                            isRtl = currentIsRtl,
+                        )
+                    }
+
+                    detectTapGestures { offset ->
+                        val cb = currentOnScrubHour ?: return@detectTapGestures
+                        val tapped = hourAt(offset.x) ?: return@detectTapGestures
+                        val next = resolveTapScrubHour(currentActiveGlobalHourIndex, tapped)
+                        if (next != null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        cb(next)
+                    }
+                }
+                .pointerInput(Unit) {
+                    fun hourAt(xPx: Float): Int? {
+                        val plotLeft = currentPadXPx
+                        val plotRight = (size.width.toFloat() - currentPadXPx).coerceAtLeast(plotLeft + 1f)
+                        return solarArcHourIndexForX(
+                            xPx = xPx,
+                            plotLeft = plotLeft,
+                            plotRight = plotRight,
+                            dayStartMillis = currentDayStart,
+                            dayEndMillis = currentDayEnd,
+                            hourly = currentHourly,
+                            isRtl = currentIsRtl,
+                        )
+                    }
+
+                    var lastDraggedHour: Int? = null
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            val cb = currentOnScrubHour ?: return@detectHorizontalDragGestures
+                            val target = resolveDragScrubHour(hourAt(offset.x)) ?: return@detectHorizontalDragGestures
+                            isDraggingRef.value = true
+                            currentOnScrubActiveChange(true)
+                            lastDraggedHour = target
+                            if (target != currentActiveGlobalHourIndex) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            cb(target)
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            val cb = currentOnScrubHour ?: return@detectHorizontalDragGestures
+                            change.consume()
+                            val target = resolveDragScrubHour(hourAt(change.position.x)) ?: return@detectHorizontalDragGestures
+                            if (target != lastDraggedHour) {
+                                lastDraggedHour = target
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                cb(target)
+                            }
+                        },
+                        onDragEnd = {
+                            if (isDraggingRef.value) {
+                                isDraggingRef.value = false
+                                lastDraggedHour = null
+                                currentOnScrubActiveChange(false)
+                            }
+                        },
+                        onDragCancel = {
+                            if (isDraggingRef.value) {
+                                isDraggingRef.value = false
+                                lastDraggedHour = null
+                                currentOnScrubActiveChange(false)
+                            }
+                        },
+                    )
+                }
                 .drawWithCache {
                     val w = size.width
                     val h = size.height
@@ -629,7 +878,7 @@ private fun SolarDaylightArcBlock(
                     onDrawBehind {
                         if (w <= 2f || h <= padTop + padBottom + 4f || elevationSamples.size < 2) return@onDrawBehind
 
-                        val padX = 8.dp.toPx()
+                        val padX = padXPx
                         val plotW = (w - padX * 2f).coerceAtLeast(1f)
 
                         var minElev = -12.0
@@ -820,25 +1069,44 @@ private fun SolarDaylightArcBlock(
                         drawAnchorTick(solarDay.sunriseMillis)
                         drawAnchorTick(solarDay.sunsetMillis)
 
-                        // Active Sun Marker
+                        // Active Sun / Moon Marker + scrubbed hairline
                         val curX = xForFrac(solarDay.dayFraction)
                         val curY = yForElev(solarDay.currentElevationDeg)
-                        val activeColor = if (solarDay.isDaylight) sunColor else nightDotColor
-                        if (solarDay.isDaylight) {
+                        if (isInspecting) {
+                            drawLine(
+                                color = colors.ink.copy(alpha = if (colors.isDark) 0.34f else 0.28f),
+                                start = Offset(curX, padTop),
+                                end = Offset(curX, padTop + plotH),
+                                strokeWidth = 1.dp.toPx(),
+                            )
+                        }
+                        val activeColor = when {
+                            solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR -> goldenColor
+                            solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR -> blueHourColor
+                            solarDay.isDaylight -> sunColor
+                            else -> nightDotColor
+                        }
+                        val haloAlpha = when {
+                            solarDay.isDaylight -> if (colors.isDark) 0.28f else 0.22f
+                            solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR -> if (colors.isDark) 0.30f else 0.22f
+                            isInspecting -> if (colors.isDark) 0.20f else 0.14f
+                            else -> 0f
+                        }
+                        if (haloAlpha > 0f) {
                             drawCircle(
-                                color = sunColor.copy(alpha = if (colors.isDark) 0.28f else 0.22f),
-                                radius = 9.dp.toPx(),
+                                color = activeColor.copy(alpha = haloAlpha),
+                                radius = if (isInspecting) 10.dp.toPx() else 9.dp.toPx(),
                                 center = Offset(curX, curY),
                             )
                         }
                         drawCircle(
                             color = colors.paper,
-                            radius = 5.dp.toPx(),
+                            radius = if (isInspecting) 5.5.dp.toPx() else 5.dp.toPx(),
                             center = Offset(curX, curY),
                         )
                         drawCircle(
                             color = activeColor,
-                            radius = 3.5.dp.toPx(),
+                            radius = if (isInspecting) 3.8.dp.toPx() else 3.5.dp.toPx(),
                             center = Offset(curX, curY),
                         )
                     }
@@ -1310,13 +1578,27 @@ private fun BarometricPressureChartBlock(
     activeGlobalHourIndex: Int?,
     timeZoneId: String,
     use24Hour: Boolean,
-    onSelectHour: ((Int) -> Unit)?,
+    onScrubHour: ((Int?) -> Unit)?,
+    onScrubActiveChange: (Boolean) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val textMeasurer = rememberTextMeasurer()
-    val currentOnSelectHour by rememberUpdatedState(onSelectHour)
+    val currentActiveGlobalHourIndex by rememberUpdatedState(activeGlobalHourIndex)
+    val currentOnScrubHour by rememberUpdatedState(onScrubHour)
+    val currentOnScrubActiveChange by rememberUpdatedState(onScrubActiveChange)
+    val isDraggingRef = remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isDraggingRef.value) {
+                isDraggingRef.value = false
+                currentOnScrubActiveChange(false)
+            }
+        }
+    }
 
     val points = remember(history.points) {
         history.points.filter { it.medianHpa.isFinite() }
@@ -1466,45 +1748,81 @@ private fun BarometricPressureChartBlock(
                 .fillMaxWidth()
                 .height(92.dp * density.fontScale.coerceIn(1f, 1.3f))
                 .pointerInput(Unit) {
-                    fun selectAt(xPx: Float) {
-                        val cb = currentOnSelectHour ?: return
+                    fun hourAt(xPx: Float): Int? {
                         val pts = currentPoints
-                        if (pts.isEmpty()) return
+                        if (pts.isEmpty()) return null
                         val bounds = chartPlotBounds(size.width.toFloat(), currentAxisWidthPx, currentPadRightPx, currentIsRtl)
-                        val idx = chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, pts.size, currentIsRtl) ?: return
-                        cb(pts[idx].hourIndex)
+                        val idx = chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, pts.size, currentIsRtl) ?: return null
+                        return pts[idx].hourIndex
                     }
 
-                    detectTapGestures { offset -> selectAt(offset.x) }
+                    detectTapGestures { offset ->
+                        val cb = currentOnScrubHour ?: return@detectTapGestures
+                        val tapped = hourAt(offset.x) ?: return@detectTapGestures
+                        val next = resolveTapScrubHour(currentActiveGlobalHourIndex, tapped)
+                        if (next != null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        cb(next)
+                    }
                 }
                 .pointerInput(Unit) {
-                    fun selectAt(xPx: Float) {
-                        val cb = currentOnSelectHour ?: return
+                    fun hourAt(xPx: Float): Int? {
                         val pts = currentPoints
-                        if (pts.isEmpty()) return
+                        if (pts.isEmpty()) return null
                         val bounds = chartPlotBounds(size.width.toFloat(), currentAxisWidthPx, currentPadRightPx, currentIsRtl)
-                        val idx = chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, pts.size, currentIsRtl) ?: return
-                        cb(pts[idx].hourIndex)
+                        val idx = chartScrubIndexForX(xPx, bounds.plotLeft, bounds.plotRight, pts.size, currentIsRtl) ?: return null
+                        return pts[idx].hourIndex
                     }
 
+                    var lastDraggedHour: Int? = null
                     detectHorizontalDragGestures(
-                        onDragStart = { offset -> selectAt(offset.x) },
+                        onDragStart = { offset ->
+                            val cb = currentOnScrubHour ?: return@detectHorizontalDragGestures
+                            val target = resolveDragScrubHour(hourAt(offset.x)) ?: return@detectHorizontalDragGestures
+                            isDraggingRef.value = true
+                            currentOnScrubActiveChange(true)
+                            lastDraggedHour = target
+                            if (target != currentActiveGlobalHourIndex) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            cb(target)
+                        },
                         onHorizontalDrag = { change, _ ->
-                            if (currentOnSelectHour == null || currentPoints.isEmpty()) return@detectHorizontalDragGestures
+                            val cb = currentOnScrubHour ?: return@detectHorizontalDragGestures
                             change.consume()
-                            selectAt(change.position.x)
+                            val target = resolveDragScrubHour(hourAt(change.position.x)) ?: return@detectHorizontalDragGestures
+                            if (target != lastDraggedHour) {
+                                lastDraggedHour = target
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                cb(target)
+                            }
+                        },
+                        onDragEnd = {
+                            if (isDraggingRef.value) {
+                                isDraggingRef.value = false
+                                lastDraggedHour = null
+                                currentOnScrubActiveChange(false)
+                            }
+                        },
+                        onDragCancel = {
+                            if (isDraggingRef.value) {
+                                isDraggingRef.value = false
+                                lastDraggedHour = null
+                                currentOnScrubActiveChange(false)
+                            }
                         },
                     )
                 }
                 .semantics {
                     contentDescription = spoken
                     stateDescription = activeStateDesc
-                    if (currentOnSelectHour != null && points.size > 1) {
-                        val actions = ArrayList<CustomAccessibilityAction>(2)
+                    if (currentOnScrubHour != null && points.size > 1) {
+                        val actions = ArrayList<CustomAccessibilityAction>(3)
                         if (activeIdx < points.lastIndex) {
                             actions.add(
                                 CustomAccessibilityAction("Next pressure hour") {
-                                    currentOnSelectHour?.invoke(points[(activeIdx + 1).coerceAtMost(points.lastIndex)].hourIndex)
+                                    currentOnScrubHour?.invoke(points[(activeIdx + 1).coerceAtMost(points.lastIndex)].hourIndex)
                                     true
                                 },
                             )
@@ -1512,7 +1830,15 @@ private fun BarometricPressureChartBlock(
                         if (activeIdx > 0) {
                             actions.add(
                                 CustomAccessibilityAction("Previous pressure hour") {
-                                    currentOnSelectHour?.invoke(points[(activeIdx - 1).coerceAtLeast(0)].hourIndex)
+                                    currentOnScrubHour?.invoke(points[(activeIdx - 1).coerceAtLeast(0)].hourIndex)
+                                    true
+                                },
+                            )
+                        }
+                        if (currentActiveGlobalHourIndex != null) {
+                            actions.add(
+                                CustomAccessibilityAction("Reset to now") {
+                                    currentOnScrubHour?.invoke(null)
                                     true
                                 },
                             )
@@ -1776,8 +2102,8 @@ private fun BarometricPressureChartBlock(
                             .clip(RoundedCornerShape(8.dp))
                             .background(tint.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
                             .border(0.75.dp, tint.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                            .clickable(enabled = onSelectHour != null, role = Role.Button) {
-                                onSelectHour?.invoke(marker.hourIndex)
+                            .clickable(enabled = onScrubHour != null, role = Role.Button) {
+                                onScrubHour?.invoke(resolveTapScrubHour(activeGlobalHourIndex, marker.hourIndex))
                             }
                             .semantics(mergeDescendants = true) {
                                 contentDescription = markerSpoken

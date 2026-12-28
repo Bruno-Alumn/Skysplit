@@ -84,6 +84,39 @@ import kotlinx.coroutines.launch
 private const val STALE_CACHE_MILLIS = 90L * 60L * 1000L
 
 /**
+ * Pure decision for linked scrubbing from global-hour charts (Solar Arc, 48h Pressure):
+ * - Never toggles off on repeated same-hour drag events (non-toggling).
+ * - Preserves the active day window when [targetGlobalHourIndex] lies within it.
+ * - Switches back to the default 48h horizon (`dayIndex = 0`) only when [currentSelectedDayIndex]
+ *   is non-zero and [targetGlobalHourIndex] falls outside [activeWindow].
+ */
+internal data class LinkedScrubDecision(
+    val switchToDefaultHorizon: Boolean,
+    val nextHourIndex: Int?,
+)
+
+internal fun resolveLinkedScrubDecision(
+    targetGlobalHourIndex: Int?,
+    currentSelectedDayIndex: Int,
+    activeWindow: HourlyWindow?,
+): LinkedScrubDecision {
+    if (targetGlobalHourIndex == null) {
+        return LinkedScrubDecision(
+            switchToDefaultHorizon = false,
+            nextHourIndex = null,
+        )
+    }
+    val sanitized = targetGlobalHourIndex.coerceAtLeast(0)
+    val inActiveWindow = activeWindow != null &&
+        sanitized >= activeWindow.startGlobalIndex &&
+        sanitized < activeWindow.startGlobalIndex + activeWindow.points.size
+    return LinkedScrubDecision(
+        switchToDefaultHorizon = currentSelectedDayIndex != 0 && !inActiveWindow,
+        nextHourIndex = sanitized,
+    )
+}
+
+/**
  * Signature Skysplit 2.0 Models / Forecast home experience.
  * Adapts seamlessly across compact portrait phones, landscape side-rail layouts,
  * unfolded/book-posture split screens, and tabletop foldables.
@@ -189,6 +222,7 @@ fun ModelsTab(
 
     val latestSelectedDayIndex by rememberUpdatedState(state.selectedDayIndex)
     val latestSelectedHourIndex by rememberUpdatedState(state.selectedHourIndex)
+    val latestWindow by rememberUpdatedState(window)
     val latestComparison by rememberUpdatedState(comparison)
     val latestSelectedMetric by rememberUpdatedState(state.selectedMetric)
     val latestSettings by rememberUpdatedState(state.settings)
@@ -221,6 +255,19 @@ fun ModelsTab(
         { globalIdx ->
             if (latestSelectedDayIndex != 0) actions.selectDay(0)
             actions.selectHour(if (latestSelectedHourIndex == globalIdx) null else globalIdx)
+        }
+    }
+    val onScrubGlobalHour: (Int?) -> Unit = remember(actions) {
+        { globalIdx ->
+            val decision = resolveLinkedScrubDecision(
+                targetGlobalHourIndex = globalIdx,
+                currentSelectedDayIndex = latestSelectedDayIndex,
+                activeWindow = latestWindow,
+            )
+            if (decision.switchToDefaultHorizon) {
+                actions.selectDay(0)
+            }
+            actions.selectHour(decision.nextHourIndex)
         }
     }
 
@@ -349,6 +396,7 @@ fun ModelsTab(
                         onOpenRadar = onOpenRadar,
                         onJumpToHour = onJumpToHour,
                         onToggleHour = onToggleHour,
+                        onScrubGlobalHour = onScrubGlobalHour,
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
@@ -376,6 +424,7 @@ fun ModelsTab(
                         onOpenRadar = onOpenRadar,
                         onJumpToHour = onJumpToHour,
                         onToggleHour = onToggleHour,
+                        onScrubGlobalHour = onScrubGlobalHour,
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
@@ -404,6 +453,7 @@ fun ModelsTab(
                         onOpenRadar = onOpenRadar,
                         onJumpToHour = onJumpToHour,
                         onToggleHour = onToggleHour,
+                        onScrubGlobalHour = onScrubGlobalHour,
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         bottomClearance = bottomChromeClearance,
@@ -448,6 +498,7 @@ private fun CompactModelsContent(
     onOpenRadar: () -> Unit,
     onJumpToHour: (Int) -> Unit,
     onToggleHour: (Int) -> Unit,
+    onScrubGlobalHour: (Int?) -> Unit,
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     bottomClearance: androidx.compose.ui.unit.Dp,
@@ -460,6 +511,7 @@ private fun CompactModelsContent(
         contentAlignment = Alignment.TopCenter,
     ) {
         LazyColumn(
+            userScrollEnabled = !isScrubbingActively,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 640.dp),
@@ -578,7 +630,8 @@ private fun CompactModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = callbacks.onSetAqiScale,
-                    onSelectHour = onToggleHour,
+                    onScrubHour = onScrubGlobalHour,
+                    onScrubActiveChange = onScrubActiveChange,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -661,6 +714,7 @@ private fun WideSplitModelsContent(
     onOpenRadar: () -> Unit,
     onJumpToHour: (Int) -> Unit,
     onToggleHour: (Int) -> Unit,
+    onScrubGlobalHour: (Int?) -> Unit,
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
@@ -679,7 +733,7 @@ private fun WideSplitModelsContent(
             modifier = Modifier
                 .weight(leftWeight)
                 .fillMaxHeight()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(rememberScrollState(), enabled = !isScrubbingActively)
                 .padding(start = 20.dp, end = 16.dp, top = 14.dp, bottom = 108.dp)
                 .navigationBarsPadding(),
         ) {
@@ -778,6 +832,7 @@ private fun WideSplitModelsContent(
 
         // Right pane: Insights + Rain Timeline + Days Ahead + Hourly Matrix
         LazyColumn(
+            userScrollEnabled = !isScrubbingActively,
             modifier = Modifier
                 .weight(rightWeight)
                 .fillMaxHeight(),
@@ -810,7 +865,8 @@ private fun WideSplitModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = callbacks.onSetAqiScale,
-                    onSelectHour = onToggleHour,
+                    onScrubHour = onScrubGlobalHour,
+                    onScrubActiveChange = onScrubActiveChange,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -889,6 +945,7 @@ private fun TabletopModelsContent(
     onOpenRadar: () -> Unit,
     onJumpToHour: (Int) -> Unit,
     onToggleHour: (Int) -> Unit,
+    onScrubGlobalHour: (Int?) -> Unit,
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
@@ -914,7 +971,7 @@ private fun TabletopModelsContent(
             Box(
                 modifier = Modifier
                     .weight(0.42f)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState(), enabled = !isScrubbingActively),
             ) {
                 ConsensusHero(
                     comparison = comparison,
@@ -935,7 +992,7 @@ private fun TabletopModelsContent(
             Column(
                 modifier = Modifier
                     .weight(0.58f)
-                    .verticalScroll(rememberScrollState()),
+                    .verticalScroll(rememberScrollState(), enabled = !isScrubbingActively),
             ) {
                 if (state.selectedDayIndex > 0) {
                     val selectedDay = comparison.days.getOrNull(state.selectedDayIndex)
@@ -974,6 +1031,7 @@ private fun TabletopModelsContent(
 
         // Bottom half below hinge: Thumb controls + Insights + Days Ahead + Matrix
         LazyColumn(
+            userScrollEnabled = !isScrubbingActively,
             modifier = Modifier
                 .weight(bottomWeight)
                 .fillMaxWidth(),
@@ -1042,7 +1100,8 @@ private fun TabletopModelsContent(
                     use24Hour = use24Hour,
                     airQuality = state.airQuality,
                     onSetAqiScale = callbacks.onSetAqiScale,
-                    onSelectHour = onToggleHour,
+                    onScrubHour = onScrubGlobalHour,
+                    onScrubActiveChange = onScrubActiveChange,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
