@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1204,6 +1205,7 @@ private fun OfflineOrPartialBanner(
         if (failed.isEmpty()) "" else "${failed.joinToString(", ") { it.shortName }} unavailable"
     }
 
+    val isError = errorMessage != null
     val bannerText = when {
         errorMessage != null -> {
             val age = formatRelativeAge(comparison.lastUpdatedMillis, nowMillis)
@@ -1214,44 +1216,58 @@ private fun OfflineOrPartialBanner(
         else -> null
     } ?: return
 
-    FlowRow(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(bottom = 12.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(colors.wash)
-            .border(1.dp, colors.hairline, RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(4.dp),
-        itemVerticalAlignment = Alignment.CenterVertically,
+            .padding(bottom = 12.dp),
     ) {
-        Text(
-            text = bannerText,
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.softInk,
-            maxLines = 3,
-            overflow = TextOverflow.Ellipsis,
+        Row(
             modifier = Modifier
-                .padding(end = 8.dp)
-                .semantics { contentDescription = bannerText.replace(" · ", ", ") },
-        )
-        Box(
-            modifier = Modifier
-                .heightIn(min = 48.dp)
-                .widthIn(min = 48.dp)
-                .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onRetry)
-                .semantics { contentDescription = "Retry forecast refresh" }
-                .padding(horizontal = 10.dp),
-            contentAlignment = Alignment.Center,
+                .fillMaxWidth()
+                .padding(vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = stringResource(R.string.action_retry),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.5.dp)
+                        .clip(CircleShape)
+                        .background(if (isError) colors.danger else colors.caution),
+                )
+                Text(
+                    text = bannerText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.softInk,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.semantics { contentDescription = bannerText.replace(" · ", ", ") },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .widthIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onRetry)
+                    .semantics { contentDescription = "Retry forecast refresh" }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.action_retry),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                )
+            }
         }
+        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
     }
 }
 
@@ -1428,6 +1444,7 @@ private fun ModelsErrorState(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            AlertTriangleGlyph(color = colors.softInk, size = 30.dp)
             Text(
                 text = "Forecast unavailable",
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),

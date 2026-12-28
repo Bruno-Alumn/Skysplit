@@ -113,6 +113,10 @@ class MainActivity : ComponentActivity() {
         private const val DEBUG_EXTRA_DEMO_AEMET_INVALID: String = "skysplit_demo_aemet_invalid_key"
         private const val DEBUG_EXTRA_DEMO_SHARE_CARDS: String = "skysplit_demo_render_share_card"
         private const val DEBUG_EXTRA_DEMO_WIDGETS: String = "skysplit_demo_render_widgets"
+        private const val DEBUG_EXTRA_DEMO_OFFLINE: String = "skysplit_demo_offline"
+        private const val DEBUG_EXTRA_DEMO_OFFLINE_CACHED: String = "skysplit_demo_offline_cached"
+        private const val DEBUG_EXTRA_DEMO_EMPTY: String = "skysplit_demo_empty"
+        private const val DEBUG_EXTRA_DEMO_CITY_QUERY: String = "skysplit_demo_city_query"
 
         internal fun consumeDebugDemoConfig(intent: Intent?): DebugDemoLaunchConfig? {
             if (!BuildConfig.DEBUG || intent == null) return null
@@ -132,6 +136,10 @@ class MainActivity : ComponentActivity() {
             val aemetInvalid = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_AEMET_INVALID, false) }.getOrDefault(false)
             val renderShareCards = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_SHARE_CARDS, false) }.getOrDefault(false)
             val renderWidgets = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_WIDGETS, false) }.getOrDefault(false)
+            val offlineError = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_OFFLINE, false) }.getOrDefault(false)
+            val offlineCached = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_OFFLINE_CACHED, false) }.getOrDefault(false)
+            val emptyState = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EMPTY, false) }.getOrDefault(false)
+            val cityQuery = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_CITY_QUERY) }.getOrNull()
 
             val hasAny = seedAccuracy ||
                 scrubIndex != null ||
@@ -141,7 +149,11 @@ class MainActivity : ComponentActivity() {
                 !cityPreset.isNullOrBlank() ||
                 aemetInvalid ||
                 renderShareCards ||
-                renderWidgets
+                renderWidgets ||
+                offlineError ||
+                offlineCached ||
+                emptyState ||
+                !cityQuery.isNullOrBlank()
             if (!hasAny) return null
             return DebugDemoLaunchConfig(
                 seedAccuracy = seedAccuracy,
@@ -153,6 +165,10 @@ class MainActivity : ComponentActivity() {
                 aemetInvalidKey = aemetInvalid,
                 renderShareCards = renderShareCards,
                 renderWidgets = renderWidgets,
+                offlineError = offlineError,
+                offlineCached = offlineCached,
+                emptyState = emptyState,
+                cityQuery = cityQuery,
             )
         }
 

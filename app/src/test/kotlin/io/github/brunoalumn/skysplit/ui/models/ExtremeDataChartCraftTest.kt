@@ -772,4 +772,129 @@ class ExtremeDataChartCraftTest {
             assertTrue(seg.c2y in (segMin - 1e-3f)..(segMax + 1e-3f), "Control point c2y overshot: $seg")
         }
     }
+
+    @Test
+    fun `ShareCardRenderer formats integer hero temperature, day-anchored axis ticks, and editorial rain plus biggest-split footer`() {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            // Mon Dec 21 2026 04:00:00 UTC -> exact deterministic day-anchored ticks in UTC
+            val startEpoch = 1_797_825_600_000L
+            val city = City(id = "es-madrid", name = "Madrid", country = "Spain", countryCode = "ES", latitude = 40.42, longitude = -3.70, timeZoneId = "UTC")
+            val models = listOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.ICON, WeatherModel.MET_NORWAY)
+
+            // Build 48h dry series with hero median 7.5°C and biggest split of 10.3°C at hour 47
+            val dryHours = (0 until 48).map { i ->
+                val ep = startEpoch + i * hourMs
+                val med = if (i == 0) 7.5 else 10.0
+                val spread = if (i == 47) 10.3 else 1.4
+                val lo = med - spread / 2.0
+                val hi = med + spread / 2.0
+                HourlyConsensus(
+                    epochMillis = ep,
+                    temperatureC = MetricEnvelope(med, lo, hi, spread, count = 4),
+                    windSpeedMs = MetricEnvelope(5.0, 4.0, 6.0, 2.0, count = 4),
+                    precipitationMm = MetricEnvelope(0.0, 0.0, 0.0, 0.0, count = 4),
+                    agreement = AgreementLevel.MEDIUM,
+                    modelValues = mapOf(
+                        WeatherModel.ECMWF to ForecastPoint(ep, temperatureC = hi, windSpeedMs = 6.0, precipitationMm = 0.0),
+                        WeatherModel.GFS to ForecastPoint(ep, temperatureC = lo, windSpeedMs = 4.0, precipitationMm = 0.0),
+                        WeatherModel.ICON to ForecastPoint(ep, temperatureC = med, windSpeedMs = 5.0, precipitationMm = 0.0),
+                        WeatherModel.MET_NORWAY to ForecastPoint(ep, temperatureC = med, windSpeedMs = 5.0, precipitationMm = 0.0),
+                    ),
+                )
+            }
+            val split47 = io.github.brunoalumn.skysplit.core.model.BiggestSplit(
+                epochMillis = dryHours[47].epochMillis,
+                metric = MetricKind.TEMP,
+                highestModel = WeatherModel.ECMWF,
+                highestValue = 15.15,
+                lowestModel = WeatherModel.GFS,
+                lowestValue = 4.85,
+                spread = 10.3,
+            )
+            val dryComp = ComparisonData(
+                city = city,
+                models = models,
+                forecasts = emptyMap(),
+                hourly = dryHours,
+                days = emptyList(),
+                rainTimeline = null,
+                biggestSplit = split47,
+                outdoorWindow = null,
+                summaryHeadline = "Moderate model spread",
+                lastUpdatedMillis = startEpoch,
+            )
+
+            // 1. Rounded integer hero temperature (8° instead of 7.5° in °C; 46° in °F)
+            assertEquals("8°", ShareCardRenderer.formatPosterHeroValue(dryComp, MetricKind.TEMP, AppSettings(tempUnit = TempUnit.CELSIUS)))
+            assertEquals("46°", ShareCardRenderer.formatPosterHeroValue(dryComp, MetricKind.TEMP, AppSettings(tempUnit = TempUnit.FAHRENHEIT)))
+            assertEquals("18 km/h", ShareCardRenderer.formatPosterHeroValue(dryComp, MetricKind.WIND, AppSettings(windUnit = WindUnit.KMH)))
+            assertEquals("--°", ShareCardRenderer.formatPosterHeroValue(dryComp.copy(hourly = emptyList()), MetricKind.TEMP, AppSettings()))
+
+            // 2. Day-anchored X-axis ticks on 48h window (`Now`, `Mon 16`, `Tue 04`, `Tue 15`, `Wed 03`)
+            val epochs48 = LongArray(48) { dryHours[it].epochMillis }
+            val ticks24h = ShareCardRenderer.buildPosterAxisTicks(epochs48, selectedDayIndex = 0, timeZoneId = "UTC", use24Hour = true)
+            assertEquals(5, ticks24h.size)
+            assertEquals("Now", ticks24h[0].label)
+            assertEquals(0, ticks24h[0].index)
+            assertEquals(47, ticks24h.last().index)
+            assertEquals("Mon 16", ticks24h[1].label)
+            assertEquals("Tue 04", ticks24h[2].label)
+            assertEquals("Tue 15", ticks24h[3].label)
+            assertEquals("Wed 03", ticks24h[4].label)
+
+            val ticks12h = ShareCardRenderer.buildPosterAxisTicks(epochs48, selectedDayIndex = 0, timeZoneId = "UTC", use24Hour = false)
+            assertEquals(5, ticks12h.size)
+            assertEquals("Now", ticks12h[0].label)
+            assertEquals("Mon 4p", ticks12h[1].label)
+            assertEquals("Wed 3a", ticks12h[4].label)
+
+            // Single-day selection uses clock times (no "Now")
+            val epochs24 = LongArray(24) { startEpoch + it * hourMs }
+            val singleDayTicks = ShareCardRenderer.buildPosterAxisTicks(epochs24, selectedDayIndex = 1, timeZoneId = "UTC", use24Hour = true)
+            assertEquals(4, singleDayTicks.size)
+            assertEquals("04:00", singleDayTicks[0].label)
+            assertEquals("03:00", singleDayTicks.last().label)
+
+            // 0-hour and 1-hour edge cases
+            assertTrue(ShareCardRenderer.buildPosterAxisTicks(LongArray(0), 0, "UTC", true).isEmpty())
+            val oneTick = ShareCardRenderer.buildPosterAxisTicks(longArrayOf(startEpoch), 0, "UTC", true)
+            assertEquals(listOf(ShareCardRenderer.PosterAxisTick(0, "Now")), oneTick)
+
+            // 3. Editorial rain + biggest-split footer (replaces generic "Moderate model spread")
+            val dryFooter = ShareCardRenderer.buildPosterFooter(dryComp, MetricKind.TEMP, AppSettings(), use24Hour = true)
+            assertEquals("Dry outlook (12 h) · Biggest split Wed 03:00 · 10.3°", dryFooter)
+
+            // Majority rain outlook (3/4 models see rain within 12 h)
+            val rainyHours = dryHours.mapIndexed { i, h ->
+                if (i == 3) {
+                    h.copy(
+                        modelValues = mapOf(
+                            WeatherModel.ECMWF to ForecastPoint(h.epochMillis, temperatureC = 10.0, precipitationMm = 1.6),
+                            WeatherModel.GFS to ForecastPoint(h.epochMillis, temperatureC = 9.0, precipitationMm = 0.8),
+                            WeatherModel.ICON to ForecastPoint(h.epochMillis, temperatureC = 10.0, precipitationMm = 2.1),
+                            WeatherModel.MET_NORWAY to ForecastPoint(h.epochMillis, temperatureC = 10.0, precipitationMm = 0.0),
+                        ),
+                    )
+                } else {
+                    h
+                }
+            }
+            val rainyComp = dryComp.copy(hourly = rainyHours)
+            val rainyFooter = ShareCardRenderer.buildPosterFooter(rainyComp, MetricKind.TEMP, AppSettings(), use24Hour = true)
+            assertEquals("3/4 models see rain (12 h) · Biggest split Wed 03:00 · 10.3°", rainyFooter)
+
+            // Empty hourly fallback uses model count & provider list
+            val emptyFooter = ShareCardRenderer.buildPosterFooter(
+                dryComp.copy(hourly = emptyList(), biggestSplit = null, models = listOf(WeatherModel.ECMWF, WeatherModel.AEMET)),
+                MetricKind.TEMP,
+                AppSettings(),
+                use24Hour = true,
+            )
+            assertEquals("2 weather models · Open-Meteo, MET Norway & AEMET", emptyFooter)
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
 }

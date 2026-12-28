@@ -387,7 +387,7 @@ fun SettingsSheet(
 
                 SettingsToggleRow(
                     title = "Alert when models disagree",
-                    subtitle = "Notifies when rain, gusts, or temperature spread cross your thresholds",
+                    subtitle = "Rain, gusts, or temperature spread alerts",
                     checked = settings.divergenceAlertsEnabled,
                     onCheckedChange = onDivergenceToggle,
                 )
@@ -410,7 +410,7 @@ fun SettingsSheet(
 
                     SettingsToggleRow(
                         title = "Rain starting within 2 h",
-                        subtitle = "Heads-up when models see rain beginning soon",
+                        subtitle = "Consensus rain onset within 2 hours",
                         checked = settings.rainStartingAlertsEnabled,
                         onCheckedChange = onSetRainStartingAlerts,
                     )
@@ -1373,7 +1373,7 @@ private fun CacheDiagnosticsSection(
     val colors = LocalSkysplitColors.current
     val summaryText = remember(diagnostics) {
         if (diagnostics == null) {
-            "Tap to inspect model freshness & cache"
+            "Model freshness & local storage"
         } else {
             val totalModels = diagnostics.modelEntries.size
             val fresh = diagnostics.freshModelCount

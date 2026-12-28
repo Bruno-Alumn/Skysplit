@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -48,8 +49,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -733,7 +737,22 @@ private fun AccuracyEditorialHeader(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * Computes subtle leading/trailing edge-fade opacities for the single-row Accuracy metric tab strip.
+ * Returns `(0f, 0f)` whenever all 4 tabs fit without horizontal scrolling.
+ */
+internal fun accuracyTabEdgeFadeAlphas(
+    scrollValue: Int,
+    maxScrollValue: Int,
+    fadeRampPx: Float = 24f,
+): Pair<Float, Float> {
+    if (maxScrollValue <= 0 || fadeRampPx <= 0f) return 0f to 0f
+    val clamped = scrollValue.coerceIn(0, maxScrollValue)
+    val startAlpha = (clamped / fadeRampPx).coerceIn(0f, 1f)
+    val endAlpha = ((maxScrollValue - clamped) / fadeRampPx).coerceIn(0f, 1f)
+    return startAlpha to endAlpha
+}
+
 @Composable
 private fun AccuracyMetricTabs(
     selectedMetric: AccuracyMetric,
@@ -741,43 +760,98 @@ private fun AccuracyMetricTabs(
     compactHorizontalPadding: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
-    val tabPadX = if (compactHorizontalPadding) 9.dp else 12.dp
+    val density = LocalDensity.current
+    val scrollState = rememberScrollState()
+    val tabPadX = when {
+        compactHorizontalPadding -> 9.dp
+        density.fontScale >= 1.5f -> 10.dp
+        else -> 12.dp
+    }
     Column {
-        FlowRow(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(if (compactHorizontalPadding) 2.dp else 4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .drawWithContent {
+                    drawContent()
+                    val (startAlpha, endAlpha) = accuracyTabEdgeFadeAlphas(
+                        scrollValue = scrollState.value,
+                        maxScrollValue = scrollState.maxValue,
+                    )
+                    val fadeW = 24.dp.toPx().coerceAtMost(size.width * 0.25f)
+                    val isRtl = layoutDirection == LayoutDirection.Rtl
+                    if (startAlpha > 0.01f) {
+                        val leftX = if (isRtl) size.width - fadeW else 0f
+                        val startColors = if (isRtl) {
+                            listOf(Color.Transparent, colors.paper.copy(alpha = startAlpha))
+                        } else {
+                            listOf(colors.paper.copy(alpha = startAlpha), Color.Transparent)
+                        }
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = startColors,
+                                startX = leftX,
+                                endX = leftX + fadeW,
+                            ),
+                            topLeft = Offset(leftX, 0f),
+                            size = Size(fadeW, size.height),
+                        )
+                    }
+                    if (endAlpha > 0.01f) {
+                        val leftX = if (isRtl) 0f else size.width - fadeW
+                        val endColors = if (isRtl) {
+                            listOf(colors.paper.copy(alpha = endAlpha), Color.Transparent)
+                        } else {
+                            listOf(Color.Transparent, colors.paper.copy(alpha = endAlpha))
+                        }
+                        drawRect(
+                            brush = Brush.horizontalGradient(
+                                colors = endColors,
+                                startX = leftX,
+                                endX = leftX + fadeW,
+                            ),
+                            topLeft = Offset(leftX, 0f),
+                            size = Size(fadeW, size.height),
+                        )
+                    }
+                },
         ) {
-            AccuracyMetric.entries.forEach { metric ->
-                val isSelected = metric == selectedMetric
-                Column(
-                    modifier = Modifier
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .semantics { selected = isSelected }
-                        .clickable(role = Role.Tab) { onSelectMetric(metric) }
-                        .padding(horizontal = tabPadX, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Text(
-                        text = metric.label,
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                        ),
-                        color = if (isSelected) colors.ink else colors.softInk,
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Box(
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState)
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(if (compactHorizontalPadding) 2.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AccuracyMetric.entries.forEach { metric ->
+                    val isSelected = metric == selectedMetric
+                    Column(
                         modifier = Modifier
-                            .size(width = 24.dp, height = 2.dp)
-                            .clip(CircleShape)
-                            .background(if (isSelected) colors.ink else Color.Transparent),
-                    )
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .semantics { selected = isSelected }
+                            .clickable(role = Role.Tab) { onSelectMetric(metric) }
+                            .padding(horizontal = tabPadX, vertical = 10.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = metric.label,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            ),
+                            color = if (isSelected) colors.ink else colors.softInk,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(width = 24.dp, height = 2.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) colors.ink else Color.Transparent),
+                        )
+                    }
                 }
             }
         }
@@ -803,9 +877,27 @@ private fun AccuracyWarmingCard(
             .padding(vertical = 4.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (!hasActiveCity) {
+            Text(
+                text = "Choose a city to track accuracy",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = "Skysplit verifies each model against observed weather at 6 h, 12 h, and 24 h lead times.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.softInk,
+            )
+            return@Column
+        }
+
         Text(
             text = "Learning accuracy · $checksCompleted/$MIN_CHECKS_FOR_RANKING checks",
-            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
             color = colors.ink,
             modifier = Modifier.semantics {
                 heading()
@@ -859,7 +951,7 @@ private fun AccuracyWarmingCard(
                 details.forEach { detail ->
                     Text(
                         text = detail,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = colors.ink,
                         maxLines = 1,
                         softWrap = false,
@@ -871,25 +963,23 @@ private fun AccuracyWarmingCard(
         Box(
             modifier = Modifier
                 .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clickable(enabled = hasActiveCity, role = Role.Button, onClick = onVerifyNow),
+                .clickable(role = Role.Button, onClick = onVerifyNow)
+                .semantics { contentDescription = "Verify forecast accuracy now" },
             contentAlignment = Alignment.CenterStart,
         ) {
-            Box(
+            Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(if (hasActiveCity) colors.wash else Color.Transparent)
-                    .border(
-                        width = 1.dp,
-                        color = if (hasActiveCity) colors.strongLine else colors.hairline,
-                        shape = CircleShape,
-                    )
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                contentAlignment = Alignment.Center,
+                    .background(colors.wash)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                RefreshGlyph(color = colors.softInk, size = 13.dp)
                 Text(
-                    text = if (hasActiveCity) "Verify now" else "Select a city first",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (hasActiveCity) colors.ink else colors.softInk,
+                    text = "Verify now",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
                 )
             }
         }

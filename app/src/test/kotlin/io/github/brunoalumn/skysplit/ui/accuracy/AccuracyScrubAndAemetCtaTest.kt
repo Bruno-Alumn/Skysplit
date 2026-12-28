@@ -9,6 +9,7 @@ import io.github.brunoalumn.skysplit.data.DebugDemoSeeding
 import io.github.brunoalumn.skysplit.ui.models.AemetInlineCtaState
 import io.github.brunoalumn.skysplit.ui.models.isAemetInvalidKeyError
 import io.github.brunoalumn.skysplit.ui.models.resolveAemetInlineCtaState
+import io.github.brunoalumn.skysplit.ui.models.shouldStackAemetInlineCta
 import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
 import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
 import io.github.brunoalumn.skysplit.ui.shell.resolveWindowPosture
@@ -253,5 +254,32 @@ class AccuracyScrubAndAemetCtaTest {
         val bookWeights = resolveAccuracySplitWeights(book)
         assertTrue(bookWeights.leftWeight in 0.42f..0.54f)
         assertEquals(1f, bookWeights.leftWeight + bookWeights.rightWeight, 1e-4f)
+    }
+
+    @Test
+    fun `accuracyTabEdgeFadeAlphas and shouldStackAemetInlineCta handle 2x font-scale edge cases cleanly`() {
+        // No overflow -> zero fade on both ends
+        assertEquals(0f to 0f, accuracyTabEdgeFadeAlphas(scrollValue = 0, maxScrollValue = 0))
+        assertEquals(0f to 0f, accuracyTabEdgeFadeAlphas(scrollValue = 10, maxScrollValue = -4))
+
+        // At start of overflow -> end fade only
+        assertEquals(0f to 1f, accuracyTabEdgeFadeAlphas(scrollValue = 0, maxScrollValue = 120))
+        // In middle of overflow -> both edge fades active
+        assertEquals(1f to 1f, accuracyTabEdgeFadeAlphas(scrollValue = 60, maxScrollValue = 120))
+        // At end of overflow -> start fade only
+        assertEquals(1f to 0f, accuracyTabEdgeFadeAlphas(scrollValue = 120, maxScrollValue = 120))
+        // Partial ramp near leading edge
+        val (partialStart, partialEnd) = accuracyTabEdgeFadeAlphas(scrollValue = 12, maxScrollValue = 120, fadeRampPx = 24f)
+        assertEquals(0.5f, partialStart, 1e-4f)
+        assertEquals(1f, partialEnd, 1e-4f)
+
+        // Spain AEMET CTA stacks onto 2 crisp lines strictly at >= 1.5x font scale
+        assertFalse(shouldStackAemetInlineCta(1.0f))
+        assertFalse(shouldStackAemetInlineCta(1.35f))
+        assertFalse(shouldStackAemetInlineCta(1.49f))
+        assertFalse(shouldStackAemetInlineCta(Float.NaN))
+        assertTrue(shouldStackAemetInlineCta(1.5f))
+        assertTrue(shouldStackAemetInlineCta(1.75f))
+        assertTrue(shouldStackAemetInlineCta(2.0f))
     }
 }

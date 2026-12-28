@@ -1825,40 +1825,57 @@ private fun RadarErrorInline(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val buttonBg = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = message,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.danger,
-            modifier = Modifier
-                .padding(end = 12.dp)
-                .semantics { contentDescription = message.replace(" · ", ", ") },
-        )
         Row(
             modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(CircleShape)
-                .border(1.dp, colors.strongLine, CircleShape)
-                .clickable(role = Role.Button, onClick = onRetry)
-                .semantics(mergeDescendants = true) { contentDescription = "Retry loading radar" }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(end = 10.dp)
+                .semantics(mergeDescendants = true) { contentDescription = message.replace(" · ", ", ") },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RefreshGlyph(
-                color = colors.ink,
-                size = 16.dp,
+            Box(
+                modifier = Modifier
+                    .size(6.5.dp)
+                    .clip(CircleShape)
+                    .background(colors.danger),
             )
             Text(
-                text = "Retry",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
+                text = message,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.danger,
             )
+        }
+        Box(
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(role = Role.Button, onClick = onRetry)
+                .semantics(mergeDescendants = true) { contentDescription = "Retry loading radar" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(buttonBg)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RefreshGlyph(
+                    color = colors.ink,
+                    size = 14.dp,
+                )
+                Text(
+                    text = "Retry",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                )
+            }
         }
     }
 }
@@ -1870,40 +1887,59 @@ private fun RadarStaleInline(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val buttonBg = colors.ink.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
     FlowRow(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = "Radar frames expired · showing last loaded",
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.caution,
-            modifier = Modifier
-                .padding(end = 12.dp)
-                .semantics { contentDescription = "Radar frames expired, showing last loaded" },
-        )
         Row(
             modifier = Modifier
-                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                .clip(CircleShape)
-                .border(1.dp, colors.strongLine, CircleShape)
-                .clickable(role = Role.Button, onClick = onRefresh)
-                .semantics(mergeDescendants = true) { contentDescription = "Refresh expired radar frames" }
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(end = 10.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Radar frames expired, showing last loaded"
+                },
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            RefreshGlyph(
-                color = colors.ink,
-                size = 16.dp,
+            Box(
+                modifier = Modifier
+                    .size(6.5.dp)
+                    .clip(CircleShape)
+                    .background(colors.caution),
             )
             Text(
-                text = "Refresh",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = colors.ink,
+                text = "Radar frames expired · showing last loaded",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.caution,
             )
+        }
+        Box(
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(role = Role.Button, onClick = onRefresh)
+                .semantics(mergeDescendants = true) { contentDescription = "Refresh expired radar frames" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(buttonBg)
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RefreshGlyph(
+                    color = colors.ink,
+                    size = 14.dp,
+                )
+                Text(
+                    text = "Refresh",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                )
+            }
         }
     }
 }

@@ -15,6 +15,7 @@ import androidx.core.content.FileProvider
 import androidx.core.content.res.ResourcesCompat
 import androidx.core.graphics.createBitmap
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.engine.MonotoneHermiteSpline
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -31,6 +32,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Offscreen editorial poster renderer for sharing a crisp Skysplit multi-model comparison PNG
@@ -207,11 +209,11 @@ object ShareCardRenderer {
             }
         }
 
-        val heroValue = current?.envelopeFor(metric)?.median?.takeIf { it.isFinite() }
-            ?.let { formatMetricValue(it, metric, settings) }
-            ?: current?.temperatureC?.median?.takeIf { it.isFinite() }
-                ?.let { formatTemperature(it, settings.tempUnit) }
-            ?: "--°"
+        val heroValue = formatPosterHeroValue(
+            comparison = comparison,
+            metric = metric,
+            settings = settings,
+        )
         val maxHeroWidth = (rightColumnLeft - pad - 24f).coerceAtLeast(220f)
         inkPaint.typeface = lightTypeface
         inkPaint.textSize = 136f
@@ -233,6 +235,7 @@ object ShareCardRenderer {
             settings = settings,
             colors = colors,
             typeface = baseTypeface,
+            emphasisTypeface = mediumTypeface,
             use24Hour = use24Hour,
         )
 
@@ -284,22 +287,151 @@ object ShareCardRenderer {
             canvas.drawText(ellipsizeToWidth(model.displayName, inkPaint, maxNameW), x + 34f, y, inkPaint)
         }
 
-        // Footer insights (clock-aware)
+        // Editorial rain outlook + biggest-split footer (1:1 parity with macOS & iOS Share Cards)
         canvas.drawLine(pad, 1218f, WIDTH - pad, 1218f, linePaint)
-        softPaint.textSize = 26f
-        val headline = formatComparisonHeadline(comparison, use24Hour)
+        softPaint.textSize = 25f
+        val footerRaw = buildPosterFooter(
+            comparison = comparison,
+            metric = metric,
+            settings = settings,
+            use24Hour = use24Hour,
+        )
+        val fittedFooter = ellipsizeToWidth(footerRaw, softPaint, WIDTH - pad * 2f)
+        canvas.drawText(fittedFooter, pad, 1274f, softPaint)
+
+        return bitmap
+    }
+
+    internal data class PosterAxisTick(
+        val index: Int,
+        val label: String,
+    )
+
+    /**
+     * Formats the hero consensus figure for the Share Card header, rounding Temperature to an
+     * integer degree (`8°` instead of `7.5°`) for 1:1 parity with macOS & iOS Share Cards.
+     */
+    internal fun formatPosterHeroValue(
+        comparison: ComparisonData,
+        metric: MetricKind,
+        settings: AppSettings,
+    ): String {
+        val current = comparison.current
+        if (metric == MetricKind.TEMP) {
+            val median = current?.temperatureC?.median?.takeIf { it.isFinite() } ?: return "--°"
+            return formatTemperature(median, settings.tempUnit, decimals = 0)
+        }
+        val activeMedian = current?.envelopeFor(metric)?.median?.takeIf { it.isFinite() }
+        if (activeMedian != null) {
+            return formatMetricValue(activeMedian, metric, settings)
+        }
+        return current?.temperatureC?.median?.takeIf { it.isFinite() }
+            ?.let { formatTemperature(it, settings.tempUnit, decimals = 0) }
+            ?: "--°"
+    }
+
+    /**
+     * Builds day-anchored X-axis ticks (`Now`, `Mon 16`, `Tue 04`, `Tue 15`, `Wed 03`) on multi-day
+     * 48h horizons, or clean clock ticks on single-day views (1:1 parity with macOS & iOS).
+     */
+    internal fun buildPosterAxisTicks(
+        epochMillis: LongArray,
+        selectedDayIndex: Int,
+        timeZoneId: String,
+        use24Hour: Boolean,
+    ): List<PosterAxisTick> {
+        val n = epochMillis.size
+        if (n == 0) return emptyList()
+        val last = n - 1
+        if (last == 0) {
+            val label = if (selectedDayIndex == 0) {
+                "Now"
+            } else {
+                formatClockTime(epochMillis[0], timeZoneId, use24Hour)
+            }
+            return listOf(PosterAxisTick(index = 0, label = label))
+        }
+        val stepCount = if (last >= 36) 4 else 3
+        val indices = ArrayList<Int>(stepCount + 1)
+        for (s in 0..stepCount) {
+            val idx = ((last * s).toDouble() / stepCount.toDouble()).roundToInt().coerceIn(0, last)
+            if (indices.lastOrNull() != idx) {
+                indices.add(idx)
+            }
+        }
+        return indices.map { idx ->
+            val label = when {
+                idx == 0 && selectedDayIndex == 0 -> "Now"
+                selectedDayIndex > 0 -> formatClockTime(epochMillis[idx], timeZoneId, use24Hour)
+                else -> "${formatWeekday(epochMillis[idx], timeZoneId, short = true)} ${formatHourShort(epochMillis[idx], timeZoneId, use24Hour)}"
+            }
+            PosterAxisTick(index = idx, label = label)
+        }
+    }
+
+    /**
+     * Builds the editorial rain-outlook + biggest-split Share Card footer:
+     * `"Dry outlook (12 h) · Biggest split Wed 03:00 · 10.3°"` or
+     * `"4/6 models see rain (12 h) · Biggest split Wed 03:00 · 10.3°"`,
+     * matching macOS & iOS Share Cards 1:1.
+     */
+    internal fun buildPosterFooter(
+        comparison: ComparisonData,
+        metric: MetricKind,
+        settings: AppSettings,
+        use24Hour: Boolean,
+    ): String {
+        val parts = ArrayList<String>(2)
+
+        val lookahead = minOf(comparison.hourly.size, ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS)
+        if (lookahead > 0 && comparison.models.isNotEmpty()) {
+            var rainyModels = 0
+            var totalRainReporting = 0
+            for (model in comparison.models) {
+                var hasRainData = false
+                var seesRain = false
+                for (h in 0 until lookahead) {
+                    val amt = comparison.hourly[h].modelValues[model]?.effectiveRainMm ?: continue
+                    hasRainData = true
+                    if (ConsensusEngine.isRain(amt)) {
+                        seesRain = true
+                        break
+                    }
+                }
+                if (hasRainData) {
+                    totalRainReporting++
+                    if (seesRain) rainyModels++
+                }
+            }
+            if (totalRainReporting > 0) {
+                val isRainExpected = rainyModels > 0 && rainyModels * 2 >= totalRainReporting
+                if (isRainExpected) {
+                    parts.add(Formatters.formatModelRainRatio(rainyModels, totalRainReporting, "rain (12 h)"))
+                } else {
+                    parts.add("Dry outlook (12 h)")
+                }
+            }
+        }
+
+        val split = comparison.biggestSplit
+            ?.takeIf { it.metric == metric && it.spread.isFinite() }
+            ?: if (comparison.models.size >= 2) ConsensusEngine.biggestSplit(comparison, metric) else null
+        if (split != null && split.spread.isFinite()) {
+            val splitTime = formatDayAndTime(split.epochMillis, comparison.city.timeZoneId, use24Hour)
+            val splitDelta = formatSpread(split.spread, split.metric, settings)
+            parts.add("Biggest split $splitTime · $splitDelta")
+        }
+
+        if (parts.isNotEmpty()) {
+            return parts.joinToString(" · ")
+        }
+
         val providersNote = if (WeatherModel.AEMET in comparison.models) {
             "Open-Meteo, MET Norway & AEMET"
         } else {
             "Open-Meteo & MET Norway"
         }
-        val footerRaw = headline.ifBlank {
-            "${Formatters.formatCount(comparison.models.size, "weather model", "weather models")} · $providersNote"
-        }
-        val fittedFooter = ellipsizeToWidth(footerRaw, softPaint, WIDTH - pad * 2f)
-        canvas.drawText(fittedFooter, pad, 1274f, softPaint)
-
-        return bitmap
+        return "${Formatters.formatCount(comparison.models.size, "weather model", "weather models")} · $providersNote"
     }
 
     internal fun formatPosterTick(value: Double, decimals: Int, locale: Locale = Locale.getDefault()): String =
@@ -408,6 +540,7 @@ object ShareCardRenderer {
         settings: AppSettings,
         colors: SkysplitColors,
         typeface: Typeface,
+        emphasisTypeface: Typeface,
         use24Hour: Boolean,
     ) {
         val data = buildPosterChartData(comparison, metric, selectedDayIndex, settings)
@@ -630,7 +763,7 @@ object ShareCardRenderer {
             dotRadius = 7f,
         )
 
-        // Clean X-axis time ticks along the reserved bottom gutter
+        // Day-anchored X-axis time ticks along the reserved bottom gutter
         val xLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
             textSize = 22f
@@ -638,32 +771,29 @@ object ShareCardRenderer {
             fontFeatureSettings = "tnum"
         }
         val tzId = comparison.city.timeZoneId
-        val tickIndices = if (n >= 4) {
-            listOf(0, n / 3, (2 * n) / 3, n - 1).distinct()
-        } else if (n >= 2) {
-            listOf(0, n - 1)
-        } else {
-            listOf(0)
-        }
+        val ticks = buildPosterAxisTicks(
+            epochMillis = data.epochMillis,
+            selectedDayIndex = selectedDayIndex,
+            timeZoneId = tzId,
+            use24Hour = use24Hour,
+        )
         val xBaselineY = rect.bottom - 2f
-        tickIndices.forEachIndexed { pos, idx ->
-            val label = if (selectedDayIndex == 0 && idx == 0) {
-                "Now"
-            } else {
-                formatClockTime(data.epochMillis[idx], tzId, use24Hour)
-            }
-            val cx = xFor(idx)
+        ticks.forEachIndexed { pos, tick ->
+            xLabelPaint.typeface = if (pos == 0) emphasisTypeface else typeface
+            val cx = xFor(tick.index)
             xLabelPaint.textAlign = when {
+                ticks.size == 1 -> Paint.Align.CENTER
                 pos == 0 -> Paint.Align.LEFT
-                pos == tickIndices.lastIndex -> Paint.Align.RIGHT
+                pos == ticks.lastIndex -> Paint.Align.RIGHT
                 else -> Paint.Align.CENTER
             }
             val drawX = when {
+                ticks.size == 1 -> plot.centerX()
                 pos == 0 -> plot.left
-                pos == tickIndices.lastIndex -> plot.right
+                pos == ticks.lastIndex -> plot.right
                 else -> cx
             }
-            canvas.drawText(label, drawX, xBaselineY, xLabelPaint)
+            canvas.drawText(tick.label, drawX, xBaselineY, xLabelPaint)
         }
     }
 

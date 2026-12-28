@@ -292,6 +292,7 @@ fun CitySheet(
 
             // Live search results
             if (state.citySearchQuery.isNotBlank()) {
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 SheetSectionLabel(text = "Search results")
 
                 when {
@@ -309,13 +310,25 @@ fun CitySheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(vertical = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = state.citySearchError,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.danger,
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.semantics(mergeDescendants = true) {},
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.5.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.danger),
+                                )
+                                Text(
+                                    text = state.citySearchError,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.danger,
+                                )
+                            }
                             MinimalOutlineButton(
                                 label = "Retry search",
                                 onClick = onRetrySearch,
@@ -409,14 +422,27 @@ fun CitySheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            if (useStackedGlance) {
+                                state.cityGlances[activeFallbackCity.id]?.let { glance ->
+                                    CityGlancePreview(
+                                        glance = glance,
+                                        timeZoneId = activeFallbackCity.timeZoneId,
+                                        tempUnit = tempUnit,
+                                        use24Hour = use24Hour,
+                                        alignEnd = false,
+                                    )
+                                }
+                            }
                         }
-                        state.cityGlances[activeFallbackCity.id]?.let { glance ->
-                            CityGlancePreview(
-                                glance = glance,
-                                timeZoneId = activeFallbackCity.timeZoneId,
-                                tempUnit = tempUnit,
-                                use24Hour = use24Hour,
-                            )
+                        if (!useStackedGlance) {
+                            state.cityGlances[activeFallbackCity.id]?.let { glance ->
+                                CityGlancePreview(
+                                    glance = glance,
+                                    timeZoneId = activeFallbackCity.timeZoneId,
+                                    tempUnit = tempUnit,
+                                    use24Hour = use24Hour,
+                                )
+                            }
                         }
                     }
                     HorizontalDivider(thickness = 1.dp, color = colors.hairline)
@@ -667,7 +693,7 @@ private fun CityGlancePreview(
     val (tempText, rainLabel, spreadLabel) = formatted
 
     Column(
-        modifier = Modifier.alpha(if (glance.isStale) 0.72f else 1f),
+        modifier = Modifier.alpha(if (glance.isStale) 0.82f else 1f),
         horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {

@@ -1314,6 +1314,59 @@ class SkysplitViewModel(
             "NONE" -> dismissSheet()
         }
 
+        if (config.offlineError) {
+            citySwitchJob?.cancel()
+            forecastRefreshJob?.cancel()
+            missingModelsJob?.cancel()
+            recomputeJob?.cancel()
+            radarRefreshJob?.cancel()
+            citySearchJob?.cancel()
+            _uiState.update { state ->
+                val demoQuery = config.cityQuery?.trim().orEmpty()
+                state.copy(
+                    isRefreshing = false,
+                    comparisonData = null,
+                    errorMessage = "No internet connection. Check your network and try again.",
+                    radarState = state.radarState.copy(
+                        isLoading = false,
+                        errorMessage = "Offline — radar tiles unavailable",
+                    ),
+                    citySearchQuery = if (demoQuery.isNotEmpty()) demoQuery else state.citySearchQuery,
+                    citySearchResults = if (demoQuery.isNotEmpty()) emptyList() else state.citySearchResults,
+                    isSearchingCities = false,
+                    citySearchError = if (demoQuery.isNotEmpty()) "Offline — unable to search cities" else state.citySearchError,
+                )
+            }
+        } else if (config.offlineCached) {
+            viewModelScope.launch {
+                repeat(20) {
+                    if (_uiState.value.comparisonData != null) return@repeat
+                    delay(250L)
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        isRefreshing = false,
+                        errorMessage = "Offline — showing cached forecast",
+                    )
+                }
+            }
+        } else if (config.emptyState) {
+            citySwitchJob?.cancel()
+            forecastRefreshJob?.cancel()
+            missingModelsJob?.cancel()
+            recomputeJob?.cancel()
+            _uiState.update { state ->
+                state.copy(
+                    isRefreshing = false,
+                    comparisonData = null,
+                    errorMessage = null,
+                    accuracySummary = null,
+                )
+            }
+        } else if (!config.cityQuery.isNullOrBlank()) {
+            updateCitySearchQuery(config.cityQuery)
+        }
+
         if (config.renderShareCards) {
             viewModelScope.launch(Dispatchers.IO) {
                 repeat(30) {

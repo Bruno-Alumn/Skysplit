@@ -368,9 +368,14 @@ private fun IdleConsensusHero(
                     onClear = { onToggleFocusedModel(focusedModel) },
                 )
             }
+            val stripToCtaSpacing = when {
+                aemetCtaState == null -> 0.dp
+                shouldStackAemetInlineCta(density.fontScale) -> 2.dp
+                else -> (-16).dp
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(if (aemetCtaState != null) (-16).dp else 0.dp),
+                verticalArrangement = Arrangement.spacedBy(stripToCtaSpacing),
             ) {
                 ModelValuesStrip(
                     comparison = comparison,
@@ -397,8 +402,16 @@ private fun IdleConsensusHero(
 }
 
 /**
- * Calm, borderless single-line inline Spain AEMET key CTA positioned directly beneath [ModelValuesStrip].
- * Uses an invisible >= 48dp touch target with zero promo boxes, fills, or alert banners.
+ * At `>= 1.5×` font scale, breaks the inline Spain AEMET prompt cleanly onto 2 structured lines
+ * (`AEMET 1 h Spain model` / `Set key…`) so it never truncates or leaves a dangling separator.
+ */
+internal fun shouldStackAemetInlineCta(fontScale: Float): Boolean =
+    fontScale.isFinite() && fontScale >= 1.5f
+
+/**
+ * Calm, borderless inline Spain AEMET key CTA positioned directly beneath [ModelValuesStrip].
+ * Uses an invisible >= 48dp touch target with zero promo boxes, fills, or alert banners, and
+ * wraps cleanly onto 2 lines at >= 1.5x font scale with zero ellipsis.
  */
 @Composable
 private fun AemetInlineKeyCta(
@@ -406,7 +419,11 @@ private fun AemetInlineKeyCta(
     onClick: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
+    val stackTwoLines = shouldStackAemetInlineCta(fontScale)
     val isInvalid = state == AemetInlineCtaState.INVALID_KEY
+    val leadCopy = if (isInvalid) "AEMET key rejected" else "AEMET 1 h Spain model"
+    val actionCopy = if (isInvalid) "Fix key…" else "Set key…"
     val spokenLabel = if (isInvalid) {
         "AEMET API key rejected. Fix key in Settings."
     } else {
@@ -415,13 +432,13 @@ private fun AemetInlineKeyCta(
     val annotated = remember(isInvalid, colors) {
         buildAnnotatedString {
             withStyle(SpanStyle(color = colors.softInk, fontWeight = FontWeight.Normal)) {
-                append(if (isInvalid) "AEMET key rejected " else "AEMET 1 h Spain model ")
+                append("$leadCopy ")
             }
             withStyle(SpanStyle(color = colors.softInk.copy(alpha = 0.6f))) {
                 append("· ")
             }
             withStyle(SpanStyle(color = colors.ink, fontWeight = FontWeight.SemiBold)) {
-                append(if (isInvalid) "Fix key…" else "Set key…")
+                append(actionCopy)
             }
         }
     }
@@ -433,21 +450,46 @@ private fun AemetInlineKeyCta(
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = spokenLabel
-            },
-        verticalAlignment = Alignment.CenterVertically,
+            }
+            .padding(vertical = if (stackTwoLines) 6.dp else 0.dp),
+        verticalAlignment = if (stackTwoLines) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        if (isInvalid) {
-            AlertTriangleGlyph(color = colors.caution, size = 13.dp)
-        } else {
-            KeyGlyph(color = colors.softInk, size = 13.dp)
+        Box(
+            modifier = Modifier.padding(top = if (stackTwoLines) 4.dp else 0.dp),
+        ) {
+            if (isInvalid) {
+                AlertTriangleGlyph(color = colors.caution, size = 13.dp)
+            } else {
+                KeyGlyph(color = colors.softInk, size = 13.dp)
+            }
         }
-        Text(
-            text = annotated,
-            style = MaterialTheme.typography.labelSmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (stackTwoLines) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = leadCopy,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.softInk,
+                    softWrap = true,
+                )
+                Text(
+                    text = actionCopy,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.ink,
+                    softWrap = true,
+                )
+            }
+        } else {
+            Text(
+                text = annotated,
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 2,
+                softWrap = true,
+            )
+        }
     }
 }
 
@@ -714,6 +756,7 @@ private fun ModelValuesStrip(
     onToggleFocusedModel: (WeatherModel) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     val hasFocus = focusedModel != null && focusedModel in comparison.models
     val itemFocusShape = RoundedCornerShape(7.dp)
     // Balance multi-row legend evenly so 5 models render 3+2 (not 4+1 orphan), 6 render 3+3, 7 render 4+3.
@@ -729,7 +772,7 @@ private fun ModelValuesStrip(
             .padding(vertical = 0.dp),
         maxItemsInEachRow = maxPerRow,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy((-14).dp),
+        verticalArrangement = Arrangement.spacedBy(if (fontScale >= 1.5f) (-4).dp else (-14).dp),
     ) {
         comparison.models.forEach { model ->
             key(model) {
