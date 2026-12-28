@@ -77,7 +77,9 @@ enum FocusDemoTarget: String, Hashable, Sendable {
     case modelLegendFirst
     case aemetKeyNotice
     case solarArc
+    case pressureToggle
     case pressureChart
+    case aqiScaleToggle
     case dailyRowFirst
     case dailyFocusChart
     case rainStrips

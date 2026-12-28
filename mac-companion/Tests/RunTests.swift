@@ -12658,5 +12658,90 @@ enum RunTests {
                 }
             }
         }
+
+        test("CityGlance.detailText formats rain times with non-breaking spaces and dry half-spreads") {
+            let utc = TimeZone(secondsFromGMT: 0)!
+            let base = Date(timeIntervalSince1970: 1_798_466_400) // 2026-12-28 14:00:00 UTC
+            let metricFmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let imperialFmt = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+
+            // Active rain now
+            let rainNow = CityGlance(
+                temperature: Envelope(median: 8.0, min: 7.0, max: 9.0, count: 5),
+                confidence: .medium,
+                rainOutlook: RainAgreement(rainyModels: 4, totalModels: 5),
+                rainStart: base,
+                symbolName: "cloud.rain.fill",
+                fetchedAt: base
+            )
+            let nowDetail = rainNow.detailText(timeZone: utc, uses24Hours: true, formatter: metricFmt, now: base)
+            expectEqual(nowDetail?.text, "Rain now")
+            expectEqual(nowDetail?.isRain, true)
+
+            // Future rain in 24h and 12h (verifying non-breaking spaces so 12h never wraps between Rain / hour / PM)
+            let rainLater = CityGlance(
+                temperature: Envelope(median: 10.0, min: 9.0, max: 11.0, count: 5),
+                confidence: .medium,
+                rainOutlook: RainAgreement(rainyModels: 4, totalModels: 5),
+                rainStart: base.addingTimeInterval(3 * 3600), // 17:00 UTC / 5 PM
+                symbolName: "cloud.rain.fill",
+                fetchedAt: base
+            )
+            let later24 = rainLater.detailText(timeZone: utc, uses24Hours: true, formatter: metricFmt, now: base)
+            expectEqual(later24?.text, "Rain\u{00A0}17:00")
+            expectEqual(later24?.isRain, true)
+
+            let later12 = rainLater.detailText(timeZone: utc, uses24Hours: false, formatter: imperialFmt, now: base)
+            expectEqual(later12?.text, "Rain\u{00A0}5\u{00A0}PM")
+            expectEqual(later12?.isRain, true)
+
+            // Expected rain without start time falls back to model agreement ratio or 12h non-breaking unit
+            let rainRatio = CityGlance(
+                temperature: Envelope(median: 10.0, min: 9.0, max: 11.0, count: 5),
+                confidence: .medium,
+                rainOutlook: RainAgreement(rainyModels: 3, totalModels: 5),
+                rainStart: nil,
+                symbolName: "cloud.rain.fill",
+                fetchedAt: base
+            )
+            let ratioDetail = rainRatio.detailText(timeZone: utc, uses24Hours: true, formatter: metricFmt, now: base)
+            expectEqual(ratioDetail?.text, "3/5 rain")
+            expectEqual(ratioDetail?.isRain, true)
+
+            let rainSingleModel = CityGlance(
+                temperature: Envelope(median: 10.0, min: 10.0, max: 10.0, count: 1),
+                confidence: nil,
+                rainOutlook: RainAgreement(rainyModels: 1, totalModels: 1),
+                rainStart: nil,
+                symbolName: "cloud.rain.fill",
+                fetchedAt: base
+            )
+            let singleRainDetail = rainSingleModel.detailText(timeZone: utc, uses24Hours: true, formatter: metricFmt, now: base)
+            expectEqual(singleRainDetail?.text, "Rain · 12\u{00A0}h")
+            expectEqual(singleRainDetail?.isRain, true)
+
+            // Dry forecast shows multi-model half-spread; single-model dry returns nil
+            let dryMulti = CityGlance(
+                temperature: Envelope(median: 16.9, min: 16.2, max: 17.4, count: 5),
+                confidence: .high,
+                rainOutlook: RainAgreement(rainyModels: 0, totalModels: 5),
+                rainStart: nil,
+                symbolName: "sun.max.fill",
+                fetchedAt: base
+            )
+            let dryDetail = dryMulti.detailText(timeZone: utc, uses24Hours: true, formatter: metricFmt, now: base)
+            expectEqual(dryDetail?.text, "±0.6°")
+            expectEqual(dryDetail?.isRain, false)
+
+            let drySingle = CityGlance(
+                temperature: Envelope(median: 16.9, min: 16.9, max: 16.9, count: 1),
+                confidence: nil,
+                rainOutlook: RainAgreement(rainyModels: 0, totalModels: 1),
+                rainStart: nil,
+                symbolName: "sun.max.fill",
+                fetchedAt: base
+            )
+            expect(drySingle.detailText(timeZone: utc, uses24Hours: true, formatter: metricFmt, now: base) == nil)
+        }
     }
 }

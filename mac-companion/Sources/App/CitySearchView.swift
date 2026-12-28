@@ -71,24 +71,40 @@ struct CitySearchView: View {
 
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
-        let secondaryTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+        let increased = effectiveContrast == .increased
+        let secondaryTint: Color = increased ? Color.primary.opacity(0.80) : Color.secondary
+        let promptColor: Color = scheme == .dark
+            ? Color.white.opacity(increased ? 0.58 : 0.42)
+            : Color.black.opacity(increased ? 0.56 : 0.42)
+        let hairlineHeight: CGFloat = increased ? 1 : 0.5
+
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(secondaryTint)
                         .accessibilityHidden(true)
-                    TextField("Search for a city", text: $query)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 13.5))
-                        .focused($focus, equals: .field)
-                        .suppressSystemFocusEffect()
-                        .onSubmit(confirmSelection)
-                        .accessibilityLabel("Search for a city")
-                        .accessibilityHint("Type at least 2 characters to search worldwide cities")
+                    ZStack(alignment: .leading) {
+                        if query.isEmpty {
+                            Text("Search for a city")
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(promptColor)
+                                .lineLimit(1)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                        TextField("", text: $query)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .focused($focus, equals: .field)
+                            .suppressSystemFocusEffect()
+                            .onSubmit(confirmSelection)
+                            .accessibilityLabel("Search for a city")
+                            .accessibilityHint("Type at least 2 characters to search cities")
+                    }
                     if phase == .searching {
-                        ProgressView().controlSize(.small)
+                        ProgressView().controlSize(.mini)
                             .accessibilityLabel("Searching")
                     } else if !query.isEmpty {
                         Button {
@@ -97,9 +113,9 @@ struct CitySearchView: View {
                             focus = .field
                         } label: {
                             Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
+                                .font(.system(size: 11.5))
                                 .foregroundStyle(secondaryTint)
-                                .frame(width: 18, height: 18)
+                                .frame(width: 16, height: 16)
                                 .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
@@ -113,8 +129,8 @@ struct CitySearchView: View {
                         .accessibilityLabel("Clear search")
                     }
                 }
-                .padding(.horizontal, 9)
-                .frame(height: 28)
+                .padding(.horizontal, 8)
+                .frame(height: 24)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                         .fill(Theme.innerWash(scheme))
@@ -123,7 +139,7 @@ struct CitySearchView: View {
                     RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                         .strokeBorder(
                             Theme.border(scheme, contrast: effectiveContrast),
-                            lineWidth: effectiveContrast == .increased ? 1 : 0.5
+                            lineWidth: hairlineHeight
                         )
                 )
                 .keyboardFocusRing(
@@ -134,7 +150,7 @@ struct CitySearchView: View {
 
                 if store.city != nil {
                     Button("Done") { isPresented = false }
-                        .buttonStyle(InstrumentButtonStyle())
+                        .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
                         .focused($focus, equals: .done)
                         .keyboardFocusRing(
                             cornerRadius: Theme.controlRadius,
@@ -146,17 +162,18 @@ struct CitySearchView: View {
                 }
             }
             .padding(.horizontal, Theme.margin)
-            .frame(height: 44)
+            .frame(height: 40)
             Rectangle()
                 .fill(Theme.border(scheme, contrast: effectiveContrast))
-                .frame(height: effectiveContrast == .increased ? 1 : 0.5)
+                .frame(height: hairlineHeight)
 
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 2) {
                         content
                     }
-                    .padding(8)
+                    .padding(.horizontal, Theme.margin)
+                    .padding(.vertical, 8)
                 }
                 .onValueChange(of: highlightedIndex) { newIndex in
                     if let newIndex, navigableItems.indices.contains(newIndex) {
@@ -251,7 +268,7 @@ struct CitySearchView: View {
                     highlightedIndex = nil
                     focus = .field
                 }
-                .buttonStyle(InstrumentButtonStyle())
+                .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
                 .keyboardFocusRing(cornerRadius: Theme.controlRadius)
             }
             .frame(maxWidth: .infinity)
@@ -261,7 +278,6 @@ struct CitySearchView: View {
             let localMatches = City.disambiguatedSaved(matchingSavedCities)
             if !localMatches.isEmpty {
                 SectionEyebrow("Saved matches")
-                    .padding(.horizontal, 8)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
                 ForEach(Array(localMatches.enumerated()), id: \.element.city.id) { index, item in
@@ -332,7 +348,7 @@ struct CitySearchView: View {
                 Button("Try Again") {
                     retrySearch()
                 }
-                .buttonStyle(InstrumentButtonStyle())
+                .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
                 .keyboardFocusRing(cornerRadius: Theme.controlRadius)
                 .accessibilityHint("Retry searching for \(sanitizedQuery)")
             }
@@ -343,7 +359,6 @@ struct CitySearchView: View {
             let localMatches = City.disambiguatedSaved(matchingSavedCities)
             if !localMatches.isEmpty {
                 SectionEyebrow("Saved matches")
-                    .padding(.horizontal, 8)
                     .padding(.top, 4)
                     .padding(.bottom, 4)
                 ForEach(Array(localMatches.enumerated()), id: \.element.city.id) { index, item in
@@ -372,10 +387,10 @@ struct CitySearchView: View {
             }
         case .idle, .searching:
             if sanitizedQuery.count == 1 {
-                Text("Type at least 2 characters to search worldwide cities.")
+                Text("Type 2 or more characters to search.")
                     .font(.system(size: 11))
                     .foregroundStyle(secondaryTint)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 2)
                     .padding(.vertical, 4)
             }
             let located = store.locatedCity ?? (store.city?.isCurrentLocation == true ? store.city : nil)
@@ -407,11 +422,11 @@ struct CitySearchView: View {
                             .font(.system(size: 13.5, weight: .semibold))
                             .foregroundStyle(.primary)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Search above or pick Current location to compare forecast models.")
+                        Text("Search above or use Current location.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(secondaryTint)
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 270)
+                            .frame(maxWidth: 260)
                     }
                 }
                 .frame(maxWidth: .infinity)
@@ -420,8 +435,7 @@ struct CitySearchView: View {
                 .accessibilityElement(children: .combine)
             } else {
                 SectionEyebrow("Saved cities")
-                    .padding(.horizontal, 8)
-                    .padding(.top, 8)
+                    .padding(.top, 10)
                     .padding(.bottom, 4)
                 let savedItems = City.disambiguatedSaved(store.cities)
                 ForEach(Array(savedItems.enumerated()), id: \.element.city.id) { index, item in
@@ -631,6 +645,7 @@ private struct CurrentLocationRow: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+    @Environment(\.focusDemoTargets) private var focusDemoTargets
     @State private var isHovered = false
 
     private var effectiveContrast: ColorSchemeContrast {
@@ -639,6 +654,10 @@ private struct CurrentLocationRow: View {
 
     private var isRowFocused: Bool {
         focus.wrappedValue == .row(.currentLocation)
+    }
+
+    private var isRowDemoFocused: Bool {
+        demoTarget.map { focusDemoTargets.contains($0) } ?? false
     }
 
     var body: some View {
@@ -679,7 +698,7 @@ private struct CurrentLocationRow: View {
                 }
             }
             .padding(.horizontal, 8)
-            .frame(minHeight: 40)
+            .frame(minHeight: 42)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -714,7 +733,7 @@ private struct CurrentLocationRow: View {
 
     private var rowFill: Color {
         let increased = effectiveContrast == .increased
-        if isHighlighted {
+        if isHighlighted || isRowFocused || isRowDemoFocused {
             return Theme.accent(scheme).opacity(increased ? (scheme == .dark ? 0.22 : 0.14) : (scheme == .dark ? 0.16 : 0.10))
         }
         if isHovered { return Color.primary.opacity(increased ? 0.11 : 0.07) }
@@ -887,7 +906,7 @@ private struct CityRow: View {
 
     private var rowFill: Color {
         let increased = effectiveContrast == .increased
-        if isHighlighted || isRowDemoFocused {
+        if isHighlighted || isRowFocused || isRowDemoFocused {
             return Theme.accent(scheme).opacity(increased ? (scheme == .dark ? 0.22 : 0.14) : (scheme == .dark ? 0.16 : 0.10))
         }
         if isHovered { return Color.primary.opacity(increased ? 0.11 : 0.07) }
@@ -922,7 +941,8 @@ private struct OptionalAccessibilityAction: ViewModifier {
     }
 }
 
-/// Compact cached temperature, agreement dot, SF symbol, and 12-hour rain/spread preview.
+/// Compact cached temperature, agreement dot, SF symbol, and 12-hour rain/spread preview
+/// with fixed tabular columns so dots, weather symbols, temperatures, and subtitles align cleanly across rows.
 private struct CityGlanceBadge: View {
     let glance: CityGlance
     let timeZone: TimeZone
@@ -938,51 +958,42 @@ private struct CityGlanceBadge: View {
         let increased = effectiveContrast == .increased
         let secondaryTint: Color = increased ? Color.primary.opacity(0.80) : Color.secondary
         if let temp = glance.temperature {
-            VStack(alignment: .trailing, spacing: 1) {
+            VStack(alignment: .trailing, spacing: 1.5) {
                 HStack(spacing: 4) {
-                    Image(systemName: glance.symbolName)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(glance.isRainExpected ? Theme.rain(scheme) : secondaryTint)
-                        .accessibilityHidden(true)
-                    Text(formatter.temperature(temp.median))
-                        .font(.system(size: 13, weight: .semibold))
-                        .monospacedDigit()
                     if let confidence = glance.confidence {
                         Circle()
                             .fill(Theme.color(for: confidence, scheme: scheme))
                             .frame(width: 5.5, height: 5.5)
                             .accessibilityHidden(true)
+                    } else {
+                        Color.clear
+                            .frame(width: 5.5, height: 5.5)
+                            .accessibilityHidden(true)
                     }
+                    Image(systemName: glance.symbolName)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(glance.isRainExpected ? Theme.rain(scheme) : secondaryTint)
+                        .frame(width: 15, alignment: .center)
+                        .accessibilityHidden(true)
+                    Text(formatter.temperature(temp.median))
+                        .font(.system(size: 13, weight: .semibold))
+                        .monospacedDigit()
+                        .frame(minWidth: 34, alignment: .trailing)
                 }
-                if let subtitle = detailText {
+                if let subtitle = glance.detailText(
+                    timeZone: timeZone,
+                    uses24Hours: uses24Hours,
+                    formatter: formatter
+                ) {
                     Text(subtitle.text)
                         .font(.system(size: 10, weight: subtitle.isRain ? .medium : .regular))
                         .monospacedDigit()
                         .foregroundStyle(subtitle.isRain ? Theme.rain(scheme) : secondaryTint)
                 }
             }
-            .opacity(glance.isStale() ? (increased ? 0.85 : 0.68) : 1.0)
+            .opacity(glance.isStale() ? (increased ? 0.86 : 0.70) : 1.0)
             .fixedSize()
         }
-    }
-
-    private var detailText: (text: String, isRain: Bool)? {
-        if glance.isRainExpected {
-            if glance.isRainNow() {
-                return ("Rain now", true)
-            }
-            if let rainStart = glance.rainStart {
-                return ("Rain \(TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours).time(rainStart))", true)
-            }
-            if let outlook = glance.rainOutlook, outlook.totalModels >= 2 {
-                return ("\(outlook.rainyModels)/\(outlook.totalModels) rain", true)
-            }
-            return ("Rain · 12\u{00A0}h", true)
-        }
-        if let temp = glance.temperature, temp.count >= 2 {
-            return (formatter.halfSpread(temp), false)
-        }
-        return nil
     }
 }
 

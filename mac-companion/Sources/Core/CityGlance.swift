@@ -29,6 +29,34 @@ struct CityGlance: Equatable, Sendable {
         return age < 0 || age > Self.staleAfter
     }
 
+    /// Compact secondary detail line for city-picker glance rows (`Rain now`, `Rain 19:00`, `4/5 rain`, `Rain · 12 h`, or `±0.6°`).
+    func detailText(
+        timeZone: TimeZone,
+        uses24Hours: Bool,
+        formatter: UnitFormatter,
+        now: Date = Date()
+    ) -> (text: String, isRain: Bool)? {
+        if isRainExpected {
+            if isRainNow(now: now) {
+                return ("Rain now", true)
+            }
+            if let rainStart {
+                let timeText = UnitFormatter.nonBreakingUnits(
+                    TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours).time(rainStart)
+                )
+                return ("Rain\u{00A0}\(timeText)", true)
+            }
+            if let outlook = rainOutlook, outlook.totalModels >= 2 {
+                return ("\(outlook.rainyModels)/\(outlook.totalModels) rain", true)
+            }
+            return ("Rain · 12\u{00A0}h", true)
+        }
+        if let temp = temperature, temp.count >= 2 {
+            return (formatter.halfSpread(temp), false)
+        }
+        return nil
+    }
+
     /// Builds a `CityGlance` from already-cached forecasts aligned to the current hour at `now`.
     static func compute(
         for city: City,

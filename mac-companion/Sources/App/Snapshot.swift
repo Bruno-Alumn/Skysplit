@@ -18,6 +18,8 @@ struct SnapshotOptions {
     var expandedDay: Int?
     /// Expands the 48-hour barometric pressure history chart inside Atmosphere & Solar.
     var showPressureChart = false
+    /// Renders only the Atmosphere & Solar card at popover width for crisp visual QA snapshots.
+    var atmosphereOnly = false
     /// Injects a realistic 48-hour pressure drop with storm-front markers for visual QA.
     var hasPressureFrontDemo = false
     var tab: PopoverTab?
@@ -93,6 +95,7 @@ struct SnapshotOptions {
         selectedDay = value(of: "--day").flatMap { Int($0) }
         expandedDay = value(of: "--expand-day").flatMap { Int($0) }
         showPressureChart = arguments.contains("--pressure-chart")
+        atmosphereOnly = arguments.contains("--atmosphere-only")
         hasPressureFrontDemo = arguments.contains("--pressure-front-demo")
         tab = value(of: "--tab").flatMap(PopoverTab.init(rawValue:))
         hasAccuracyDemo = arguments.contains("--accuracy-demo")
@@ -401,7 +404,13 @@ enum Snapshot {
 
     /// - Returns: what went wrong, if anything.
     private static func render(_ store: WeatherStore, _ options: SnapshotOptions) async -> String? {
-        let size = CGSize(width: Theme.popoverSize.width, height: options.height ?? Theme.popoverSize.height)
+        let defaultHeight: CGFloat = {
+            if options.atmosphereOnly {
+                return (options.showPressureChart || options.hasPressureFrontDemo) ? 556 : 416
+            }
+            return Theme.popoverSize.height
+        }()
+        let size = CGSize(width: Theme.popoverSize.width, height: options.height ?? defaultHeight)
         let frame = NSRect(origin: .zero, size: size)
         // The popover brings its own background, which a bare view doesn't have.
         let background = options.isDark ? Color(hex: 0x121417) : Color(hex: 0xF4F5F7)
@@ -426,6 +435,14 @@ enum Snapshot {
         if let windFrom = options.demoWindFromDegrees, windFrom.isFinite {
             store.demoWindOverride = (direction: positiveRemainder(windFrom, 360.0), speed: 6.8)
         }
+        if options.atmosphereOnly {
+            if options.showPressureChart || options.hasPressureFrontDemo {
+                store.showPressureChart = true
+            }
+            if options.hasPressureFrontDemo {
+                store.demoPressureHistory = makeDemoPressureFrontHistory(start: store.comparison?.grid.start ?? Date())
+            }
+        }
         let hosting: NSView
         if let query = options.searchQuery {
             hosting = NSHostingView(
@@ -441,6 +458,24 @@ enum Snapshot {
                     .environment(\.displayAccessibility, a11yOverride)
                     .environment(\.focusDemoTargets, focusTargets)
                     .environment(\.controlActiveState, .key)
+            )
+        } else if options.atmosphereOnly, let comparison = store.comparison {
+            hosting = NSHostingView(
+                rootView: VStack(spacing: 0) {
+                    AtmosphereSolarSection(
+                        store: store,
+                        scrubber: store.scrubber,
+                        comparison: comparison
+                    )
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, Theme.margin)
+                .padding(.vertical, 12)
+                .frame(width: size.width, height: size.height, alignment: .top)
+                .background(background)
+                .environment(\.displayAccessibility, a11yOverride)
+                .environment(\.focusDemoTargets, focusTargets)
+                .environment(\.controlActiveState, .key)
             )
         } else {
             hosting = NSHostingView(
@@ -590,8 +625,13 @@ enum Snapshot {
             }
             switch options.tab ?? .models {
             case .models:
+                if options.atmosphereOnly {
+                    return (options.showPressureChart || options.hasPressureFrontDemo)
+                        ? [.pressureToggle, .pressureChart, .aqiScaleToggle]
+                        : [.solarArc, .pressureToggle, .aqiScaleToggle]
+                }
                 if options.showPressureChart || options.hasPressureFrontDemo {
-                    return [.solarArc, .pressureChart]
+                    return [.solarArc, .pressureToggle, .pressureChart, .aqiScaleToggle]
                 }
                 if options.hasAEMETNeedsKeyDemo {
                     return [.headerRefresh, .tabModels, .modelLegendFirst, .aemetKeyNotice]
@@ -634,7 +674,7 @@ enum Snapshot {
         case "lower", "models-lower":
             return [.dailyRowFirst, .dailyFocusChart, .rainStrips, .matrixStep, .matrixModelFirst, .matrixGrid]
         case "solar", "atmosphere":
-            return [.solarArc, .pressureChart]
+            return [.solarArc, .pressureToggle, .pressureChart, .aqiScaleToggle]
         case "sync":
             return [
                 .syncEnableToggle,
@@ -811,6 +851,7 @@ enum Snapshot {
 
     private static func seedCitiesDemo(into store: WeatherStore) {
         let now = Date()
+        let currentHour = TimeGrid.starting(at: now, hours: 1).start
         let located = City.located(
             latitude: 38.722,
             longitude: -9.139,
@@ -883,7 +924,7 @@ enum Snapshot {
                 temperature: Envelope(median: 9.8, min: 8.4, max: 11.4, count: 5),
                 confidence: .medium,
                 rainOutlook: RainAgreement(rainyModels: 4, totalModels: 5),
-                rainStart: now.addingTimeInterval(2 * 3600),
+                rainStart: currentHour.addingTimeInterval(2 * 3600),
                 symbolName: "cloud.rain.fill",
                 fetchedAt: now
             ),
@@ -899,7 +940,7 @@ enum Snapshot {
                 temperature: Envelope(median: 1.2, min: -1.5, max: 4.9, count: 5),
                 confidence: .low,
                 rainOutlook: RainAgreement(rainyModels: 3, totalModels: 5),
-                rainStart: now,
+                rainStart: currentHour,
                 symbolName: "cloud.snow.fill",
                 fetchedAt: now.addingTimeInterval(-105 * 60)
             ),
@@ -915,7 +956,7 @@ enum Snapshot {
                 temperature: Envelope(median: 8.9, min: 7.5, max: 10.6, count: 5),
                 confidence: .medium,
                 rainOutlook: RainAgreement(rainyModels: 3, totalModels: 5),
-                rainStart: now.addingTimeInterval(3600),
+                rainStart: currentHour.addingTimeInterval(3600),
                 symbolName: "cloud.rain.fill",
                 fetchedAt: now
             ),

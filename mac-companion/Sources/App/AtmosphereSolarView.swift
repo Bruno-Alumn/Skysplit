@@ -14,6 +14,8 @@ struct AtmosphereSolarSection: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isPressureHovered = false
+    @State private var isAQIHovered = false
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
@@ -115,7 +117,7 @@ struct AtmosphereSolarSection: View {
                 VStack(spacing: 0) {
                     HStack(alignment: .top, spacing: 0) {
                         feelsLikeCell(feelsLike: feelsLike, actualTemp: actualTemp)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                             .padding(.trailing, 10)
                             .padding(.bottom, 8)
 
@@ -124,10 +126,11 @@ struct AtmosphereSolarSection: View {
                             .frame(width: hairlineSize)
 
                         dewPointCell(dewPoint: dewPoint, humidity: humidity)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                             .padding(.leading, 10)
                             .padding(.bottom, 8)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
 
                     Rectangle()
                         .fill(hairlineColor)
@@ -141,7 +144,7 @@ struct AtmosphereSolarSection: View {
                             isChartExpanded: store.showPressureChart && pressureHistory != nil,
                             hasRapidDrop: pressureHistory?.hasRapidDrop == true
                         )
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                             .padding(.trailing, 10)
                             .padding(.top, 8)
 
@@ -155,10 +158,11 @@ struct AtmosphereSolarSection: View {
                             peakUVTime: peakUVInfo.flatMap { $0.peak >= 1.0 ? store.timeLabels.time($0.time) : nil },
                             isEstimated: modelUV == nil
                         )
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                             .padding(.leading, 10)
                             .padding(.top, 8)
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if store.showPressureChart, let pressureHistory {
@@ -299,9 +303,10 @@ struct AtmosphereSolarSection: View {
             switch trend?.direction {
             case .rising: return Theme.color(for: .high, scheme: scheme)
             case .falling: return Theme.color(for: .medium, scheme: scheme)
-            default: return .secondary
+            default: return secondaryInk
             }
         }()
+        let triggerInk: Color = (isChartExpanded || isPressureHovered) ? Color.primary : secondaryInk
 
         let content = VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .center, spacing: 4) {
@@ -313,25 +318,26 @@ struct AtmosphereSolarSection: View {
                             Circle()
                                 .fill(Theme.color(for: .low, scheme: scheme))
                                 .frame(width: 4.5, height: 4.5)
+                                .accessibilityHidden(true)
                         }
                         Text("48\u{00A0}h")
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(isChartExpanded ? .primary : .secondary)
+                            .font(.system(size: 10, weight: isChartExpanded ? .semibold : .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(triggerInk)
                         Image(systemName: isChartExpanded ? "chevron.up" : "chevron.down")
                             .font(.system(size: 7.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(triggerInk)
+                            .accessibilityHidden(true)
                     }
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                            .strokeBorder(
-                                Theme.border(scheme, contrast: effectiveContrast),
-                                lineWidth: effectiveContrast == .increased ? 0.8 : 0.5
-                            )
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 0.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(isPressureHovered ? Theme.innerWash(scheme, isHovered: true) : Color.clear)
                     )
                 }
             }
+            .frame(height: 14)
             HStack(spacing: 5) {
                 Text(value)
                     .font(.system(size: 16, weight: .semibold))
@@ -365,7 +371,12 @@ struct AtmosphereSolarSection: View {
                     content.contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+                .keyboardFocusRing(
+                    cornerRadius: Theme.controlRadius,
+                    inset: -3,
+                    demoTarget: .pressureToggle
+                )
+                .onHover { isPressureHovered = $0 }
                 .help(isChartExpanded ? "Hide 48-hour pressure curve" : "Show 48-hour barometric pressure curve")
                 .accessibilityLabel(
                     AccessibilityFormatting.pressureLabel(
@@ -481,29 +492,34 @@ struct AtmosphereSolarSection: View {
                     Button {
                         store.aqiScale = store.aqiScale == .european ? .us : .european
                     } label: {
-                        Text(resolvedScale.shortLabel)
-                            .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5.5)
-                            .padding(.vertical, 1.5)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                                    .strokeBorder(
-                                        Theme.border(scheme, contrast: effectiveContrast),
-                                        lineWidth: effectiveContrast == .increased ? 1 : 0.5
-                                    )
-                            )
+                        HStack(spacing: 3) {
+                            Text(resolvedScale.shortLabel)
+                                .font(.system(size: 10, weight: .medium))
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 7.5, weight: .semibold))
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(isAQIHovered ? Color.primary : secondaryInk)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(isAQIHovered ? Theme.innerWash(scheme, isHovered: true) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+                    .keyboardFocusRing(cornerRadius: 4, inset: -1, demoTarget: .aqiScaleToggle)
+                    .onHover { isAQIHovered = $0 }
                     .help("Switch between European AQI and US AQI")
                     .accessibilityLabel("AQI scale: \(resolvedScale.displayName). Switch scale")
                 } else {
                     Text(resolvedScale.shortLabel)
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(secondaryInk)
                 }
             }
+            .frame(height: 14)
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
@@ -530,7 +546,7 @@ struct AtmosphereSolarSection: View {
                     Text(UnitFormatter.nonBreakingUnits(detailLine))
                         .font(.system(size: 10.5))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -556,6 +572,7 @@ struct AtmosphereSolarSection: View {
             .font(.system(size: 9, weight: .semibold))
             .tracking(0.6)
             .foregroundStyle(secondaryInk)
+            .frame(height: 14, alignment: .leading)
     }
 }
 
@@ -1760,6 +1777,8 @@ private struct BarometricPressureChartView: View {
         borders.addLine(to: CGPoint(x: size.width - padRight, y: plotBottom))
         context.stroke(borders, with: .color(.primary.opacity(0.10)), lineWidth: 0.5)
 
+        let axisInk: Color = contrast == .increased ? Color.primary.opacity(0.80) : .secondary
+
         // 1013.25 hPa (29.92 inHg / 760 mmHg) standard sea-level atmosphere reference line
         if 1013.25 > paddedMin + 0.8, 1013.25 < paddedMax - 0.8 {
             let refY = yFor(1013.25)
@@ -1767,7 +1786,7 @@ private struct BarometricPressureChartView: View {
             refLine.move(to: CGPoint(x: plotLeft, y: refY))
             refLine.addLine(to: CGPoint(x: size.width - padRight, y: refY))
             context.stroke(refLine, with: .color(.primary.opacity(0.24)), style: StrokeStyle(lineWidth: 0.75, dash: [3.5, 3.5]))
-            let refText = context.resolve(Text(verbatim: formatter.pressure.standardAtmosphereLabel).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+            let refText = context.resolve(Text(verbatim: formatter.pressure.standardAtmosphereLabel).font(.system(size: 8.5)).monospacedDigit().styled(axisInk))
             let refW = refText.measure(in: CGSize(width: 120, height: 20)).width
             if refW <= plotW - 6 {
                 context.draw(refText, at: CGPoint(x: size.width - padRight, y: max(refY - 2, padTop + 8)), anchor: .bottomTrailing)
@@ -1868,8 +1887,8 @@ private struct BarometricPressureChartView: View {
         context.fill(Path(ellipseIn: CGRect(x: ax - 2.6, y: ay - 2.6, width: 5.2, height: 5.2)), with: .color(.primary))
 
         // Y-axis labels in active pressure unit (no locale thousands separator)
-        let topText = context.resolve(Text(verbatim: formatter.pressure(paddedMax, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
-        let botText = context.resolve(Text(verbatim: formatter.pressure(paddedMin, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+        let topText = context.resolve(Text(verbatim: formatter.pressure(paddedMax, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(axisInk))
+        let botText = context.resolve(Text(verbatim: formatter.pressure(paddedMin, includeUnit: false)).font(.system(size: 8.5)).monospacedDigit().styled(axisInk))
         context.draw(topText, at: CGPoint(x: axisLabelW - 2, y: padTop), anchor: .topTrailing)
         context.draw(botText, at: CGPoint(x: axisLabelW - 2, y: plotBottom), anchor: .bottomTrailing)
 
@@ -1880,7 +1899,7 @@ private struct BarometricPressureChartView: View {
         var occupiedX: [ClosedRange<CGFloat>] = []
         for idx in ticks {
             let label = idx == 0 ? "Now" : labels.dayTime(points[idx].time)
-            let resolved = context.resolve(Text(label).font(.system(size: 8.5)).monospacedDigit().styled(.secondary))
+            let resolved = context.resolve(Text(label).font(.system(size: 8.5)).monospacedDigit().styled(axisInk))
             let labelW = resolved.measure(in: CGSize(width: 140, height: 20)).width
             let targetCenter: CGFloat = idx == 0 ? (plotLeft + labelW / 2) : (idx == last ? (size.width - padRight - labelW / 2) : xFor(idx))
             let leading = CGFloat(ChartLayout.clampedLabelX(
