@@ -49,10 +49,12 @@ struct AtmosphereSolarView: View {
                 if let solar = store.solar {
                     HairlineDivider()
                     solarAndMoonSection(solar)
+                        .id("solar")
                 }
                 if store.showAirQuality, let aq = store.currentAirQualityPoint {
                     HairlineDivider()
                     airQualitySection(aq)
+                        .id("air-quality")
                 }
             }
         }
@@ -124,7 +126,8 @@ struct AtmosphereSolarView: View {
                                         .font(.caption2.weight(.semibold))
                                         .monospacedDigit()
                                     Image(systemName: showPressureChart ? "chevron.up" : "chevron.down")
-                                        .font(.system(size: 8.5, weight: .bold))
+                                        .font(.caption2.weight(.bold))
+                                        .imageScale(.small)
                                         .accessibilityHidden(true)
                                 }
                                 .foregroundStyle(IOSTheme.accent(scheme))
@@ -236,15 +239,25 @@ struct AtmosphereSolarView: View {
         let accentColor = IOSTheme.accent(scheme)
 
         return VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("48h Barometric Pressure")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("Net \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))")
-                    .font(.caption.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(history.hasRapidDrop ? IOSTheme.warning(scheme) : .secondary)
+            let chartTitle = Text("48h Barometric Pressure")
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.secondary)
+            let netText = Text("Net \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))")
+                .font(.caption.weight(.medium))
+                .monospacedDigit()
+                .foregroundStyle(history.hasRapidDrop ? IOSTheme.warning(scheme) : .secondary)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    chartTitle.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    netText.fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    chartTitle.fixedSize(horizontal: false, vertical: true)
+                    netText.fixedSize(horizontal: false, vertical: true)
+                }
             }
             Canvas { context, size in
                 let pts = history.points
@@ -362,7 +375,7 @@ struct AtmosphereSolarView: View {
             }
         }
 
-        let moonBadge = HStack(spacing: 5) {
+        let moonBadge = HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: moonSymbol(store.moon.kind))
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -371,6 +384,7 @@ struct AtmosphereSolarView: View {
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(store.moon.kind.label), \(store.moon.illuminationPct) percent illuminated")
@@ -434,6 +448,7 @@ struct AtmosphereSolarView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -537,14 +552,25 @@ struct AtmosphereSolarView: View {
         let aqiBadge = Group {
             if let aqi {
                 let badgeColor = IOSTheme.aqiColor(aqi, scale: scale, scheme: scheme)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(aqi)")
-                        .font(.title2.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(badgeColor)
-                    Text(AirQualityMetrics.categoryLabel(aqi: aqi, scale: scale))
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.primary)
+                let numberText = Text("\(aqi)")
+                    .font(.title2.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(badgeColor)
+                let categoryText = Text(AirQualityMetrics.categoryLabel(aqi: aqi, scale: scale))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        numberText.fixedSize(horizontal: true, vertical: false)
+                        categoryText.fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        numberText
+                        categoryText
+                    }
                 }
                 .accessibilityElement(children: .combine)
             }
@@ -555,6 +581,7 @@ struct AtmosphereSolarView: View {
                 Text("\(dominant) pollen · \(pollen.level.label)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
 
@@ -601,8 +628,15 @@ struct AtmosphereSolarView: View {
                 }
             }
 
+            let aqColumns: [GridItem] = {
+                if dynamicTypeSize.isAccessibilitySize {
+                    return Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .leading), count: containerWidth >= 640 ? 2 : 1)
+                }
+                return [GridItem(.adaptive(minimum: dynamicTypeSize >= .xxLarge ? 120 : 95), spacing: 12)]
+            }()
+
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 140 : (dynamicTypeSize >= .xxLarge ? 120 : 95)), spacing: 12)],
+                columns: aqColumns,
                 alignment: .leading,
                 spacing: 10
             ) {

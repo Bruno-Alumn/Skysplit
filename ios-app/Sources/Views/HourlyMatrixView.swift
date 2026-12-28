@@ -75,15 +75,27 @@ private struct HourlyMatrixGridView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 86
     @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 45
     @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 22
     @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 33
 
-    private var modelLabelWidth: CGFloat { max(86, min(scaledLabelWidth, 136)) }
-    private var cellWidth: CGFloat { max(44, min(scaledCellWidth, 84)) }
-    private var headerHeight: CGFloat { min(scaledHeaderHeight, 36) }
-    private var rowHeight: CGFloat { max(32, min(scaledRowHeight, 48)) }
+    private var modelLabelWidth: CGFloat {
+        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 172 : (dynamicTypeSize.isAccessibilitySize ? 156 : 136)
+        return max(86, min(scaledLabelWidth, cap))
+    }
+    private var cellWidth: CGFloat {
+        let cap: CGFloat = dynamicTypeSize.isAccessibilitySize ? 98 : 84
+        return max(44, min(scaledCellWidth, cap))
+    }
+    private var headerHeight: CGFloat {
+        min(scaledHeaderHeight, dynamicTypeSize.isAccessibilitySize ? 48 : 36)
+    }
+    private var rowHeight: CGFloat {
+        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 66 : (dynamicTypeSize.isAccessibilitySize ? 58 : 48)
+        return max(32, min(scaledRowHeight, cap))
+    }
     private var visualCellHeight: CGFloat { max(28, rowHeight - 4) }
 
     var body: some View {
@@ -97,7 +109,7 @@ private struct HourlyMatrixGridView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .minimumScaleFactor(0.72)
                     .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)
                 ForEach(modelIDs, id: \.self) { id in
                     if let model = WeatherModel.named(id) {
@@ -114,7 +126,7 @@ private struct HourlyMatrixGridView: View {
                                     .font(.caption.weight(isFocused ? .semibold : .regular))
                                     .foregroundStyle(isFocused ? Color.primary : Color.primary.opacity(0.9))
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
+                                    .minimumScaleFactor(0.72)
                             }
                             .padding(.trailing, 4)
                             .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)

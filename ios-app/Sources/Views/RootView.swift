@@ -544,6 +544,17 @@ struct RootView: View {
 
     @ViewBuilder
     private func sidebarCityLabel(city: City, detail: String, glance: CityGlance?, isSelected: Bool) -> some View {
+        let isCachedOffline = store.isOffline
+        let cachedCue = HStack(spacing: 3) {
+            Image(systemName: "icloud.slash")
+                .font(.caption2)
+                .imageScale(.small)
+            Text("Cached")
+                .font(.caption2)
+        }
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
+
         if dynamicTypeSize.isAccessibilitySize {
             VStack(alignment: .leading, spacing: 4) {
                 Text(city.name)
@@ -560,12 +571,15 @@ struct RootView: View {
                         Image(systemName: glance.symbolName)
                             .symbolRenderingMode(.hierarchical)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isCachedOffline ? .tertiary : .secondary)
                             .accessibilityHidden(true)
                         Text(store.formatter.temperature(temp.median))
                             .font(.headline.weight(.medium))
                             .monospacedDigit()
-                            .foregroundStyle(.primary)
+                            .foregroundStyle(isCachedOffline ? .secondary : .primary)
+                    }
+                    if isCachedOffline {
+                        cachedCue
                     }
                 }
             }
@@ -586,17 +600,22 @@ struct RootView: View {
                 }
                 Spacer(minLength: 6)
                 if let glance, let temp = glance.temperature {
-                    HStack(spacing: 6) {
-                        Image(systemName: glance.symbolName)
-                            .symbolRenderingMode(.hierarchical)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .accessibilityHidden(true)
-                        Text(store.formatter.temperature(temp.median))
-                            .font(.headline.weight(.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
-                            .frame(minWidth: 34, alignment: .trailing)
+                    VStack(alignment: .trailing, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Image(systemName: glance.symbolName)
+                                .symbolRenderingMode(.hierarchical)
+                                .font(.subheadline)
+                                .foregroundStyle(isCachedOffline ? .tertiary : .secondary)
+                                .accessibilityHidden(true)
+                            Text(store.formatter.temperature(temp.median))
+                                .font(.headline.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundStyle(isCachedOffline ? .secondary : .primary)
+                                .frame(minWidth: 34, alignment: .trailing)
+                        }
+                        if isCachedOffline {
+                            cachedCue
+                        }
                     }
                 }
             }
@@ -609,6 +628,9 @@ struct RootView: View {
         if let glance, let temp = glance.temperature {
             parts.append(IOSTheme.conditionLabel(for: glance.symbolName))
             parts.append(store.formatter.temperature(temp.median))
+            if store.isOffline {
+                parts.append("cached")
+            }
             if let conf = glance.confidence {
                 parts.append("\(conf.label) agreement")
             }

@@ -337,7 +337,9 @@ struct IOSSegmentedBar<Item: Hashable>: View {
     var body: some View {
         let radius: CGFloat = compact ? 7 : 9
         let trackRadius: CGFloat = compact ? 9 : 11
-        let visualSegmentHeight = compact ? min(compactHeight, 44) : min(regularHeight, 50)
+        let visualSegmentHeight = compact
+            ? min(compactHeight, dynamicTypeSize.isAccessibilitySize ? 54 : 44)
+            : min(regularHeight, dynamicTypeSize.isAccessibilitySize ? 60 : 50)
         let adaptiveScroll = !compact && dynamicTypeSize >= .xxLarge && items.count >= 3
 
         if adaptiveScroll {

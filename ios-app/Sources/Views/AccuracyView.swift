@@ -370,14 +370,24 @@ struct AccuracyView: View {
                             .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(AccuracyLabels.checks(item.sampleCount))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 8)
-                        scoreView
+                    let checksText = Text(AccuracyLabels.checks(item.sampleCount))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            checksText
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            scoreView
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            scoreView
+                            checksText
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
             } else {
@@ -435,7 +445,7 @@ struct AccuracyView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let leads {
-                        Text(leads)
+                        Text(nonBreakingLeadSummary(leads))
                             .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -492,16 +502,26 @@ struct AccuracyView: View {
             HairlineDivider()
 
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text("Learning accuracy")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 8)
-                    Text("\(checks)/\(AccuracyEngine.minSamples) checks")
-                        .font(.footnote.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(checks > 0 ? IOSTheme.accent(scheme) : .secondary)
+                let learningTitle = Text("Learning accuracy")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .accessibilityAddTraits(.isHeader)
+                let checksBadge = Text("\(checks)/\(AccuracyEngine.minSamples) checks")
+                    .font(.footnote.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(checks > 0 ? IOSTheme.accent(scheme) : .secondary)
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        learningTitle.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 8)
+                        checksBadge.fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        learningTitle.fixedSize(horizontal: false, vertical: true)
+                        checksBadge.fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 GeometryReader { geo in
@@ -543,7 +563,7 @@ struct AccuracyView: View {
 
                     ForEach(Array(partialRankings.enumerated()), id: \.element.modelID) { idx, item in
                         if let model = WeatherModel.named(item.modelID) {
-                            HStack(spacing: 10) {
+                            let modelLead = HStack(spacing: 10) {
                                 Circle()
                                     .fill(model.color(scheme))
                                     .frame(width: 8, height: 8)
@@ -551,11 +571,24 @@ struct AccuracyView: View {
                                 Text(model.name)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                Text("\(min(item.sampleCount, AccuracyEngine.minSamples))/\(AccuracyEngine.minSamples)")
-                                    .font(.footnote.weight(.medium))
-                                    .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            let countText = Text("\(min(item.sampleCount, AccuracyEngine.minSamples))/\(AccuracyEngine.minSamples)")
+                                .font(.footnote.weight(.medium))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 10) {
+                                    modelLead.fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 8)
+                                    countText.fixedSize(horizontal: true, vertical: false)
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    modelLead
+                                    countText.padding(.leading, 18)
+                                }
                             }
                             .padding(.vertical, 11)
                             .accessibilityElement(children: .combine)
@@ -575,6 +608,14 @@ struct AccuracyView: View {
                     .padding(.top, 14)
             }
         }
+    }
+
+    /// Keeps each lead horizon token (`+6 h 88`, `+12 h 86`, `+24 h 84`) atomic when wrapping at AX3–AX5.
+    private func nonBreakingLeadSummary(_ leads: String) -> String {
+        leads
+            .components(separatedBy: " · ")
+            .map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }
+            .joined(separator: " · ")
     }
 
     private func triggerExport(_ format: AccuracyExportFormat) {

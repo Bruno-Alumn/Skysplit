@@ -404,7 +404,9 @@ struct MultiModelChartView: View {
                         }
                     }
                 }
-                unitText
+                Text(unitMeta)
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .font(.caption2)

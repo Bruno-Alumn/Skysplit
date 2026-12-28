@@ -528,7 +528,8 @@ struct ModelsView: View {
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
                 Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
+                    .imageScale(.small)
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
             }

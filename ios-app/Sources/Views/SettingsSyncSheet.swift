@@ -248,12 +248,12 @@ private struct LocalNetworkDeniedSection: View {
         let tint = IOSTheme.warning(scheme)
         Section {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "wifi.exclamationmark")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .accessibilityHidden(true)
                         Text("Local Network Access Needed")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
@@ -262,6 +262,23 @@ private struct LocalNetworkDeniedSection: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(tint)
+                            .accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Local Network Access Needed")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .accessibilityAddTraits(.isHeader)
+                            Text("Allow Local Network access in Settings → Privacy & Security → Local Network to sync devices and serve Home Assistant.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
 
@@ -283,10 +300,13 @@ private struct LocalNetworkDeniedSection: View {
                 .tint(IOSTheme.accent(scheme))
                 .controlSize(.regular)
 
-                let retryButton = Button("Retry") {
+                let retryButton = Button {
                     sync.retryLocalNetwork()
+                } label: {
+                    Text("Retry")
+                        .font(.footnote.weight(.semibold))
+                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil)
                 }
-                .font(.footnote.weight(.semibold))
                 .buttonStyle(.bordered)
                 .controlSize(.regular)
 
@@ -317,8 +337,10 @@ private struct SettingsStatusBadge: View {
     let dotColor: Color
     var textColor: Color = .secondary
 
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .center, spacing: 6) {
             Circle()
                 .fill(dotColor)
                 .frame(width: 7, height: 7)
@@ -327,7 +349,46 @@ private struct SettingsStatusBadge: View {
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(textColor)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Adaptive Form key-value row: stays single-line at default Dynamic Type, stacks cleanly
+/// without truncating status badges or monospaced IP addresses at AX1–AX5.
+private struct AdaptiveSettingsRow<Value: View>: View {
+    let title: String
+    @ViewBuilder let value: () -> Value
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .foregroundStyle(.primary)
+                value()
+            }
+            .padding(.vertical, 2)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    value()
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    value()
+                }
+                .padding(.vertical, 2)
+            }
         }
     }
 }
@@ -387,9 +448,7 @@ private struct TailscaleSyncDetailView: View {
                 )
                 .tint(IOSTheme.accent(scheme))
 
-                HStack {
-                    Text("Status")
-                    Spacer()
+                AdaptiveSettingsRow(title: "Status") {
                     SettingsStatusBadge(
                         text: listenerText,
                         dotColor: listenerDotColor,
@@ -398,14 +457,13 @@ private struct TailscaleSyncDetailView: View {
                 }
 
                 if let addr = sync.localAddress {
-                    HStack {
-                        Text("Device IP")
-                        Spacer()
+                    AdaptiveSettingsRow(title: "Device IP") {
                         Text(addr)
                             .font(.system(.subheadline, design: .monospaced))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                             .truncationMode(.middle)
+                            .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
                 }
@@ -421,16 +479,26 @@ private struct TailscaleSyncDetailView: View {
 
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text("Sync Passphrase")
-                            .font(.subheadline.weight(.medium))
-                        Spacer()
-                        Button("Generate") {
-                            sync.generatePassphrase()
-                            passphraseDraft = sync.passphrase
-                            showSaved("Passphrase updated")
+                    let passphraseTitle = Text("Sync Passphrase")
+                        .font(.subheadline.weight(.medium))
+                    let generateButton = Button("Generate") {
+                        sync.generatePassphrase()
+                        passphraseDraft = sync.passphrase
+                        showSaved("Passphrase updated")
+                    }
+                    .font(.caption.weight(.semibold))
+
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            passphraseTitle.fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            generateButton.fixedSize(horizontal: true, vertical: false)
                         }
-                        .font(.caption.weight(.semibold))
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            passphraseTitle.fixedSize(horizontal: false, vertical: true)
+                            generateButton
+                        }
                     }
                     SecureField("Default tailnet encryption", text: $passphraseDraft)
                         .textInputAutocapitalization(.never)
@@ -474,20 +542,33 @@ private struct TailscaleSyncDetailView: View {
             }
 
             Section("Devices") {
-                HStack(spacing: 8) {
-                    TextField("Tailscale IP or hostname", text: $newPeerHost)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .onSubmit { addPeer() }
-                        .modifier(SettingsInputFrame())
-                    Button("Add") { addPeer() }
-                        .font(.subheadline.weight(.semibold))
-                        .buttonStyle(.borderless)
-                        .padding(.horizontal, 4)
-                        .frame(minHeight: 44)
-                        .disabled(newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        .accessibilityLabel("Add manual peer")
+                let peerField = TextField("Tailscale IP or hostname", text: $newPeerHost)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { addPeer() }
+                    .modifier(SettingsInputFrame())
+                let addButton = Button("Add") { addPeer() }
+                    .font(.subheadline.weight(.semibold))
+                    .disabled(newPeerHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Add manual peer")
+
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 8) {
+                            peerField
+                            addButton
+                                .buttonStyle(.bordered)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            peerField
+                            addButton
+                                .buttonStyle(.borderless)
+                                .padding(.horizontal, 4)
+                                .frame(minHeight: 44)
+                        }
+                    }
                 }
                 .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
 
@@ -676,9 +757,7 @@ private struct HomeAssistantDetailView: View {
             }
 
             Section {
-                HStack {
-                    Text("Local API")
-                    Spacer()
+                AdaptiveSettingsRow(title: "Local API") {
                     SettingsStatusBadge(
                         text: listenerText,
                         dotColor: listenerDotColor,
@@ -686,9 +765,7 @@ private struct HomeAssistantDetailView: View {
                     )
                 }
 
-                HStack {
-                    Text("Accuracy Mesh")
-                    Spacer()
+                AdaptiveSettingsRow(title: "Accuracy Mesh") {
                     SettingsStatusBadge(
                         text: meshText,
                         dotColor: meshDotColor,
@@ -697,32 +774,42 @@ private struct HomeAssistantDetailView: View {
                 }
 
                 if let endpoint = sync.homeAssistantEndpointURL {
+                    let isBlocked = sync.isLocalNetworkDenied
+                    let endpointHeader = Text(isBlocked ? "Endpoint URL · Unavailable" : "Endpoint URL")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     let copyButton = Button(hasCopiedEndpoint ? "Copied" : "Copy") {
                         UIPasteboard.general.string = endpoint
                         hasCopiedEndpoint = true
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .accessibilityLabel(hasCopiedEndpoint ? "Copied endpoint URL" : "Copy endpoint URL")
+                    .disabled(isBlocked)
+                    .opacity(isBlocked ? 0.45 : 1.0)
+                    .accessibilityLabel(
+                        isBlocked
+                            ? "Copy unavailable until Local Network permission is allowed"
+                            : (hasCopiedEndpoint ? "Copied endpoint URL" : "Copy endpoint URL")
+                    )
 
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Endpoint URL")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            endpointHeader
                             Text(endpoint)
                                 .font(.system(.subheadline, design: .monospaced))
+                                .foregroundStyle(isBlocked ? .tertiary : .primary)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                             copyButton
                         }
                     } else {
                         HStack(spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Endpoint URL")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                endpointHeader
                                 Text(endpoint)
                                     .font(.system(.subheadline, design: .monospaced))
+                                    .foregroundStyle(isBlocked ? .tertiary : .primary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                     .textSelection(.enabled)

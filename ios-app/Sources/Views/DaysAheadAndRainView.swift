@@ -52,7 +52,8 @@ struct DaysAheadAndRainView: View {
                     .font(.caption.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(IOSTheme.rain(scheme))
-                    .lineLimit(1)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
 
@@ -174,6 +175,12 @@ struct DaysAheadAndRainView: View {
                                 }
                                 Text("+24h").fixedSize(horizontal: true, vertical: false)
                             }
+
+                            HStack(spacing: 8) {
+                                Text("Now").fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 4)
+                                Text("+24h").fixedSize(horizontal: true, vertical: false)
+                            }
                         }
                         .font(.caption2)
                         .monospacedDigit()
@@ -214,26 +221,42 @@ struct DaysAheadAndRainView: View {
         let weekMax = store.days.compactMap { $0.high?.max ?? $0.high?.median }.filter(\.isFinite).max() ?? 30
         let span = max(weekMax - weekMin, 1)
 
+        let headerTitle = Text("Days Ahead")
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .textCase(.uppercase)
+            .tracking(0.5)
+            .accessibilityAddTraits(.isHeader)
+
+        let show48hButton = Group {
+            if store.selectedDayIndex != nil {
+                Button("Show 48h") {
+                    store.toggleDaySelection(at: store.selectedDayIndex ?? 0)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(IOSTheme.accent(scheme))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+            }
+        }
+
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Days Ahead")
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .textCase(.uppercase)
-                    .tracking(0.5)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                if store.selectedDayIndex != nil {
-                    Button("Show 48h") {
-                        store.toggleDaySelection(at: store.selectedDayIndex ?? 0)
-                    }
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(IOSTheme.accent(scheme))
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    headerTitle
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 8)
+                    show48hButton
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    headerTitle
+                    show48hButton
                 }
             }
+            .id("days-list")
 
             VStack(spacing: 0) {
                 ForEach(Array(store.days.enumerated()), id: \.offset) { index, day in
@@ -345,33 +368,71 @@ struct DaysAheadAndRainView: View {
         }
 
         if stackDayRows {
+            let dayTitleGroup = HStack(spacing: 8) {
+                Text(dayLabel(index: index, date: day.start))
+                    .font(.subheadline.weight(isChartFocused ? .semibold : .medium))
+                    .foregroundStyle(isChartFocused ? IOSTheme.accent(scheme) : .primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Circle()
+                    .fill(day.confidence.map { IOSTheme.color(for: $0, scheme: scheme) } ?? Color.secondary.opacity(0.4))
+                    .frame(width: 7, height: 7)
+            }
+            let chevronIcon = Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+
             VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(dayLabel(index: index, date: day.start))
-                        .font(.subheadline.weight(isChartFocused ? .semibold : .medium))
-                        .foregroundStyle(isChartFocused ? IOSTheme.accent(scheme) : .primary)
-                    Circle()
-                        .fill(day.confidence.map { IOSTheme.color(for: $0, scheme: scheme) } ?? Color.secondary.opacity(0.4))
-                        .frame(width: 7, height: 7)
-                    Spacer(minLength: 6)
-                    rainBadge
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) {
+                        dayTitleGroup
+                            .fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 6)
+                        rainBadge
+                        chevronIcon
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            dayTitleGroup
+                            Spacer(minLength: 6)
+                            chevronIcon
+                        }
+                        rainBadge
+                    }
                 }
 
-                HStack(spacing: 10) {
-                    Text(lowText)
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: true, vertical: false)
-                    rangeBar
-                    Text(highText)
-                        .font(.subheadline.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: true, vertical: false)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) {
+                        Text(lowText)
+                            .font(.subheadline)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        rangeBar
+                            .frame(minWidth: 52)
+                        Text(highText)
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Text(lowText)
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: true, vertical: false)
+                            Spacer(minLength: 8)
+                            Text(highText)
+                                .font(.subheadline.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(.primary)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        rangeBar
+                    }
                 }
             }
         } else {
