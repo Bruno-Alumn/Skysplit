@@ -72,6 +72,8 @@ struct SnapshotOptions {
     var demoStormBearingDegrees: Double?
     /// Forces the Radar storm-motion vector off (`nil`) for unobstructed default-ring visual QA.
     var forceNoStormDemo = false
+    /// Forces a deterministic surface-wind "from" direction in degrees (`180` = S wind pointing due North) for visual QA.
+    var demoWindFromDegrees: Double?
     /// Highlights deterministic keyboard focus rings for visual QA (`--focus-demo` or `--focus-demo <preset>`).
     var focusDemo: String?
 
@@ -121,6 +123,7 @@ struct SnapshotOptions {
         hasRadarErrorDemo = arguments.contains("--radar-error-demo")
         demoStormBearingDegrees = value(of: "--storm-bearing").flatMap(Double.init)
         forceNoStormDemo = arguments.contains("--no-storm-demo")
+        demoWindFromDegrees = value(of: "--wind-from").flatMap(Double.init)
         if arguments.contains("--focus-demo") {
             let candidate = value(of: "--focus-demo")
             if let candidate, !candidate.hasPrefix("--") {
@@ -419,6 +422,9 @@ enum Snapshot {
         }
         if options.hasRadarErrorDemo {
             store.radar.seedDemoFailure()
+        }
+        if let windFrom = options.demoWindFromDegrees, windFrom.isFinite {
+            store.demoWindOverride = (direction: positiveRemainder(windFrom, 360.0), speed: 6.8)
         }
         let hosting: NSView
         if let query = options.searchQuery {

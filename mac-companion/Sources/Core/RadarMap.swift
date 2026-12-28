@@ -593,6 +593,26 @@ struct WindStream: Equatable, Sendable {
         isCalm = !(speed >= Self.calmSpeed)
     }
 
+    /// Compass bearing (in `[0, 360)`, clockwise from North) that the drawn wind arrow points TOWARD.
+    /// Returns `nil` when wind is calm (`isCalm`) or non-finite.
+    var arrowBearingDegrees: Double? {
+        guard !isCalm, x.isFinite, y.isFinite, (x != 0 || y != 0) else { return nil }
+        let raw = atan2(x, -y) * 180.0 / .pi
+        let normalized = positiveRemainder(raw, 360.0)
+        if normalized >= 360.0 || abs(normalized - 360.0) < 1e-12 || abs(normalized) < 1e-12 {
+            return 0.0
+        }
+        return normalized
+    }
+
+    /// Converts meteorological wind "from" direction (`180°` = South wind) into the compass azimuth
+    /// the drawn map arrow points TOWARD (`0°` = North), normalized into `[0, 360)`.
+    static func arrowBearingDegrees(fromWindDirection direction: Double) -> Double? {
+        guard direction.isFinite else { return nil }
+        let normalized = positiveRemainder(direction + 180.0, 360.0)
+        return normalized >= 360.0 ? 0.0 : normalized
+    }
+
     /// "NW" when the wind comes from the north-west.
     static func compassPoint(_ direction: Double) -> String {
         guard direction.isFinite else { return "N" }
@@ -612,11 +632,15 @@ struct RadarRangeRings: Equatable, Sendable {
 
     /// Default compass azimuth for range-ring distance labels (12 o'clock / due North) when unobstructed.
     static let defaultLabelAzimuthDegrees: Double = 0.0
-    /// Minimum angular clearance (in degrees) kept between range-ring labels and an active storm-motion vector.
+    /// Minimum angular clearance (in degrees) kept between range-ring labels and active map vectors
+    /// (both storm-motion and surface-wind arrows).
     static let minimumStormClearanceDegrees: Double = 42.0
-    /// Peak deflection (in degrees from 12 o'clock) when a storm vector points directly toward North (`0°`),
+    /// Peak single-vector deflection (in degrees from 12 o'clock) when a vector points directly toward North (`0°`),
     /// placing labels calmly near 2 o'clock (`60°`) or 10 o'clock (`300°`), clear of top HUD overlays and the bottom pin arc.
     static let peakLabelDeflectionDegrees: Double = 60.0
+    /// Maximum upper-hemisphere deflection (in degrees from 12 o'clock) allowed when two simultaneous vectors
+    /// straddle North, guaranteeing strict `>= 42°` clearance from both arrows and `>= 90°` clearance from South (`180°`).
+    static let maxDualVectorDeflectionDegrees: Double = 90.0
 
     /// Shortest signed angular delta `target - reference` in `(-180, 180]`.
     static func signedAngularDelta(from referenceDegrees: Double, to targetDegrees: Double) -> Double {
@@ -630,19 +654,14 @@ struct RadarRangeRings: Equatable, Sendable {
         abs(signedAngularDelta(from: aDegrees, to: bDegrees))
     }
 
-    /// Chooses a clean compass azimuth (degrees clockwise from 12 o'clock North, in `[0, 360)`)
-    /// for concentric range-ring distance labels (`30 mi`/`60 mi`, `25 km`/`50 km`).
-    ///
-    /// - Defaults to `0°` (12 o'clock) when there is no storm track or when the storm-motion bearing
-    ///   is clear of 12 o'clock (`>= minimumStormClearanceDegrees`, e.g. NE `45°`, NW `315°`, E, S, W).
-    /// - When a storm-motion arrow approaches 12 o'clock (e.g. N `0°`, NNE `20°`, NNW `340°`),
-    ///   rotates smoothly away from the storm vector into an unobstructed upper-right (`(0°, 60°]`)
-    ///   or upper-left (`[300°, 360°)`) arc — staying clear of the storm arrow, top HUD chrome,
-    ///   and the bottom (`180°`) city-label arc (`>= 120°` clearance from South).
-    static func labelAzimuthDegrees(stormBearingDegrees: Double?) -> Double {
-        guard let bearing = stormBearingDegrees, bearing.isFinite else {
-            return defaultLabelAzimuthDegrees
-        }
+    private static func canonicalAzimuth(_ degrees: Double) -> Double {
+        guard degrees.isFinite else { return defaultLabelAzimuthDegrees }
+        let normalized = positiveRemainder(degrees, 360.0)
+        return normalized >= 360.0 ? 0.0 : normalized
+    }
+
+    /// Smooth single-vector deflection away from a single obstructing bearing near 12 o'clock.
+    private static func singleVectorLabelAzimuth(for bearing: Double) -> Double {
         let deltaFromNorth = signedAngularDelta(from: defaultLabelAzimuthDegrees, to: bearing)
         let absDelta = abs(deltaFromNorth)
         guard absDelta < minimumStormClearanceDegrees else {
@@ -651,9 +670,120 @@ struct RadarRangeRings: Equatable, Sendable {
         // Ease-out sine ramp holds generous clearance near N/NNE/NNW and returns smoothly to 0° at ±42°.
         let normalizedProximity = 1.0 - (absDelta / minimumStormClearanceDegrees)
         let deflection = peakLabelDeflectionDegrees * sin(normalizedProximity * (.pi / 2.0))
-        // Rotate opposite the storm's lean; tie-break due North (0°) east (60°) to stay well clear of the top-left HUD.
+        // Rotate opposite the vector's lean; tie-break due North (0°) east (60°) to stay well clear of the top-left HUD.
         let signedAzimuth = deltaFromNorth > 0 ? -deflection : deflection
-        return positiveRemainder(signedAzimuth, 360.0)
+        return canonicalAzimuth(signedAzimuth)
+    }
+
+    /// Chooses a clean compass azimuth (degrees clockwise from 12 o'clock North, in `[0, 360)`)
+    /// for concentric range-ring distance labels (`30 mi`/`60 mi`, `25 km`/`50 km`).
+    ///
+    /// - Defaults to `0°` (12 o'clock) when neither active storm-motion nor surface-wind arrow
+    ///   obstructs 12 o'clock (`>= minimumStormClearanceDegrees`, e.g. NE `45°`, NW `315°`, E, S, W).
+    /// - When a single vector (either storm-motion OR surface-wind arrow) approaches 12 o'clock
+    ///   (e.g. N `0°`, NNE `20°`, NNW `340°`), rotates smoothly away into an unobstructed upper-right
+    ///   (`(0°, 60°]`) or upper-left (`[300°, 360°)`) arc (`>= 120°` clearance from South).
+    /// - When BOTH storm-motion and surface-wind arrows are active simultaneously, guarantees strict
+    ///   `>= minimumStormClearanceDegrees` (`42°`) clearance from BOTH vectors while staying inside
+    ///   the upper hemisphere (`[-90°, +90°]`, `>= 90°` clear of the South `180°` city-pin arc).
+    /// - Parameter stormBearingDegrees: Compass azimuth (`0° = N`, clockwise) that storm cells move TOWARD.
+    /// - Parameter windArrowBearingDegrees: Compass azimuth (`0° = N`, clockwise) that the drawn wind arrow points TOWARD
+    ///   (i.e. `(windFromDegrees + 180) % 360`, only when the wind overlay is visible and non-calm).
+    static func labelAzimuthDegrees(
+        stormBearingDegrees: Double?,
+        windArrowBearingDegrees: Double? = nil
+    ) -> Double {
+        var obstacles: [Double] = []
+        if let storm = stormBearingDegrees, storm.isFinite {
+            obstacles.append(canonicalAzimuth(storm))
+        }
+        if let wind = windArrowBearingDegrees, wind.isFinite {
+            obstacles.append(canonicalAzimuth(wind))
+        }
+        guard !obstacles.isEmpty else { return defaultLabelAzimuthDegrees }
+        if obstacles.count == 1 {
+            return singleVectorLabelAzimuth(for: obstacles[0])
+        }
+
+        func minClearance(at azimuth: Double) -> Double {
+            min(angularDistance(azimuth, obstacles[0]), angularDistance(azimuth, obstacles[1]))
+        }
+
+        let clearanceTolerance = 1e-9
+        // Unobstructed 12 o'clock remains calm at due North.
+        if minClearance(at: defaultLabelAzimuthDegrees) >= minimumStormClearanceDegrees - clearanceTolerance {
+            return defaultLabelAzimuthDegrees
+        }
+
+        // Start from the vector closest to 12 o'clock (tie-breaking to storm, which draws a longer shaft).
+        let delta0 = abs(signedAngularDelta(from: defaultLabelAzimuthDegrees, to: obstacles[0]))
+        let delta1 = abs(signedAngularDelta(from: defaultLabelAzimuthDegrees, to: obstacles[1]))
+        let primary = delta0 <= delta1 ? obstacles[0] : obstacles[1]
+
+        let preferred = singleVectorLabelAzimuth(for: primary)
+        if minClearance(at: preferred) >= minimumStormClearanceDegrees - clearanceTolerance {
+            return preferred
+        }
+
+        // Mirror across 12 o'clock (e.g. storm 0° + wind arrow 45°/60° flips cleanly from 60° to 300°).
+        let preferredSigned = signedAngularDelta(from: defaultLabelAzimuthDegrees, to: preferred)
+        let mirrored = canonicalAzimuth(-preferredSigned)
+        if minClearance(at: mirrored) >= minimumStormClearanceDegrees - clearanceTolerance {
+            return mirrored
+        }
+
+        // True dual-vector conflict near North: pick the highest-scoring unobstructed azimuth in [-90°, +90°].
+        let maxArc = maxDualVectorDeflectionDegrees
+        var candidates: [Double] = []
+        candidates.reserveCapacity(200)
+        for deg in Int(-maxArc)...Int(maxArc) {
+            candidates.append(Double(deg))
+        }
+        // Include exact clearance/peak boundary points and midpoints so narrow safe gaps are always found exactly.
+        let obstacleDeltas = obstacles.map { signedAngularDelta(from: defaultLabelAzimuthDegrees, to: $0) }
+        for d in obstacleDeltas {
+            for offset in [
+                minimumStormClearanceDegrees,
+                -minimumStormClearanceDegrees,
+                peakLabelDeflectionDegrees,
+                -peakLabelDeflectionDegrees,
+            ] {
+                let candidate = d + offset
+                if candidate >= -maxArc && candidate <= maxArc {
+                    candidates.append(candidate)
+                }
+            }
+        }
+        let midpoint = (obstacleDeltas[0] + obstacleDeltas[1]) * 0.5
+        if midpoint >= -maxArc && midpoint <= maxArc {
+            candidates.append(midpoint)
+        }
+
+        var bestTheta: Double?
+        var bestScore = -Double.infinity
+        var fallbackTheta = peakLabelDeflectionDegrees
+        var fallbackClearance = -Double.infinity
+
+        for theta in candidates {
+            let az = canonicalAzimuth(theta)
+            let clearance = minClearance(at: az)
+            if clearance > fallbackClearance {
+                fallbackClearance = clearance
+                fallbackTheta = theta
+            }
+            guard clearance >= minimumStormClearanceDegrees - clearanceTolerance else { continue }
+            let effectiveClearance = min(clearance, peakLabelDeflectionDegrees)
+            let beyondPeak = max(abs(theta) - peakLabelDeflectionDegrees, 0.0)
+            // Prefer East on exact ties to stay farther from the top-left HUD bar.
+            let eastBias = theta >= 0.0 ? 1e-4 : 0.0
+            let score = effectiveClearance * 1.15 - abs(theta) * 0.65 - beyondPeak * 1.2 + eastBias
+            if score > bestScore {
+                bestScore = score
+                bestTheta = theta
+            }
+        }
+
+        return canonicalAzimuth(bestTheta ?? fallbackTheta)
     }
 
     /// Screen-space offset `(dx, dy)` (x right, y down) for a label on a ring of `radius` at `azimuthDegrees`.

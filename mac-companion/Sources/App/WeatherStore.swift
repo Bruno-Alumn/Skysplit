@@ -324,6 +324,8 @@ final class WeatherStore: ObservableObject {
     @Published var demoAccuracyScrubIndex: Int?
     /// Optional demo override used only by `--search ... --offline-demo` snapshots to showcase search error states.
     @Published var demoSearchFailure: FetchFailure?
+    /// Optional demo override for surface wind ("from" direction degrees, speed m/s) used only by `--wind-from` snapshots.
+    @Published var demoWindOverride: (direction: Double, speed: Double)?
     /// Cached severe-weather advisories rebuilt only on forecast/warning/unit/time-zone updates (never per SwiftUI render).
     private(set) var cachedSevereAdvisories: [WeatherAdvisory] = []
     @Published private var radarNowcastStart: Date?

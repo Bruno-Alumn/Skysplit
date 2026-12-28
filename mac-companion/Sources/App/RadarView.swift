@@ -186,6 +186,10 @@ private struct RadarMap: View {
 
     /// Wind of the current hour, on which models agree.
     private var wind: (stream: WindStream, speed: Double, direction: Double)? {
+        if let demo = store.demoWindOverride {
+            let stream = WindStream(direction: demo.direction, speed: demo.speed)
+            return stream.isCalm ? nil : (stream, demo.speed, demo.direction)
+        }
         guard
             let now = store.comparison?.consensus.first,
             let speed = now[.wind]?.median,
@@ -380,8 +384,11 @@ private struct RadarCanvas: View, Animatable {
                 if radar.showRangeRings,
                    let rings = radar.camera.rangeRings(for: location, tileSize: radar.tileSize, useImperial: useImperialDistance)
                 {
+                    // Pass the exact drawn wind arrow azimuth only when the wind overlay is visible and non-calm.
+                    let windArrowBearing: Double? = (windSpeedMs > 0) ? wind?.arrowBearingDegrees : nil
                     let labelAzimuth = RadarRangeRings.labelAzimuthDegrees(
-                        stormBearingDegrees: radar.stormTrack?.bearingToDegrees
+                        stormBearingDegrees: radar.stormTrack?.bearingToDegrees,
+                        windArrowBearingDegrees: windArrowBearing
                     )
                     drawRangeRings(&context, rings, center: pin, labelAzimuthDegrees: labelAzimuth, in: size)
                 }
@@ -1073,6 +1080,8 @@ private struct MapPillSegment: View {
 }
 
 /// Both ask for their name to be shown on the map.
+/// Rendered as a calm, borderless map-matched frosted veil (zero hard outline border or drop shadow)
+/// so attribution stays crisply legible without competing with interactive map controls.
 private struct Attribution: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
@@ -1082,7 +1091,22 @@ private struct Attribution: View {
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
-        let textTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.85) : Color.secondary
+        let isDark = scheme == .dark
+        let increased = effectiveContrast == .increased
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+
+        let textTint: Color = if increased {
+            isDark ? Color.white.opacity(0.94) : Color(hex: 0x11151C, opacity: 0.94)
+        } else {
+            isDark ? Color(hex: 0xE6EBF2, opacity: 0.84) : Color(hex: 0x1B2028, opacity: 0.78)
+        }
+
+        let veilTint: Color = if effectiveReduceTransparency {
+            isDark ? Color(hex: 0x161A20, opacity: 0.88) : Color(hex: 0xECEEEB, opacity: 0.90)
+        } else {
+            isDark ? Color(hex: 0x181C22, opacity: 0.62) : Color(hex: 0xEBEEEB, opacity: 0.68)
+        }
+
         HStack(spacing: 3) {
             Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
                 .keyboardFocusRing(cornerRadius: 3)
@@ -1090,13 +1114,21 @@ private struct Attribution: View {
             Link("RainViewer", destination: URL(string: "https://www.rainviewer.com/")!)
                 .keyboardFocusRing(cornerRadius: 3)
         }
-        .font(.system(size: 9.5))
+        .font(.system(size: 9.5, weight: increased ? .medium : .regular))
         .foregroundStyle(textTint)
         .tint(textTint)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 7)
         .frame(height: 18)
-        .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Capsule())
-        .overlay(Capsule().strokeBorder(MapGlass.edge(scheme, contrast: effectiveContrast), lineWidth: effectiveContrast == .increased ? 1 : 0.5))
+        .background {
+            if effectiveReduceTransparency {
+                shape.fill(veilTint)
+            } else {
+                ZStack {
+                    shape.fill(.ultraThinMaterial)
+                    shape.fill(veilTint)
+                }
+            }
+        }
     }
 }
 

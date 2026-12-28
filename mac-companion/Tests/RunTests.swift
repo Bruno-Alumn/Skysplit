@@ -12443,5 +12443,165 @@ enum RunTests {
             expectClose(invalidOff.dx, 0.0, accuracy: 1e-9)
             expectClose(invalidOff.dy, 0.0, accuracy: 1e-9)
         }
+
+        test("WindStream.arrowBearingDegrees maps meteorological 'from' direction to drawn arrow azimuth and suppresses calm wind") {
+            // 180° S wind blows from South toward North -> drawn arrow points due North (0°)
+            expectClose(WindStream.arrowBearingDegrees(fromWindDirection: 180.0), 0.0, accuracy: 1e-9)
+            expectClose(WindStream(direction: 180.0, speed: 6.0).arrowBearingDegrees, 0.0, accuracy: 1e-9)
+
+            // 0° N wind blows toward South (180°), 270° W wind blows toward East (90°), 90° E wind blows toward West (270°)
+            expectClose(WindStream.arrowBearingDegrees(fromWindDirection: 0.0), 180.0, accuracy: 1e-9)
+            expectClose(WindStream(direction: 0.0, speed: 5.0).arrowBearingDegrees, 180.0, accuracy: 1e-9)
+            expectClose(WindStream(direction: 270.0, speed: 5.0).arrowBearingDegrees, 90.0, accuracy: 1e-9)
+            expectClose(WindStream(direction: 90.0, speed: 5.0).arrowBearingDegrees, 270.0, accuracy: 1e-9)
+            expectClose(WindStream(direction: 225.0, speed: 5.0).arrowBearingDegrees, 45.0, accuracy: 1e-9)
+            expectClose(WindStream(direction: 135.0, speed: 5.0).arrowBearingDegrees, 315.0, accuracy: 1e-9)
+
+            // Calm / zero / negative / non-finite wind produces nil arrow bearing
+            expectEqual(WindStream(direction: 180.0, speed: 0.0).arrowBearingDegrees, nil)
+            expectEqual(WindStream(direction: 180.0, speed: 0.2).arrowBearingDegrees, nil)
+            expectEqual(WindStream(direction: .nan, speed: 5.0).arrowBearingDegrees, nil)
+            expectEqual(WindStream.arrowBearingDegrees(fromWindDirection: .nan), nil)
+            expectEqual(WindStream.arrowBearingDegrees(fromWindDirection: .infinity), nil)
+
+            // Exhaustive 360° agreement between static conversion and WindStream(x, y) vector angle
+            for deg in 0..<360 {
+                let fromDeg = Double(deg)
+                let expected = WindStream.arrowBearingDegrees(fromWindDirection: fromDeg)
+                let streamBearing = WindStream(direction: fromDeg, speed: 5.0).arrowBearingDegrees
+                expect(expected != nil && streamBearing != nil)
+                if let expected, let streamBearing {
+                    expect(streamBearing >= 0.0 && streamBearing < 360.0)
+                    expect(RadarRangeRings.angularDistance(expected, streamBearing) < 1e-9)
+                }
+            }
+        }
+
+        test("RadarRangeRings.labelAzimuthDegrees multi-vector de-collision clears both storm and surface-wind arrows") {
+            let minClearance = RadarRangeRings.minimumStormClearanceDegrees
+
+            // Wind-only northward: 180° S wind -> 0° arrow deflects smoothly to 60° even with no storm track
+            let windNorthArrow = WindStream(direction: 180.0, speed: 6.5).arrowBearingDegrees
+            expectClose(windNorthArrow, 0.0, accuracy: 1e-9)
+            let azWindNorth = RadarRangeRings.labelAzimuthDegrees(
+                stormBearingDegrees: nil,
+                windArrowBearingDegrees: windNorthArrow
+            )
+            expectClose(azWindNorth, 60.0, accuracy: 1e-9)
+            expect(RadarRangeRings.angularDistance(azWindNorth, 0.0) >= minClearance - 1e-9)
+            expect(RadarRangeRings.angularDistance(azWindNorth, 180.0) >= 120.0 - 1e-9)
+
+            // Wind-only NNE (200° SSW wind -> 20° arrow) rotates west; NNW (160° SSE wind -> 340° arrow) rotates east
+            let azWindNNE = RadarRangeRings.labelAzimuthDegrees(
+                stormBearingDegrees: nil,
+                windArrowBearingDegrees: WindStream(direction: 200.0, speed: 6.5).arrowBearingDegrees
+            )
+            let azWindNNW = RadarRangeRings.labelAzimuthDegrees(
+                stormBearingDegrees: nil,
+                windArrowBearingDegrees: WindStream(direction: 160.0, speed: 6.5).arrowBearingDegrees
+            )
+            expect(azWindNNE >= 300.0 && azWindNNE < 360.0)
+            expect(azWindNNW > 0.0 && azWindNNW <= 60.0)
+            expectClose(360.0 - azWindNNE, azWindNNW, accuracy: 1e-9)
+
+            // Non-north wind & storm stay calmly at 12 o'clock (0°)
+            for (storm, windArrow) in [(nil, 180.0), (nil, 90.0), (nil, 45.0), (nil, 315.0), (90.0, 270.0), (180.0, 135.0), (45.0, 315.0)] as [(Double?, Double?)] {
+                let az = RadarRangeRings.labelAzimuthDegrees(
+                    stormBearingDegrees: storm,
+                    windArrowBearingDegrees: windArrow
+                )
+                expectClose(az, 0.0, accuracy: 1e-9)
+            }
+
+            // Storm-only northward with non-finite wind stays identical to single-vector behavior
+            expectClose(
+                RadarRangeRings.labelAzimuthDegrees(stormBearingDegrees: 0.0, windArrowBearingDegrees: .nan),
+                60.0,
+                accuracy: 1e-9
+            )
+
+            // Dual-vector: storm at 0° + wind arrow at 45° or 60° flips cleanly to 300° (10 o'clock), clearing BOTH arrows
+            for windArrow in [45.0, 60.0] {
+                let az = RadarRangeRings.labelAzimuthDegrees(
+                    stormBearingDegrees: 0.0,
+                    windArrowBearingDegrees: windArrow
+                )
+                expectClose(az, 300.0, accuracy: 1e-9)
+                expect(RadarRangeRings.angularDistance(az, 0.0) >= minClearance - 1e-9)
+                expect(RadarRangeRings.angularDistance(az, windArrow) >= minClearance - 1e-9)
+                expect(RadarRangeRings.angularDistance(az, 180.0) >= 120.0 - 1e-9)
+            }
+
+            // Symmetric dual-vector: storm at 45° + wind arrow at 0° also clears cleanly to 300°
+            let azStormNE = RadarRangeRings.labelAzimuthDegrees(
+                stormBearingDegrees: 45.0,
+                windArrowBearingDegrees: 0.0
+            )
+            expectClose(azStormNE, 300.0, accuracy: 1e-9)
+            expect(RadarRangeRings.angularDistance(azStormNE, 45.0) >= minClearance - 1e-9)
+            expect(RadarRangeRings.angularDistance(azStormNE, 0.0) >= minClearance - 1e-9)
+
+            // Dual-vector straddling 12 o'clock: storm at 340° (-20°) + wind arrow at 25° (+25°)
+            let azStraddle = RadarRangeRings.labelAzimuthDegrees(
+                stormBearingDegrees: 340.0,
+                windArrowBearingDegrees: 25.0
+            )
+            expect(azStraddle.isFinite && azStraddle >= 0.0 && azStraddle < 360.0)
+            expect(RadarRangeRings.angularDistance(azStraddle, 340.0) >= minClearance - 1e-9)
+            expect(RadarRangeRings.angularDistance(azStraddle, 25.0) >= minClearance - 1e-9)
+            expect(RadarRangeRings.angularDistance(azStraddle, 180.0) >= 90.0 - 1e-9)
+
+            // Dual-vector straddling wide near boundary: storm at 319° (-41°) + wind arrow at 41° (+41°)
+            let azWideStraddle = RadarRangeRings.labelAzimuthDegrees(
+                stormBearingDegrees: 319.0,
+                windArrowBearingDegrees: 41.0
+            )
+            expect(RadarRangeRings.angularDistance(azWideStraddle, 319.0) >= minClearance - 1e-9)
+            expect(RadarRangeRings.angularDistance(azWideStraddle, 41.0) >= minClearance - 1e-9)
+            expect(RadarRangeRings.angularDistance(azWideStraddle, 180.0) >= 90.0 - 1e-9)
+
+            // Exhaustive wind-only 360° sweep
+            for deg in 0..<360 {
+                let arrow = Double(deg)
+                let az = RadarRangeRings.labelAzimuthDegrees(
+                    stormBearingDegrees: nil,
+                    windArrowBearingDegrees: arrow
+                )
+                expect(az.isFinite && az >= 0.0 && az < 360.0)
+                expect(RadarRangeRings.angularDistance(az, arrow) >= minClearance - 1e-9)
+                expect(RadarRangeRings.angularDistance(az, 180.0) >= 120.0 - 1e-9)
+            }
+
+            // Exhaustive 2D dual-vector sweep across all 5° × 5° combinations (72 × 72 = 5,184 pairs)
+            // plus dense 1° sweep across the entire northern conflict quadrant [-45°..+45°] × [-90°..+90°]
+            for s in stride(from: 0, to: 360, by: 5) {
+                for w in stride(from: 0, to: 360, by: 5) {
+                    let storm = Double(s)
+                    let wind = Double(w)
+                    let az = RadarRangeRings.labelAzimuthDegrees(
+                        stormBearingDegrees: storm,
+                        windArrowBearingDegrees: wind
+                    )
+                    expect(az.isFinite && az >= 0.0 && az < 360.0)
+                    expect(RadarRangeRings.angularDistance(az, storm) >= minClearance - 1e-9)
+                    expect(RadarRangeRings.angularDistance(az, wind) >= minClearance - 1e-9)
+                    expect(RadarRangeRings.angularDistance(az, 180.0) >= 90.0 - 1e-9)
+                }
+            }
+            for sSigned in stride(from: -45, through: 45, by: 3) {
+                for wSigned in stride(from: -90, through: 90, by: 3) {
+                    let storm = positiveRemainder(Double(sSigned), 360.0)
+                    let wind = positiveRemainder(Double(wSigned), 360.0)
+                    let az = RadarRangeRings.labelAzimuthDegrees(
+                        stormBearingDegrees: storm,
+                        windArrowBearingDegrees: wind
+                    )
+                    expect(az.isFinite && az >= 0.0 && az < 360.0)
+                    expect(RadarRangeRings.angularDistance(az, storm) >= minClearance - 1e-9)
+                    expect(RadarRangeRings.angularDistance(az, wind) >= minClearance - 1e-9)
+                    expect(RadarRangeRings.angularDistance(az, 180.0) >= 90.0 - 1e-9)
+                }
+            }
+        }
     }
 }
