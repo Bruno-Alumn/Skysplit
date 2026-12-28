@@ -553,7 +553,7 @@ fun SettingsSheet(
 
                 SettingsToggleRow(
                     title = "Sync across devices",
-                    subtitle = "Cities, models, units, accuracy mesh, and AEMET key across your tailnet",
+                    subtitle = "Cities, models, units, accuracy & AEMET key over Tailscale",
                     checked = syncState.isEnabled,
                     onCheckedChange = onSetSyncEnabled,
                 )
@@ -562,14 +562,14 @@ fun SettingsSheet(
                     val localAddr = syncState.localAddress?.takeIf { it.isNotBlank() }
                     val isTailscaleConnected = localAddr != null
                     val statusHeadline = if (localAddr != null) {
-                        "Connected on Tailscale · $localAddr"
+                        "Tailnet · $localAddr"
                     } else {
-                        "Waiting for Tailscale"
+                        "Tailscale offline"
                     }
                     val listenerLabel = when {
                         syncState.isListening -> "Listening"
                         isTailscaleConnected -> "Ready"
-                        else -> "Offline"
+                        else -> null
                     }
                     val lastSyncSummary = remember(syncState.peers, syncNowMillis) {
                         formatTailnetLastSyncSummary(syncState.peers, syncNowMillis)
@@ -588,8 +588,10 @@ fun SettingsSheet(
                                 .semantics(mergeDescendants = true) {
                                     contentDescription = buildString {
                                         append(statusHeadline.replace(" · ", ", "))
-                                        append(". Status: ")
-                                        append(listenerLabel)
+                                        if (listenerLabel != null) {
+                                            append(". Status: ")
+                                            append(listenerLabel)
+                                        }
                                         if (lastSyncSummary != null) {
                                             append(". ")
                                             append(lastSyncSummary.replace(" · ", ", "))
@@ -617,16 +619,18 @@ fun SettingsSheet(
                                     color = colors.ink,
                                 )
                             }
-                            Text(
-                                text = listenerLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = if (syncState.isListening) colors.positive else colors.softInk,
-                            )
+                            if (listenerLabel != null) {
+                                Text(
+                                    text = listenerLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = if (syncState.isListening) colors.positive else colors.softInk,
+                                )
+                            }
                         }
 
                         if (!isTailscaleConnected) {
                             Text(
-                                text = "Open Tailscale and connect to your tailnet to sync.",
+                                text = "Connect Tailscale on this device to sync.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.softInk,
                             )
@@ -646,7 +650,7 @@ fun SettingsSheet(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
-                                        text = lastSyncSummary ?: "Ready to pair with your other devices",
+                                        text = lastSyncSummary ?: "Add a peer below or pair from another device",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.softInk,
                                     )
@@ -663,7 +667,7 @@ fun SettingsSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Text(
-                                        text = lastSyncSummary ?: "Ready to pair with your other devices",
+                                        text = lastSyncSummary ?: "Add a peer below or pair from another device",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.softInk,
                                         modifier = Modifier
@@ -680,9 +684,9 @@ fun SettingsSheet(
                         if (syncState.isAccuracyMeshActive) {
                             val peerCount = syncState.peers.size
                             val meshCaption = if (peerCount > 0) {
-                                "Accuracy mesh active · pooling with ${Formatters.formatCount(peerCount, "peer", "peers")}"
+                                "Accuracy mesh · ${Formatters.formatCount(peerCount, "peer", "peers")}"
                             } else {
-                                "Tailscale accuracy mesh active"
+                                "Accuracy mesh active"
                             }
                             Text(
                                 text = meshCaption,
@@ -692,10 +696,10 @@ fun SettingsSheet(
                         }
                     }
 
-                    // Calm Sync Tailnet Now CTA: demoted to disabled outline while offline
+                    // Calm Sync now CTA: demoted to disabled outline while offline
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         MinimalOutlineButton(
-                            label = if (isTailscaleConnected && syncState.isSyncing) "Syncing tailnet…" else "Sync Tailnet Now",
+                            label = if (isTailscaleConnected && syncState.isSyncing) "Syncing…" else "Sync now",
                             enabled = isTailscaleConnected && !syncState.isSyncing,
                             onClick = onSyncNow,
                             modifier = Modifier.fillMaxWidth(),
@@ -733,8 +737,8 @@ fun SettingsSheet(
                     }
 
                     SettingsToggleRow(
-                        title = "Share API keys on Tailnet",
-                        subtitle = "Sync AEMET key across your tailnet",
+                        title = "Sync AEMET key",
+                        subtitle = "Share your AEMET key with tailnet peers",
                         checked = syncState.syncApiKeys,
                         onCheckedChange = onSetSyncApiKeys,
                     )
@@ -1156,20 +1160,21 @@ fun SettingsSheet(
                             color = colors.ink,
                         )
                         Text(
-                            text = if (syncState.isEnabled && syncState.syncApiKeys) {
-                                "Unlocks Spain 1 h model · syncs across your tailnet"
-                            } else {
-                                "Unlocks Spain 1 h high-resolution model"
+                            text = when {
+                                !syncState.hasAemetKey -> "Spain 1 h model · free key at opendata.aemet.es"
+                                isAemetKeyRejected -> "Key rejected by AEMET — check or replace below"
+                                syncState.isEnabled && syncState.syncApiKeys -> "Spain 1 h model · syncs over Tailscale"
+                                else -> "Spain 1 h model"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.softInk,
+                            color = if (isAemetKeyRejected) colors.caution else colors.softInk,
                         )
                     }
 
                     val syncedFrom = syncState.aemetKeySyncedFromPeer?.trim()?.takeIf { it.isNotEmpty() }
                     val statusText = when {
                         !syncState.hasAemetKey -> "Not set"
-                        isAemetKeyRejected -> "Key rejected"
+                        isAemetKeyRejected -> "Rejected"
                         syncedFrom != null -> "Synced · $syncedFrom"
                         else -> "Saved"
                     }
@@ -1259,7 +1264,7 @@ fun SettingsSheet(
                         MinimalTextField(
                             value = aemetKeyDraft,
                             onValueChange = { aemetKeyDraft = it },
-                            placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
+                            placeholder = if (syncState.hasAemetKey) "Replace API key" else "Paste API key",
                             isSecret = true,
                             revealSecret = showAemetDraft,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -1301,7 +1306,7 @@ fun SettingsSheet(
                         MinimalTextField(
                             value = aemetKeyDraft,
                             onValueChange = { aemetKeyDraft = it },
-                            placeholder = if (syncState.hasAemetKey) "Replace AEMET API key" else "Paste AEMET OpenData key",
+                            placeholder = if (syncState.hasAemetKey) "Replace API key" else "Paste API key",
                             isSecret = true,
                             revealSecret = showAemetDraft,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -2074,7 +2079,7 @@ private fun SyncPeerRow(
         }
 
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2085,7 +2090,7 @@ private fun SyncPeerRow(
             )
             if (status.lastSyncedLabel != null) {
                 Text(
-                    text = "·  ${status.lastSyncedLabel}",
+                    text = "· ${status.lastSyncedLabel}",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
                 )

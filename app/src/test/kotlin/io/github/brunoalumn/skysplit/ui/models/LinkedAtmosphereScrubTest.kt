@@ -2,6 +2,10 @@ package io.github.brunoalumn.skysplit.ui.models
 
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
+import io.github.brunoalumn.skysplit.core.model.PressureHistory48h
+import io.github.brunoalumn.skysplit.core.model.PressureHistoryPoint
+import io.github.brunoalumn.skysplit.core.model.PressureUnit
+import io.github.brunoalumn.skysplit.ui.shell.resolveTopBarCityTitleStyle
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -206,5 +210,77 @@ class LinkedAtmosphereScrubTest {
         )
         assertFalse(onDefault.switchToDefaultHorizon)
         assertEquals(10, onDefault.nextHourIndex)
+    }
+
+    @Test
+    fun `resolveScrubbedPressurePointIndex and header readout reflect active linked scrub state`() {
+        val pts = listOf(
+            PressureHistoryPoint(hourIndex = 0, epochMillis = day0Start, medianHpa = 1018.0, minHpa = 1017.0, maxHpa = 1019.0, modelCount = 6),
+            PressureHistoryPoint(hourIndex = 6, epochMillis = day0Start + 6L * hourMs, medianHpa = 1014.0, minHpa = 1012.5, maxHpa = 1015.5, modelCount = 6),
+            PressureHistoryPoint(hourIndex = 12, epochMillis = day0Start + 12L * hourMs, medianHpa = 1007.0, minHpa = 1005.5, maxHpa = 1008.5, modelCount = 6),
+        )
+        val history = PressureHistory48h(
+            points = pts,
+            minHpa = 1007.0,
+            maxHpa = 1018.0,
+            netChangeHpa = -11.0,
+            frontMarkers = emptyList(),
+        )
+
+        assertNull(resolveScrubbedPressurePointIndex(pts, null))
+        assertNull(resolveScrubbedPressurePointIndex(pts, 72))
+        assertEquals(2, resolveScrubbedPressurePointIndex(pts, 12))
+
+        val idleReadout = formatPressureChartHeaderReadout(
+            history = history,
+            scrubbedPoint = null,
+            pressureUnit = PressureUnit.HPA,
+            timeZoneId = "UTC",
+            use24Hour = true,
+        )
+        assertTrue(idleReadout.contains("1007–1018 hPa"), "Unexpected idle pressure readout: $idleReadout")
+        assertTrue(idleReadout.contains("/ 48 h"), "Missing 48 h net suffix: $idleReadout")
+
+        val scrubbedReadout = formatPressureChartHeaderReadout(
+            history = history,
+            scrubbedPoint = pts[2],
+            pressureUnit = PressureUnit.HPA,
+            timeZoneId = "UTC",
+            use24Hour = true,
+        )
+        assertTrue(scrubbedReadout.contains("12:00"), "Missing scrubbed timestamp: $scrubbedReadout")
+        assertTrue(scrubbedReadout.contains("1007 hPa"), "Missing scrubbed pressure value: $scrubbedReadout")
+        assertFalse(scrubbedReadout.contains("/ 48 h"), "Scrubbed readout should show point value, not 48h net: $scrubbedReadout")
+    }
+
+    @Test
+    fun `top bar city title, advisory layout, and scrub readout helpers prevent 2x clipping and bloat`() {
+        // Top-bar city title allows 2-line word-boundary wrapping and gently caps visual sp at 2.0x
+        val normalTitle = resolveTopBarCityTitleStyle(fontScale = 1.0f)
+        assertEquals(16f, normalTitle.fontSizeSp, 0.01f)
+        assertEquals(2, normalTitle.maxLines)
+
+        val largeTitle = resolveTopBarCityTitleStyle(fontScale = 2.0f)
+        assertEquals(2, largeTitle.maxLines)
+        val effectiveLargeDp = largeTitle.fontSizeSp * 2.0f
+        assertTrue(effectiveLargeDp in 21f..23.5f, "2x visual size should stay accessible yet fit multi-word cities: $effectiveLargeDp")
+
+        val nanTitle = resolveTopBarCityTitleStyle(fontScale = Float.NaN)
+        assertEquals(16f, nanTitle.fontSizeSp, 0.01f)
+
+        // Advisory inline source label & summary max lines at 1.0x vs 2.0x
+        assertEquals("CONSENSUS", formatAdvisorySourceLabel(isOfficial = false, source = "Anything"))
+        assertEquals("NWS", formatAdvisorySourceLabel(isOfficial = true, source = "  nws "))
+        assertEquals("CONSENSUS", formatAdvisorySourceLabel(isOfficial = true, source = "   "))
+        assertEquals(2, resolveAdvisorySummaryMaxLines(expanded = false, fontScale = 1.0f))
+        assertEquals(3, resolveAdvisorySummaryMaxLines(expanded = false, fontScale = 2.0f))
+        assertEquals(4, resolveAdvisorySummaryMaxLines(expanded = true, fontScale = 1.0f))
+        assertEquals(5, resolveAdvisorySummaryMaxLines(expanded = true, fontScale = 2.0f))
+
+        // Scrub readout font size clamps cleanly at 2.0x so it never overwhelms 360dp screens
+        assertEquals(36f, resolveScrubReadoutFontSp(compact = false, fontScale = 1.0f), 0.01f)
+        assertEquals(30f, resolveScrubReadoutFontSp(compact = true, fontScale = 1.0f), 0.01f)
+        val scrub2xVisual = resolveScrubReadoutFontSp(compact = false, fontScale = 2.0f) * 2.0f
+        assertTrue(scrub2xVisual in 50f..54f, "Expected calm 2x scrub headline visual size: $scrub2xVisual")
     }
 }

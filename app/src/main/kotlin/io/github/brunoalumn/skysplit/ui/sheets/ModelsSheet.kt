@@ -245,7 +245,7 @@ fun ModelsSheet(
                                         size = if (isLargeFont) 17.dp else 13.dp,
                                     )
                                     Text(
-                                        text = "Set AEMET key in Settings…",
+                                        text = "Set key in Settings…",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.ink,
                                     )

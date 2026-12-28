@@ -122,6 +122,18 @@ internal fun formatTemperature(celsius: Double, unit: TempUnit, decimals: Int = 
         includeUnitSymbol = false,
     )
 
+internal fun formatTemperatureRange(
+    minC: Double,
+    maxC: Double,
+    unit: TempUnit,
+    decimals: Int = 0,
+): String = Formatters.temperatureRange(
+    minC = minC,
+    maxC = maxC,
+    unit = unit,
+    decimals = decimals.coerceAtLeast(0),
+)
+
 internal fun formatMetricValue(
     siValue: Double,
     metric: MetricKind,

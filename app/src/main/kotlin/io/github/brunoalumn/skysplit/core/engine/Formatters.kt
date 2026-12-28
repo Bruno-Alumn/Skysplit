@@ -203,6 +203,26 @@ object Formatters {
         return if (includeUnitSymbol) "$number${unit.symbol}" else "$number°"
     }
 
+    /**
+     * Formats a temperature range cleanly without double-minus collisions:
+     * uses `" to "` whenever either formatted bound is negative (e.g. `"−14.2° to −9.2°"`,
+     * `"−4° to 6°"`) and an en-dash when both formatted bounds are non-negative (e.g. `"5.8°–8.4°"`,
+     * `"16°–20°"`).
+     */
+    fun temperatureRange(
+        minC: Double,
+        maxC: Double,
+        unit: TempUnit = TempUnit.CELSIUS,
+        decimals: Int = 0,
+        locale: Locale = Locale.getDefault(),
+    ): String {
+        val safeDecimals = decimals.coerceIn(0, 4)
+        val lo = formatTemperature(minC, unit, safeDecimals, includeUnitSymbol = false, locale = locale)
+        val hi = formatTemperature(maxC, unit, safeDecimals, includeUnitSymbol = false, locale = locale)
+        val hasNegative = lo.contains(MINUS_SIGN) || hi.contains(MINUS_SIGN)
+        return if (hasNegative) "$lo to $hi" else "$lo–$hi"
+    }
+
     /** Formats half the temperature spread as e.g. `"±0.8°"`. */
     fun formatHalfSpread(
         spreadC: Double,

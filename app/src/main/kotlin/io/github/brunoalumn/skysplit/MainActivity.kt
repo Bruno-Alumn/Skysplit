@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: SkysplitViewModel by viewModels()
     private var debugDemoAccuracyScrubIndex by mutableStateOf<Int?>(null)
+    private var debugDemoExpandPressure by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
@@ -43,6 +44,7 @@ class MainActivity : ComponentActivity() {
             if (BuildConfig.DEBUG) {
                 consumeDebugDemoConfig(intent)?.let { config ->
                     debugDemoAccuracyScrubIndex = config.accuracyScrubIndex
+                    debugDemoExpandPressure = config.expandPressure
                     viewModel.applyDebugDemoConfig(config)
                 }
             }
@@ -82,6 +84,7 @@ class MainActivity : ComponentActivity() {
                     state = uiState,
                     actions = viewModel.actions,
                     demoAccuracyScrubIndex = if (BuildConfig.DEBUG) debugDemoAccuracyScrubIndex else null,
+                    demoExpandPressure = BuildConfig.DEBUG && debugDemoExpandPressure,
                 )
             }
         }
@@ -94,6 +97,7 @@ class MainActivity : ComponentActivity() {
         if (BuildConfig.DEBUG) {
             consumeDebugDemoConfig(intent)?.let { config ->
                 debugDemoAccuracyScrubIndex = config.accuracyScrubIndex
+                debugDemoExpandPressure = config.expandPressure
                 viewModel.applyDebugDemoConfig(config)
             }
         }
@@ -106,6 +110,10 @@ class MainActivity : ComponentActivity() {
 
         private const val DEBUG_EXTRA_DEMO_ACCURACY: String = "skysplit_demo_accuracy"
         private const val DEBUG_EXTRA_DEMO_ACCURACY_SCRUB: String = "skysplit_demo_accuracy_scrub"
+        private const val DEBUG_EXTRA_DEMO_SCRUB_HOUR: String = "skysplit_demo_scrub_hour"
+        private const val DEBUG_EXTRA_DEMO_STRESS_HERO: String = "skysplit_demo_stress_hero"
+        private const val DEBUG_EXTRA_DEMO_EXPAND_PRESSURE: String = "skysplit_demo_expand_pressure"
+        private const val DEBUG_EXTRA_DEMO_TAILSCALE: String = "skysplit_demo_tailscale"
         private const val DEBUG_EXTRA_DEMO_TAB: String = "skysplit_demo_tab"
         private const val DEBUG_EXTRA_DEMO_SHEET: String = "skysplit_demo_sheet"
         private const val DEBUG_EXTRA_DEMO_THEME: String = "skysplit_demo_theme"
@@ -123,6 +131,11 @@ class MainActivity : ComponentActivity() {
             val seedAccuracy = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_ACCURACY, false) }.getOrDefault(false)
             val scrubRaw = runCatching { intent.getIntExtra(DEBUG_EXTRA_DEMO_ACCURACY_SCRUB, -1) }.getOrDefault(-1)
             val scrubIndex = scrubRaw.takeIf { it >= 0 }
+            val scrubHourRaw = runCatching { intent.getIntExtra(DEBUG_EXTRA_DEMO_SCRUB_HOUR, -1) }.getOrDefault(-1)
+            val scrubHourIndex = scrubHourRaw.takeIf { it >= 0 }
+            val stressHero = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_STRESS_HERO, false) }.getOrDefault(false)
+            val expandPressure = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EXPAND_PRESSURE, false) }.getOrDefault(false)
+            val seedTailscale = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_TAILSCALE, false) }.getOrDefault(false)
             val tabName = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_TAB) }.getOrNull()
             val targetTab = tabName?.trim()?.uppercase(Locale.ROOT)?.let { raw ->
                 SkysplitTab.entries.firstOrNull { it.name == raw }
@@ -143,6 +156,10 @@ class MainActivity : ComponentActivity() {
 
             val hasAny = seedAccuracy ||
                 scrubIndex != null ||
+                scrubHourIndex != null ||
+                stressHero ||
+                expandPressure ||
+                seedTailscale ||
                 targetTab != null ||
                 !targetSheet.isNullOrBlank() ||
                 themeMode != null ||
@@ -158,6 +175,10 @@ class MainActivity : ComponentActivity() {
             return DebugDemoLaunchConfig(
                 seedAccuracy = seedAccuracy,
                 accuracyScrubIndex = scrubIndex,
+                scrubHourIndex = scrubHourIndex,
+                stressHero = stressHero,
+                expandPressure = expandPressure,
+                seedTailscale = seedTailscale,
                 targetTab = targetTab,
                 targetSheet = targetSheet,
                 themeMode = themeMode,

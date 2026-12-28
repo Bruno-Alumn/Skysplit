@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -44,11 +45,41 @@ import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import java.util.Locale
 
 internal fun advisorySeverityLabel(severity: WeatherAdvisorySeverity): String = when (severity) {
     WeatherAdvisorySeverity.EXTREME -> "Extreme"
     WeatherAdvisorySeverity.SEVERE -> "Severe"
     WeatherAdvisorySeverity.MODERATE -> "Moderate"
+}
+
+/**
+ * Formats the calm inline source metadata label for [SevereAdvisoryStrip] (borderless editorial
+ * typography — no pill-in-box capsules inside the advisory strip).
+ */
+internal fun formatAdvisorySourceLabel(
+    isOfficial: Boolean,
+    source: String,
+    consensusFallback: String = "Consensus",
+): String {
+    val raw = if (isOfficial) source.trim().ifEmpty { consensusFallback } else consensusFallback
+    return raw.uppercase(Locale.ROOT)
+}
+
+/**
+ * Prevents mid-word clipping of advisory summaries at 2.0x accessibility font scale while keeping
+ * collapsed advisories compact at 1.0x.
+ */
+internal fun resolveAdvisorySummaryMaxLines(
+    expanded: Boolean,
+    fontScale: Float,
+): Int {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    return when {
+        expanded -> if (safeScale >= 1.5f) 5 else 4
+        safeScale >= 1.5f -> 3
+        else -> 2
+    }
 }
 
 internal fun buildSevereAdvisoryA11ySummary(
@@ -95,6 +126,7 @@ fun SevereAdvisoryStrip(
 ) {
     val primary = advisories.firstOrNull() ?: return
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     var expanded by rememberSaveable(primary.id, advisories.size) { mutableStateOf(false) }
 
     val accent: Color = when (primary.severity) {
@@ -154,13 +186,17 @@ fun SevereAdvisoryStrip(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    AdvisorySourceBadge(
-                        text = if (primary.isOfficial) primary.source else stringResource(R.string.advisory_consensus_tag),
+                    AdvisorySourceInlineTag(
+                        text = formatAdvisorySourceLabel(
+                            isOfficial = primary.isOfficial,
+                            source = primary.source,
+                            consensusFallback = stringResource(R.string.advisory_consensus_tag),
+                        ),
                         accent = accent,
                     )
                     if (extraCount > 0) {
                         Text(
-                            text = "+$extraCount",
+                            text = "· +$extraCount",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = accent,
                             maxLines = 1,
@@ -171,7 +207,7 @@ fun SevereAdvisoryStrip(
                     text = primary.summary,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
-                    maxLines = if (expanded) 3 else 1,
+                    maxLines = resolveAdvisorySummaryMaxLines(expanded = expanded, fontScale = fontScale),
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -210,27 +246,20 @@ fun SevereAdvisoryStrip(
 }
 
 @Composable
-private fun AdvisorySourceBadge(
+private fun AdvisorySourceInlineTag(
     text: String,
     accent: Color,
 ) {
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(accent.copy(alpha = 0.16f))
-            .padding(horizontal = 6.dp, vertical = 1.5.dp),
-    ) {
-        Text(
-            text = text.uppercase(),
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = 9.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.5.sp,
-            ),
-            color = accent,
-            maxLines = 1,
-        )
-    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.6.sp,
+        ),
+        color = accent,
+        maxLines = 1,
+        softWrap = false,
+    )
 }
 
 @Composable
@@ -258,8 +287,12 @@ private fun AdvisoryDetailRow(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                AdvisorySourceBadge(
-                    text = if (advisory.isOfficial) advisory.source else stringResource(R.string.advisory_consensus_tag),
+                AdvisorySourceInlineTag(
+                    text = formatAdvisorySourceLabel(
+                        isOfficial = advisory.isOfficial,
+                        source = advisory.source,
+                        consensusFallback = stringResource(R.string.advisory_consensus_tag),
+                    ),
                     accent = accent,
                 )
             }
@@ -295,7 +328,7 @@ private fun AdvisoryDetailRow(
                     text = expiryLabel,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {

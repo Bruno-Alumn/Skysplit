@@ -127,6 +127,7 @@ fun ModelsTab(
     actions: SkysplitActions,
     modifier: Modifier = Modifier,
     posture: FoldPostureState = FoldPostureState(),
+    demoExpandPressure: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
@@ -400,6 +401,7 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
+                        demoExpandPressure = demoExpandPressure,
                         callbacks = stableCallbacks,
                     )
 
@@ -428,6 +430,7 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         posture = posture,
+                        demoExpandPressure = demoExpandPressure,
                         callbacks = stableCallbacks,
                     )
 
@@ -457,6 +460,7 @@ fun ModelsTab(
                         onShareClick = onShareClick,
                         use24Hour = use24Hour,
                         bottomClearance = bottomChromeClearance,
+                        demoExpandPressure = demoExpandPressure,
                         callbacks = stableCallbacks,
                     )
                 }
@@ -502,6 +506,7 @@ private fun CompactModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     bottomClearance: androidx.compose.ui.unit.Dp,
+    demoExpandPressure: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
@@ -632,6 +637,7 @@ private fun CompactModelsContent(
                     onSetAqiScale = callbacks.onSetAqiScale,
                     onScrubHour = onScrubGlobalHour,
                     onScrubActiveChange = onScrubActiveChange,
+                    demoExpandPressure = demoExpandPressure,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -718,6 +724,7 @@ private fun WideSplitModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
+    demoExpandPressure: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
@@ -867,6 +874,7 @@ private fun WideSplitModelsContent(
                     onSetAqiScale = callbacks.onSetAqiScale,
                     onScrubHour = onScrubGlobalHour,
                     onScrubActiveChange = onScrubActiveChange,
+                    demoExpandPressure = demoExpandPressure,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -949,6 +957,7 @@ private fun TabletopModelsContent(
     onShareClick: () -> Unit,
     use24Hour: Boolean,
     posture: FoldPostureState,
+    demoExpandPressure: Boolean,
     callbacks: ModelsTabCallbacks,
 ) {
     val colors = LocalSkysplitColors.current
@@ -1102,6 +1111,7 @@ private fun TabletopModelsContent(
                     onSetAqiScale = callbacks.onSetAqiScale,
                     onScrubHour = onScrubGlobalHour,
                     onScrubActiveChange = onScrubActiveChange,
+                    demoExpandPressure = demoExpandPressure,
                 )
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
             }
@@ -1167,7 +1177,7 @@ private fun RainApproachingChip(
             minutesUntilStart = nowcast.minutesUntilStart,
             approximate = nowcast.source == RainNowcastSource.MODELS,
         )
-        val startClock = formatClockTime(nowcast.startMillis, timeZoneId, use24Hour)
+        val startClock = formatChartAxisHour(nowcast.startMillis, timeZoneId, use24Hour)
         val d = buildString {
             append(startClock)
             when (nowcast.source) {

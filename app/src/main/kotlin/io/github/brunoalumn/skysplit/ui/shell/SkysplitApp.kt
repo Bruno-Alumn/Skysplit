@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -93,6 +94,35 @@ import io.github.brunoalumn.skysplit.ui.sheets.ModelsSheet
 import io.github.brunoalumn.skysplit.ui.sheets.SettingsSheet
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 
+internal data class TopBarCityTitleStyle(
+    val fontSizeSp: Float,
+    val lineHeightSp: Float,
+    val maxLines: Int,
+)
+
+/**
+ * Resolves top-bar city title typography so long multi-word city names (e.g.
+ * `"San Sebastián de los Reyes"`) wrap cleanly on word boundaries without mid-word clipping
+ * across 360dp phones and 701dp foldables from 1.0x through 2.0x font scale.
+ */
+internal fun resolveTopBarCityTitleStyle(
+    fontScale: Float,
+    baseFontSizeSp: Float = 16f,
+): TopBarCityTitleStyle {
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val maxMultiplier = 1.41f
+    val effectiveFontSp = if (safeScale > maxMultiplier) {
+        baseFontSizeSp * maxMultiplier / safeScale
+    } else {
+        baseFontSizeSp
+    }
+    return TopBarCityTitleStyle(
+        fontSizeSp = effectiveFontSp,
+        lineHeightSp = effectiveFontSp * 1.22f,
+        maxLines = 2,
+    )
+}
+
 @Composable
 fun SkysplitApp(
     state: SkysplitUiState,
@@ -100,6 +130,7 @@ fun SkysplitApp(
     modifier: Modifier = Modifier,
     isTabletop: Boolean = false,
     demoAccuracyScrubIndex: Int? = null,
+    demoExpandPressure: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val backdrop = rememberOptionalGlassBackdrop()
@@ -172,6 +203,7 @@ fun SkysplitApp(
                                 state = state,
                                 actions = actions,
                                 posture = postureState,
+                                demoExpandPressure = demoExpandPressure,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .padding(start = sideRailInset),
@@ -349,9 +381,12 @@ private fun SkysplitTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
-                .padding(horizontal = 12.dp, vertical = 2.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val titleStyleMetrics = remember(density.fontScale) {
+                resolveTopBarCityTitleStyle(fontScale = density.fontScale)
+            }
             // Left: tappable & horizontally swipeable City selector (>= 48dp height) with subtle dot indicator
             Box(
                 modifier = Modifier
@@ -399,7 +434,7 @@ private fun SkysplitTopBar(
                 Column(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .clip(CircleShape)
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable(role = Role.Button, onClick = onOpenCities)
                         .semantics {
                             contentDescription = citySelectorCd
@@ -458,9 +493,13 @@ private fun SkysplitTopBar(
                             )
                             Text(
                                 text = animatedTitle,
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = titleStyleMetrics.fontSizeSp.sp,
+                                    lineHeight = titleStyleMetrics.lineHeightSp.sp,
+                                ),
                                 color = colors.ink,
-                                maxLines = 1,
+                                maxLines = titleStyleMetrics.maxLines,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )

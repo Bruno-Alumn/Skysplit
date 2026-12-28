@@ -20,6 +20,10 @@ import kotlin.math.sin
 internal data class DebugDemoLaunchConfig(
     val seedAccuracy: Boolean = false,
     val accuracyScrubIndex: Int? = null,
+    val scrubHourIndex: Int? = null,
+    val stressHero: Boolean = false,
+    val expandPressure: Boolean = false,
+    val seedTailscale: Boolean = false,
     val targetTab: SkysplitTab? = null,
     val targetSheet: String? = null,
     val themeMode: ThemeMode? = null,
@@ -146,17 +150,20 @@ internal object DebugDemoSeeding {
                     (warmingTrend + diurnal + offset * 0.55 + splitW * splitEnvelope).coerceIn(-16.0, 16.0)
                 }
 
-                // Active frontal rain band hours 2..15 + secondary showers days 2-4
-                val primaryRain = if (h in 2..14) {
-                    val peak = kotlin.math.exp(-((h - 7.5) * (h - 7.5)) / 12.0)
+                // Active frontal rain band starting at h=1 (within 2h nowcast lookahead; dry at h=0)
+                // plus secondary showers days 2-4
+                val primaryRain = if (h in 1..14) {
+                    val peak = kotlin.math.exp(-((h - 6.5) * (h - 6.5)) / 14.0)
                     (3.8 * peak * rainScale).takeIf { it >= 0.12 } ?: 0.0
                 } else if (h in 52..62 || h in 102..110) {
                     (1.9 * rainScale).takeIf { it >= 0.12 } ?: 0.0
                 } else {
                     0.0
                 }
-                val windMs = (5.5 + 6.5 * kotlin.math.exp(-((h - 9.0) * (h - 9.0)) / 40.0) + 1.4 * cos(h / 4.0) + offset * 0.35)
+                val windMs = (5.5 + 8.5 * kotlin.math.exp(-((h - 9.0) * (h - 9.0)) / 32.0) + 1.4 * cos(h / 4.0) + offset * 0.35)
                     .coerceIn(1.5, 22.0)
+                // Frontal gust peak reaches ~22.5 m/s (~81 km/h) at h=9 so Wind Advisory coexists with Cold Advisory
+                val gustMultiplier = if (h in 6..12) 1.62 else 1.45
                 val windDir = ((235.0 + h * 4.5 + offset * 8.0) % 360.0 + 360.0) % 360.0
                 val clouds = if (primaryRain > 0.1) 88.0 else (35.0 + 30.0 * sin(h / 6.0)).coerceIn(10.0, 95.0)
                 val humidity = if (primaryRain > 0.1) 86.0 else (58.0 + 16.0 * cos(h / 7.0)).coerceIn(32.0, 96.0)
@@ -176,7 +183,7 @@ internal object DebugDemoSeeding {
                         dewPointC = baseTemp - 3.0,
                         precipitationMm = primaryRain,
                         windSpeedMs = windMs,
-                        windGustsMs = windMs * 1.45,
+                        windGustsMs = windMs * gustMultiplier,
                         windDirectionDeg = windDir,
                         cloudCoverPct = clouds,
                         humidityPct = humidity,

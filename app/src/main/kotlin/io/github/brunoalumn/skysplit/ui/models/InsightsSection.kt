@@ -224,7 +224,7 @@ private fun CustomOutdoorThresholdsCard(
     val summary = remember(norm, settings.tempUnit, settings.windUnit) {
         val windLabel = formatWindLimitLabel(norm.maxWindKmh, settings.windUnit)
         val cloudLabel = if (norm.maxCloudPct >= 99.5) "Any sky" else "≤${norm.maxCloudPct.roundToInt()}% clouds"
-        val tempLabel = "${formatTempLimit(norm.minTempC, settings.tempUnit)}–${formatTempLimit(norm.maxTempC, settings.tempUnit)}"
+        val tempLabel = Formatters.temperatureRange(norm.minTempC, norm.maxTempC, settings.tempUnit, decimals = 0)
         "${norm.daylightMode.label} · ≤$windLabel · $cloudLabel · $tempLabel"
     }
 
@@ -323,7 +323,7 @@ private fun CustomOutdoorThresholdsCard(
                     val label = if (band.first <= -14.0 && band.second >= 39.0) {
                         "Any"
                     } else {
-                        "${formatTempLimit(band.first, settings.tempUnit)}–${formatTempLimit(band.second, settings.tempUnit)}"
+                        Formatters.temperatureRange(band.first, band.second, settings.tempUnit, decimals = 0)
                     }
                     band to label
                 }
@@ -510,7 +510,9 @@ private fun OutdoorWindowInsightBlock(
                         ),
                         color = colors.softInk,
                         maxLines = 2,
-                        modifier = Modifier.semantics { heading() },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .semantics { heading() },
                     )
                     if (accentDotColor != null) {
                         Box(
@@ -629,7 +631,7 @@ private fun OutdoorWindowInsightBlock(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(end = 92.dp),
+                        .padding(end = 108.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -643,7 +645,9 @@ private fun OutdoorWindowInsightBlock(
                         color = colors.softInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.semantics { heading() },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .semantics { heading() },
                     )
                     if (accentDotColor != null) {
                         Box(
@@ -807,6 +811,7 @@ private fun InsightRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -837,8 +842,10 @@ private fun InsightRow(
                         letterSpacing = 0.7.sp,
                     ),
                     color = colors.softInk,
-                    maxLines = 1,
-                    modifier = Modifier.semantics { heading() },
+                    maxLines = 2,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .semantics { heading() },
                 )
                 if (accentDotColor != null) {
                     Box(
@@ -854,7 +861,7 @@ private fun InsightRow(
                 text = headline,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
-                maxLines = 2,
+                maxLines = if (fontScale >= 1.5f) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
@@ -862,7 +869,7 @@ private fun InsightRow(
                 text = detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.softInk,
-                maxLines = 2,
+                maxLines = if (fontScale >= 1.5f) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }

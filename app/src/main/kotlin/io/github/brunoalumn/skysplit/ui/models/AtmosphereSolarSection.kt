@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -92,6 +93,7 @@ import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MoonPhaseInfo
 import io.github.brunoalumn.skysplit.core.model.PollenLevel
 import io.github.brunoalumn.skysplit.core.model.PressureHistory48h
+import io.github.brunoalumn.skysplit.core.model.PressureHistoryPoint
 import io.github.brunoalumn.skysplit.core.model.PressureTrend
 import io.github.brunoalumn.skysplit.core.model.PressureTrendDirection
 import io.github.brunoalumn.skysplit.core.model.PressureUnit
@@ -174,6 +176,40 @@ internal fun resolveTapScrubHour(
 }
 
 /**
+ * Resolves the active scrubbed point index inside the 48-hour pressure history, returning `null`
+ * when idle or when the scrubbed hour falls outside the 48-hour pressure window.
+ */
+internal fun resolveScrubbedPressurePointIndex(
+    points: List<PressureHistoryPoint>,
+    activeGlobalHourIndex: Int?,
+): Int? {
+    val target = activeGlobalHourIndex ?: return null
+    return points.indexOfFirst { it.hourIndex == target }.takeIf { it >= 0 }
+}
+
+/**
+ * Formats the trailing header readout for the expanded 48-hour pressure chart:
+ * shows the active scrubbed timestamp + exact pressure when scrubbed, or the 48h range + net
+ * change when idle.
+ */
+internal fun formatPressureChartHeaderReadout(
+    history: PressureHistory48h,
+    scrubbedPoint: PressureHistoryPoint?,
+    pressureUnit: PressureUnit,
+    timeZoneId: String,
+    use24Hour: Boolean,
+): String {
+    if (scrubbedPoint != null && scrubbedPoint.medianHpa.isFinite()) {
+        val whenLabel = formatEditorialDayAndTime(scrubbedPoint.epochMillis, timeZoneId, use24Hour)
+        val valueLabel = formatPressure(scrubbedPoint.medianHpa, pressureUnit)
+        return "$whenLabel · $valueLabel"
+    }
+    val rangeText = "${formatPressure(history.minHpa, pressureUnit, includeUnit = false)}–${formatPressure(history.maxHpa, pressureUnit)}"
+    val netText = "${formatPressureDelta(history.netChangeHpa, pressureUnit, includeUnit = true)} / 48 h"
+    return "$rangeText · $netText"
+}
+
+/**
  * Minimalist editorial Atmosphere & Solar section rendered with pure custom Canvas graphics
  * and 1.dp hairlines (zero Material cards). Reflects either the current hour or the scrubbed hour.
  */
@@ -188,6 +224,7 @@ fun AtmosphereSolarSection(
     onSetAqiScale: (AqiScale) -> Unit = {},
     onScrubHour: ((Int?) -> Unit)? = null,
     onScrubActiveChange: (Boolean) -> Unit = {},
+    demoExpandPressure: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val hourIndex = (activeGlobalHourIndex ?: 0).coerceIn(0, (comparison.hourly.size - 1).coerceAtLeast(0))
@@ -241,7 +278,12 @@ fun AtmosphereSolarSection(
     val pressureHistory = remember(comparison.hourly) {
         ConsensusEngine.pressureHistory48h(comparison.hourly)
     }
-    var showPressureChart by rememberSaveable(comparison.city.id) { mutableStateOf(false) }
+    var showPressureChart by rememberSaveable(comparison.city.id) { mutableStateOf(demoExpandPressure) }
+    LaunchedEffect(demoExpandPressure) {
+        if (demoExpandPressure) {
+            showPressureChart = true
+        }
+    }
 
     // Resolve UV from models first; fall back to astronomical clear-sky + cloud attenuation if no model supplies UV.
     val modelUv = hour.uvIndex
@@ -280,14 +322,14 @@ fun AtmosphereSolarSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // Section Eyebrow + context timestamp (wraps cleanly at 2x font)
+        // Section Eyebrow + context timestamp (fixed minHeight = 48.dp keeps zero vertical jitter between idle & scrubbed)
         FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 24.dp),
+                .heightIn(min = 48.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
@@ -299,26 +341,60 @@ fun AtmosphereSolarSection(
                     letterSpacing = 0.8.sp,
                 ),
                 color = colors.softInk,
-                maxLines = 1,
+                maxLines = 2,
                 modifier = Modifier
                     .padding(end = 12.dp)
                     .semantics { heading() },
             )
-            val contextLabel = if (isInspecting) {
-                formatEditorialDayAndTime(hour.epochMillis, tzId, use24Hour)
+            if (isInspecting) {
+                val scrubbedLabel = formatEditorialDayAndTime(hour.epochMillis, tzId, use24Hour)
+                if (onScrubHour != null) {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(role = Role.Button) { onScrubHour(null) }
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "Inspecting $scrubbedLabel. Tap to reset to now."
+                            }
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Text(
+                            text = scrubbedLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        CloseGlyph(
+                            color = colors.softInk,
+                            size = if (LocalDensity.current.fontScale >= 1.5f) 12.dp else 10.dp,
+                        )
+                    }
+                } else {
+                    Text(
+                        text = scrubbedLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             } else {
-                solarDay.solarNoonMillis?.let {
+                val solarNoonLabel = solarDay.solarNoonMillis?.let {
                     "${stringResource(R.string.solar_noon_label)} ${formatClockTime(it, tzId, use24Hour)}"
-                } ?: ""
-            }
-            if (contextLabel.isNotEmpty()) {
-                Text(
-                    text = contextLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.softInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                }.orEmpty()
+                if (solarNoonLabel.isNotEmpty()) {
+                    Text(
+                        text = solarNoonLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
@@ -1074,10 +1150,10 @@ private fun SolarDaylightArcBlock(
                         val curY = yForElev(solarDay.currentElevationDeg)
                         if (isInspecting) {
                             drawLine(
-                                color = colors.ink.copy(alpha = if (colors.isDark) 0.34f else 0.28f),
+                                color = colors.ink.copy(alpha = if (colors.isDark) 0.48f else 0.38f),
                                 start = Offset(curX, padTop),
                                 end = Offset(curX, padTop + plotH),
-                                strokeWidth = 1.dp.toPx(),
+                                strokeWidth = 1.25.dp.toPx(),
                             )
                         }
                         val activeColor = when {
@@ -1250,7 +1326,7 @@ private fun SolarDaylightArcBlock(
                                 fontWeight = if (solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR) FontWeight.SemiBold else FontWeight.Normal,
                             ),
                             color = if (solarDay.activeLightPhase == SolarLightPhase.GOLDEN_HOUR) colors.ink else colors.softInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1267,7 +1343,7 @@ private fun SolarDaylightArcBlock(
                                 fontWeight = if (solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR) FontWeight.SemiBold else FontWeight.Normal,
                             ),
                             color = if (solarDay.activeLightPhase == SolarLightPhase.BLUE_HOUR) colors.ink else colors.softInk,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -1650,7 +1726,7 @@ private fun BarometricPressureChartBlock(
     }
     val measuredTicks = remember(points, tickIndices, timeZoneId, use24Hour, labelStyle, density) {
         tickIndices.map { idx ->
-            val label = if (idx == 0) "Now" else formatDayAndTime(points[idx].epochMillis, timeZoneId, use24Hour)
+            val label = if (idx == 0) "Now" else formatEditorialDayAndTime(points[idx].epochMillis, timeZoneId, use24Hour)
             idx to textMeasurer.measure(label, labelStyle)
         }
     }
@@ -1675,18 +1751,25 @@ private fun BarometricPressureChartBlock(
             if (idx >= 0) idx to marker else null
         }
     }
-    val activeIdx = remember(points, activeGlobalHourIndex) {
-        activeGlobalHourIndex?.let { target ->
-            points.indexOfFirst { it.hourIndex == target }.takeIf { it >= 0 }
-        } ?: 0
+    val scrubbedPointIdx = remember(points, activeGlobalHourIndex) {
+        resolveScrubbedPressurePointIndex(points, activeGlobalHourIndex)
     }
+    val isScrubbedInChart = scrubbedPointIdx != null
+    val activeIdx = scrubbedPointIdx ?: 0
     val activeStateDesc = remember(points, activeIdx, pressureUnit, timeZoneId, use24Hour) {
         val pt = points[activeIdx]
         "${formatDayAndTime(pt.epochMillis, timeZoneId, use24Hour)}: ${formatPressure(pt.medianHpa, pressureUnit)}"
     }
 
-    val rangeText = "${formatPressure(history.minHpa, pressureUnit, includeUnit = false)}–${formatPressure(history.maxHpa, pressureUnit)}"
-    val netText = "${formatPressureDelta(history.netChangeHpa, pressureUnit, includeUnit = true)} / 48 h"
+    val headerReadoutText = remember(history, points, scrubbedPointIdx, pressureUnit, timeZoneId, use24Hour) {
+        formatPressureChartHeaderReadout(
+            history = history,
+            scrubbedPoint = scrubbedPointIdx?.let(points::getOrNull),
+            pressureUnit = pressureUnit,
+            timeZoneId = timeZoneId,
+            use24Hour = use24Hour,
+        )
+    }
     val spoken = remember(history, pressureUnit, timeZoneId, use24Hour) {
         buildPressureChartA11ySummary(history, pressureUnit, timeZoneId, use24Hour)
     }
@@ -1735,10 +1818,12 @@ private fun BarometricPressureChartBlock(
                 }
             }
             Text(
-                text = "$rangeText · $netText",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.softInk,
-                maxLines = 1,
+                text = headerReadoutText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (isScrubbedInChart) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = if (isScrubbedInChart) colors.ink else colors.softInk,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -2015,17 +2100,31 @@ private fun BarometricPressureChartBlock(
                             drawCircle(color = markerColor, radius = 2.8.dp.toPx(), center = Offset(mx, my))
                         }
 
-                        // Active / scrubbed hour highlight
+                        // Active / scrubbed hour highlight (crisp hairline + white-in-dark / black-in-light dot)
                         val ax = xForIdx(activeIdx)
                         val ay = yForHpa(points[activeIdx].medianHpa)
                         drawLine(
-                            color = colors.ink.copy(alpha = 0.35f),
+                            color = colors.ink.copy(
+                                alpha = if (isScrubbedInChart) {
+                                    if (colors.isDark) 0.52f else 0.44f
+                                } else {
+                                    0.32f
+                                },
+                            ),
                             start = Offset(ax, padTop),
                             end = Offset(ax, plotBottom),
-                            strokeWidth = 1.dp.toPx(),
+                            strokeWidth = if (isScrubbedInChart) 1.25.dp.toPx() else 1.dp.toPx(),
                         )
-                        drawCircle(color = colors.paper, radius = 4.8.dp.toPx(), center = Offset(ax, ay))
-                        drawCircle(color = colors.ink, radius = 3.dp.toPx(), center = Offset(ax, ay))
+                        drawCircle(
+                            color = colors.paper,
+                            radius = if (isScrubbedInChart) 5.5.dp.toPx() else 4.8.dp.toPx(),
+                            center = Offset(ax, ay),
+                        )
+                        drawCircle(
+                            color = colors.ink,
+                            radius = if (isScrubbedInChart) 3.5.dp.toPx() else 3.dp.toPx(),
+                            center = Offset(ax, ay),
+                        )
 
                         // Y-axis labels (guarded against horizontal plot overlap & vertical collision on narrow/2x screens)
                         val yAxisPad = 6.dp.toPx()

@@ -30,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -322,8 +323,7 @@ private fun IdleConsensusHero(
                 if (isNotEmpty()) append("  ·  ")
                 append(
                     "${Formatters.formatCount(tempEnv.count, "model", "models")}: " +
-                        "${formatTemperature(tempEnv.min, settings.tempUnit, 1)}–" +
-                        formatTemperature(tempEnv.max, settings.tempUnit, 1),
+                        formatTemperatureRange(tempEnv.min, tempEnv.max, settings.tempUnit, 1),
                 )
             }
             if (metric == MetricKind.WIND) {
@@ -493,6 +493,16 @@ private fun AemetInlineKeyCta(
     }
 }
 
+internal fun resolveScrubReadoutFontSp(
+    compact: Boolean,
+    fontScale: Float,
+): Float {
+    val baseSp = if (compact) 30f else 36f
+    val safeScale = if (fontScale.isFinite() && fontScale > 0f) fontScale else 1f
+    val maxMultiplier = 1.45f
+    return if (safeScale > maxMultiplier) baseSp * maxMultiplier / safeScale else baseSp
+}
+
 @Composable
 private fun PinnedScrubReadout(
     comparison: ComparisonData,
@@ -507,13 +517,19 @@ private fun PinnedScrubReadout(
     onToggleFocusedModel: (WeatherModel) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
     val tzId = comparison.city.timeZoneId
     val timeLabel = formatEditorialDayAndTime(hour.epochMillis, tzId, use24Hour)
     val envelope = hour.envelopeFor(metric)
     val consensusText = envelope?.median?.let { formatMetricValue(it, metric, settings) } ?: "–"
     val spreadText = envelope?.takeIf { it.count >= 2 }?.let {
-        "${formatHalfSpread(it, metric, settings)} (${formatSpread(it.spread, metric, settings)} spread)"
+        if (metric == MetricKind.TEMP) {
+            "${formatHalfSpread(it, metric, settings)} · ${formatTemperatureRange(it.min, it.max, settings.tempUnit, 1)}"
+        } else {
+            "${formatHalfSpread(it, metric, settings)} (${formatSpread(it.spread, metric, settings)} spread)"
+        }
     }
+    val readoutFontSp = resolveScrubReadoutFontSp(compact = compact, fontScale = fontScale).sp
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -522,7 +538,8 @@ private fun PinnedScrubReadout(
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -540,31 +557,40 @@ private fun PinnedScrubReadout(
                 AgreementBadge(level = hour.agreement, prefix = null)
             }
 
-            if (showClearChip) {
-                Box(
+            // Keep reset chip in layout with alpha fade while actively dragging so chart & hero never jump vertically.
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .graphicsLayer { alpha = if (showClearChip) 1f else 0f }
+                    .clickable(enabled = showClearChip, role = Role.Button, onClick = onClear)
+                    .semantics {
+                        if (showClearChip) {
+                            contentDescription = "Clear selected hour"
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = onClear)
-                        .semantics { contentDescription = "Clear selected hour" },
-                    contentAlignment = Alignment.Center,
+                        .heightIn(min = 30.dp)
+                        .clip(CircleShape)
+                        .background(colors.wash)
+                        .border(0.75.dp, colors.hairline, CircleShape)
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 28.dp)
-                            .clip(CircleShape)
-                            .background(colors.wash)
-                            .border(0.75.dp, colors.hairline, CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.action_close),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.softInk,
-                        )
-                        CloseGlyph(color = colors.softInk, size = 11.dp)
-                    }
+                    Text(
+                        text = stringResource(R.string.action_close),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = colors.ink,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    CloseGlyph(
+                        color = colors.softInk,
+                        size = if (fontScale >= 1.5f) 13.dp else 11.dp,
+                    )
                 }
             }
         }
@@ -573,20 +599,22 @@ private fun PinnedScrubReadout(
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = consensusText,
                 style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = if (compact) 30.sp else 36.sp,
+                    fontSize = readoutFontSp,
+                    lineHeight = (readoutFontSp.value * 1.15f).sp,
                     fontWeight = FontWeight.SemiBold,
                 ),
                 color = colors.ink,
                 maxLines = 1,
+                softWrap = false,
             )
 
             Column(
                 verticalArrangement = Arrangement.Center,
-                modifier = Modifier.padding(top = 4.dp),
             ) {
                 if (spreadText != null) {
                     Text(
@@ -883,7 +911,8 @@ private fun AgreementBadge(
             text = text,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = colors.ink,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -993,7 +1022,7 @@ private fun RainOutlookBadge(
     } else if (outlook.isRainNow || outlook.firstRainMillis == null) {
         "${outlook.rainyModels}/${outlook.totalModels} rain now"
     } else {
-        "${outlook.rainyModels}/${outlook.totalModels} rain · ${formatClockTime(outlook.firstRainMillis, timeZoneId, use24Hour)}"
+        "${outlook.rainyModels}/${outlook.totalModels} rain · ${formatChartAxisHour(outlook.firstRainMillis, timeZoneId, use24Hour)}"
     }
     val spoken = buildRainOutlookBadgeA11ySummary(
         rainyModels = outlook.rainyModels,
@@ -1017,7 +1046,8 @@ private fun RainOutlookBadge(
                 fontWeight = if (isWet) FontWeight.Medium else FontWeight.Normal,
             ),
             color = if (isWet) accent else colors.softInk,
-            maxLines = 1,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

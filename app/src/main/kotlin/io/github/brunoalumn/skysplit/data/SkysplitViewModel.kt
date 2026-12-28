@@ -1230,13 +1230,14 @@ class SkysplitViewModel(
         if (!BuildConfig.DEBUG) return
         config.themeMode?.let(::setThemeMode)
 
-        if (config.cityPreset.equals("stress", ignoreCase = true)) {
+        if (config.stressHero || config.cityPreset.equals("stress", ignoreCase = true)) {
             citySwitchJob?.cancel()
             forecastRefreshJob?.cancel()
             missingModelsJob?.cancel()
             recomputeJob?.cancel()
             val stressComp = DebugDemoSeeding.buildStressComparison(System.currentTimeMillis())
             val stressCity = stressComp.city
+            val clampedScrub = config.scrubHourIndex?.coerceIn(0, (stressComp.hourly.size - 1).coerceAtLeast(0))
             _uiState.update { state ->
                 state.copy(
                     activeCity = stressCity,
@@ -1246,7 +1247,7 @@ class SkysplitViewModel(
                     isRefreshing = false,
                     errorMessage = null,
                     selectedDayIndex = 0,
-                    selectedHourIndex = null,
+                    selectedHourIndex = clampedScrub,
                 )
             }
         } else if (config.cityPreset.equals("madrid", ignoreCase = true)) {
@@ -1293,6 +1294,51 @@ class SkysplitViewModel(
             _uiState.update { it.copy(accuracySummary = summary) }
         } else {
             debugDemoAccuracyOverride = null
+        }
+
+        if (config.scrubHourIndex != null && !config.stressHero && !config.cityPreset.equals("stress", ignoreCase = true)) {
+            viewModelScope.launch {
+                repeat(20) {
+                    if (_uiState.value.comparisonData != null) return@repeat
+                    delay(250L)
+                }
+                val comp = _uiState.value.comparisonData ?: return@launch
+                if (comp.hourly.isNotEmpty()) {
+                    val idx = config.scrubHourIndex.coerceIn(0, comp.hourly.lastIndex)
+                    _uiState.update { it.copy(selectedDayIndex = 0, selectedHourIndex = idx) }
+                }
+            }
+        }
+
+        if (config.seedTailscale) {
+            val nowMillis = System.currentTimeMillis()
+            val demoPeers = listOf(
+                io.github.brunoalumn.skysplit.core.model.SyncPeer(
+                    host = "100.64.10.2",
+                    deviceName = "MacBook Pro",
+                    lastSyncMillis = nowMillis - 4L * 60_000L,
+                    latencyMillis = 14L,
+                    lastError = null,
+                ),
+                io.github.brunoalumn.skysplit.core.model.SyncPeer(
+                    host = "100.64.10.9",
+                    deviceName = "iPad Air",
+                    lastSyncMillis = nowMillis - 2L * 3_600_000L,
+                    latencyMillis = null,
+                    lastError = "Connection refused",
+                ),
+            )
+            _uiState.update { state ->
+                state.copy(
+                    syncState = state.syncState.copy(
+                        isEnabled = true,
+                        isListening = true,
+                        localAddress = "100.64.10.1",
+                        syncApiKeys = true,
+                        peers = demoPeers,
+                    ),
+                )
+            }
         }
 
         if (config.aemetInvalidKey) {

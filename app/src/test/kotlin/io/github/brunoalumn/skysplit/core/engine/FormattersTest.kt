@@ -322,4 +322,52 @@ class FormattersTest {
         assertEquals("±4.5°", Formatters.formatHalfSpread(5.0, TempUnit.FAHRENHEIT, locale = Locale.US))
         assertEquals("9.0°", Formatters.formatDelta(5.0, io.github.brunoalumn.skysplit.core.model.MetricKind.TEMP, tempUnit = TempUnit.FAHRENHEIT, locale = Locale.US))
     }
+
+    @Test
+    fun `temperatureRange prevents double-minus on negative bounds and uses en-dash when non-negative`() {
+        // Both negative -> " to " with true minus signs (never "−14.2°−−9.2°" or "−14.2°–−9.2°")
+        assertEquals(
+            "−14.2° to −9.2°",
+            Formatters.temperatureRange(-14.2, -9.2, TempUnit.CELSIUS, decimals = 1, locale = Locale.US),
+        )
+        // Negative to positive -> " to "
+        assertEquals(
+            "−4° to 6°",
+            Formatters.temperatureRange(-4.0, 6.0, TempUnit.CELSIUS, decimals = 0, locale = Locale.US),
+        )
+        // Positive to negative (defensive) -> " to "
+        assertEquals(
+            "2° to −3°",
+            Formatters.temperatureRange(2.0, -3.0, TempUnit.CELSIUS, decimals = 0, locale = Locale.US),
+        )
+        // Both non-negative -> crisp en-dash
+        assertEquals(
+            "5.8°–8.4°",
+            Formatters.temperatureRange(5.8, 8.4, TempUnit.CELSIUS, decimals = 1, locale = Locale.US),
+        )
+        assertEquals(
+            "16°–20°",
+            Formatters.temperatureRange(16.0, 20.0, TempUnit.CELSIUS, decimals = 0, locale = Locale.US),
+        )
+        // Negative zero rounds to 0° (non-negative) -> en-dash
+        assertEquals(
+            "0°–5°",
+            Formatters.temperatureRange(-0.2, 5.0, TempUnit.CELSIUS, decimals = 0, locale = Locale.US),
+        )
+        // Fahrenheit conversion: -14.2°C..−9.2°C = 6.4°F..15.4°F (both positive -> en-dash)
+        assertEquals(
+            "6.4°–15.4°",
+            Formatters.temperatureRange(-14.2, -9.2, TempUnit.FAHRENHEIT, decimals = 1, locale = Locale.US),
+        )
+        // Fahrenheit negative bound: -25°C..-18°C = −13°F..0°F -> " to "
+        assertEquals(
+            "−13° to 0°",
+            Formatters.temperatureRange(-25.0, -18.0, TempUnit.FAHRENHEIT, decimals = 0, locale = Locale.US),
+        )
+        // Non-finite inputs degrade safely without throwing or emitting " to " spuriously
+        assertEquals(
+            "--°–5°",
+            Formatters.temperatureRange(Double.NaN, 5.0, TempUnit.CELSIUS, decimals = 0, locale = Locale.US),
+        )
+    }
 }
