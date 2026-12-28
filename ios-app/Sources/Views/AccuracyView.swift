@@ -261,7 +261,7 @@ struct AccuracyView: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Ahead of \(runner.shortName) by \(UnitFormatter.fixed(leader.margin, 1)) pts (\(AccuracyLabels.unit(of: store.accuracyMetric)))")
+                    Text("Ahead of \(runner.shortName) by \(UnitFormatter.fixed(leader.margin, 1))\u{00A0}pts (\(AccuracyLabels.unit(of: store.accuracyMetric)))")
                         .font(.caption)
                         .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
                         .monospacedDigit()
@@ -336,7 +336,7 @@ struct AccuracyView: View {
     }
 
     private func leaderboardRow(model: WeatherModel, item: ModelRanking) -> some View {
-        let valueText = AccuracyLabels.value(of: item.accuracy, metric: store.accuracyMetric, formatter: store.formatter)
+        let valueText = AccuracyLabels.value(of: item.accuracy, metric: store.accuracyMetric, formatter: store.formatter)?.nonBreakingWeatherUnits
         let tendencies = item.accuracy.tendencies(of: store.accuracyMetric)
         let leads = AccuracyLabels.leads(of: item.accuracy)
         let leadItems = item.accuracy.leads.compactMap { lead -> (hours: Int, score: String)? in
@@ -459,7 +459,7 @@ struct AccuracyView: View {
             if !tendencies.isEmpty || leadItems.count >= 2 {
                 VStack(alignment: .leading, spacing: 3) {
                     if let first = tendencies.first {
-                        Text(AccuracyLabels.note(for: first, formatter: store.formatter))
+                        Text(AccuracyLabels.note(for: first, formatter: store.formatter).nonBreakingWeatherUnits)
                             .font(.caption)
                             .monospacedDigit()
                             .foregroundStyle(secondaryInk)

@@ -76,7 +76,7 @@ struct DaysAheadAndRainView: View {
             }
 
             if let headline = rain.headline {
-                Text(headline.text(store.timeLabels))
+                Text(headline.text(store.timeLabels).nonBreakingWeatherUnits)
                     .font(.subheadline.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
@@ -233,11 +233,11 @@ struct DaysAheadAndRainView: View {
 
     private func precipTotalSummary(_ totals: PrecipitationTotals24h) -> String {
         if totals.hasSnow && totals.hasRain {
-            return "\(store.formatter.precipitation(totals.rainMm)) rain · \(store.formatter.snowDepth(totals.estimatedSnowCm)) snow"
+            return "\(store.formatter.precipitation(totals.rainMm)) rain · \(store.formatter.snowDepth(totals.estimatedSnowCm)) snow".nonBreakingWeatherUnits
         } else if totals.hasSnow {
-            return "\(store.formatter.snowDepth(totals.estimatedSnowCm)) snow"
+            return "\(store.formatter.snowDepth(totals.estimatedSnowCm)) snow".nonBreakingWeatherUnits
         }
-        return "\(store.formatter.precipitation(totals.medianTotalMm)) total"
+        return "\(store.formatter.precipitation(totals.medianTotalMm)) total".nonBreakingWeatherUnits
     }
 
     // MARK: - 7-Day Days Ahead
@@ -554,10 +554,10 @@ struct DaysAheadAndRainView: View {
 
         var metaParts: [String] = []
         if let precip = day.precipitation, precip >= 0.05 {
-            metaParts.append("Precip ~\(store.formatter.precipitation(precip))")
+            metaParts.append("Precip ~\(store.formatter.precipitation(precip))".nonBreakingWeatherUnits)
         }
         if let high = day.high, high.spread >= 1 {
-            metaParts.append("High spread ±\(store.formatter.delta(high.spread / 2, metric: .temperature))")
+            metaParts.append("High spread ±\(store.formatter.delta(high.spread / 2, metric: .temperature))".nonBreakingWeatherUnits)
         }
         let metaLine = metaParts.joined(separator: " · ")
 

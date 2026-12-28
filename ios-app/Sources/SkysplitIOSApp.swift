@@ -148,6 +148,37 @@ struct SkysplitIOSApp: App {
                 || args.contains("--demo-stress-hero")
                 || env["SKYSPLIT_DEMO_STRESS_HERO"] == "1"
         )
+        let demoImperial = isDemo && (
+            args.contains("-demo-imperial")
+                || args.contains("--demo-imperial")
+                || env["SKYSPLIT_DEMO_IMPERIAL"] == "1"
+        )
+        let demoMetric: Metric? = {
+            guard isDemo else { return nil }
+            if let idx = args.firstIndex(of: "-demo-metric"), idx + 1 < args.count {
+                return Metric(rawValue: args[idx + 1])
+            }
+            if let idx = args.firstIndex(of: "--demo-metric"), idx + 1 < args.count {
+                return Metric(rawValue: args[idx + 1])
+            }
+            if let raw = env["SKYSPLIT_DEMO_METRIC"] {
+                return Metric(rawValue: raw)
+            }
+            return nil
+        }()
+        let demoAccuracyMetric: AccuracyMetric? = {
+            guard isDemo else { return nil }
+            if let idx = args.firstIndex(of: "-demo-accuracy-metric"), idx + 1 < args.count {
+                return AccuracyMetric(rawValue: args[idx + 1])
+            }
+            if let idx = args.firstIndex(of: "--demo-accuracy-metric"), idx + 1 < args.count {
+                return AccuracyMetric(rawValue: args[idx + 1])
+            }
+            if let raw = env["SKYSPLIT_DEMO_ACCURACY_METRIC"] {
+                return AccuracyMetric(rawValue: raw)
+            }
+            return nil
+        }()
         self.initialDemoScrollTarget = demoScrollTarget
         self.initialDemoShareStress = isDemo && (
             args.contains("-demo-share-stress")
@@ -174,7 +205,10 @@ struct SkysplitIOSApp: App {
             demoExpandDayIndex: demoExpandDayIndex,
             demoScrubHour: demoScrubHour,
             demoExpandPressure: demoExpandPressure,
-            demoStressHero: demoStressHero
+            demoStressHero: demoStressHero,
+            demoImperial: demoImperial,
+            demoMetric: demoMetric,
+            demoAccuracyMetric: demoAccuracyMetric
         )
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,

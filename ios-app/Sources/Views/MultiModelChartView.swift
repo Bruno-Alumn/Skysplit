@@ -228,7 +228,7 @@ struct MultiModelChartView: View {
                             .fill(model.color(scheme))
                             .frame(width: 7, height: 7)
                             .accessibilityHidden(true)
-                        Text("\(model.shortName) \(formatter.signedDelta(delta, metric: metric))")
+                        Text("\(model.shortName) \(formatter.signedDelta(delta, metric: metric).nonBreakingWeatherUnits)")
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
@@ -240,50 +240,29 @@ struct MultiModelChartView: View {
             return AnyView(EmptyView())
         }()
 
-        let scrubFillOpacity: Double = contrast == .increased
-            ? (scheme == .dark ? 0.24 : 0.16)
-            : (scheme == .dark ? 0.18 : 0.12)
-
         let timeLeading: AnyView = {
             if isScrubbing {
+                // Calm, borderless tappable tabular timestamp so the Hero's 44pt reset pill
+                // stays the single reset capsule in the top viewport (zero duplicate pill noise).
                 return AnyView(
                     Button {
                         scrubber.scrubbedHour = nil
                     } label: {
-                        HStack(spacing: 4) {
-                            Text(labels.dayTime(time))
-                                .font(.caption.weight(.semibold))
-                                .monospacedDigit()
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            Image(systemName: "xmark")
-                                .font(.caption2.weight(.bold))
-                                .imageScale(.small)
-                                .accessibilityHidden(true)
-                        }
-                        .foregroundStyle(accent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(accent.opacity(scrubFillOpacity))
-                        )
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(
-                                    contrast == .increased ? accent.opacity(0.92) : Color.clear,
-                                    lineWidth: 1.25
-                                )
-                        )
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                        Text(labels.dayTime(time).nonBreakingWeatherUnits)
+                            .font(.footnote.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(accent)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(minHeight: 44, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Inspecting \(labels.dayTime(time)). Double-tap to return to now.")
                 )
             }
             return AnyView(
-                Text("Now · \(labels.time(time))")
+                Text("Now · \(labels.time(time).nonBreakingWeatherUnits)")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(secondaryInk)
                     .monospacedDigit()
@@ -294,12 +273,12 @@ struct MultiModelChartView: View {
         let valueGroupSingleLine = Group {
             if let env, env.median.isFinite {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(formatter.detailed(env.median, metric: metric))
+                    Text(formatter.detailed(env.median, metric: metric).nonBreakingWeatherUnits)
                         .font(.headline.weight(.semibold))
                         .monospacedDigit()
                         .lineLimit(1)
                     if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
-                        Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
+                        Text(formatter.rangeText(min: env.min, max: env.max, metric: metric).nonBreakingWeatherUnits)
                             .font(.footnote)
                             .foregroundStyle(secondaryInk)
                             .monospacedDigit()
@@ -311,11 +290,11 @@ struct MultiModelChartView: View {
 
         let valueGroupAdaptive = Group {
             if let env, env.median.isFinite {
-                let medianText = Text(formatter.detailed(env.median, metric: metric))
+                let medianText = Text(formatter.detailed(env.median, metric: metric).nonBreakingWeatherUnits)
                     .font(.headline.weight(.semibold))
                     .monospacedDigit()
                 if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
-                    let spreadText = Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
+                    let spreadText = Text(formatter.rangeText(min: env.min, max: env.max, metric: metric).nonBreakingWeatherUnits)
                         .font(.footnote)
                         .foregroundStyle(secondaryInk)
                         .monospacedDigit()

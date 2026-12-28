@@ -130,7 +130,7 @@ struct RootView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 16)
                     .accessibilityLabel("Skysplit forecast share card preview for \(snapshot.cityName)")
-                    .task(id: "\(scheme == .dark ? "dark" : "light")-\(initialDemoShareStress ? "stress" : "std")") {
+                    .task(id: "\(scheme == .dark ? "dark" : "light")-\(initialDemoShareStress ? "stress" : "std")-\(store.temperatureUnit.rawValue)") {
                         if let png = image.pngData() {
                             let url = FileManager.default.temporaryDirectory.appendingPathComponent("demo-share-card.png")
                             try? png.write(to: url, options: .atomic)

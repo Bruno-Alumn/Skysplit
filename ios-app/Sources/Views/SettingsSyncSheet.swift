@@ -638,7 +638,7 @@ private struct TailscaleSyncDetailView: View {
 
                         if trimmedAEMET.isEmpty || store.hasInvalidAEMETKeyForCurrentCity {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Free AEMET OpenData key unlocks Spain's 1 h model.")
+                                Text("Free AEMET OpenData key unlocks Spain's 1\u{00A0}h model.")
                                     .font(.caption)
                                     .foregroundStyle(secondaryInk)
                                     .fixedSize(horizontal: false, vertical: true)
@@ -900,13 +900,13 @@ private struct TailscaleSyncDetailView: View {
             switch act {
             case .testing: return "\(addrPrefix)Checking…"
             case .syncing: return "\(addrPrefix)Syncing…"
-            case let .reachable(ms): return "\(addrPrefix)Reachable (\(ms) ms)"
-            case let .synced(date): return "\(addrPrefix)Synced \(store.localTimeLabels.time(date))"
+            case let .reachable(ms): return "\(addrPrefix)Reachable (\(ms)\u{00A0}ms)"
+            case let .synced(date): return "\(addrPrefix)Synced \(store.localTimeLabels.time(date).nonBreakingWeatherUnits)"
             case let .failed(err): return "\(addrPrefix)\(err)"
             }
         }
         if let last = sync.lastSynced[peer.id] {
-            return "\(addrPrefix)Synced \(store.localTimeLabels.time(last))"
+            return "\(addrPrefix)Synced \(store.localTimeLabels.time(last).nonBreakingWeatherUnits)"
         }
         return peer.address ?? "Local network"
     }

@@ -188,6 +188,9 @@ final class IOSWeatherStore: ObservableObject {
     private let demoScrubHour: Int?
     let demoExpandPressure: Bool
     private let demoStressHero: Bool
+    private let demoImperial: Bool
+    private let demoMetric: Metric?
+    private let demoAccuracyMetric: AccuracyMetric?
 
     private let preferences: Preferences
     private let cache: ForecastCache
@@ -245,7 +248,10 @@ final class IOSWeatherStore: ObservableObject {
         demoExpandDayIndex: Int? = nil,
         demoScrubHour: Int? = nil,
         demoExpandPressure: Bool = false,
-        demoStressHero: Bool = false
+        demoStressHero: Bool = false,
+        demoImperial: Bool = false,
+        demoMetric: Metric? = nil,
+        demoAccuracyMetric: AccuracyMetric? = nil
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
@@ -257,6 +263,9 @@ final class IOSWeatherStore: ObservableObject {
         self.demoScrubHour = isDemo ? demoScrubHour : nil
         self.demoExpandPressure = isDemo && demoExpandPressure
         self.demoStressHero = isDemo && demoStressHero
+        self.demoImperial = isDemo && demoImperial
+        self.demoMetric = isDemo ? demoMetric : nil
+        self.demoAccuracyMetric = isDemo ? demoAccuracyMetric : nil
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
@@ -279,22 +288,25 @@ final class IOSWeatherStore: ObservableObject {
 
         self.cities = preferences.cities
         self.followsLocation = preferences.followsLocation ?? false
-        self.temperatureUnit = preferences.temperatureUnit
-        self.windUnit = preferences.windUnit
-        self.precipitationUnit = preferences.precipitationUnit
-        self.pressureUnit = preferences.pressureUnit
-        self.clockFormat = preferences.clockFormat
-        self.metric = preferences.metric
+        self.temperatureUnit = self.demoImperial ? .fahrenheit : preferences.temperatureUnit
+        self.windUnit = self.demoImperial ? .mph : preferences.windUnit
+        self.precipitationUnit = self.demoImperial ? .inches : preferences.precipitationUnit
+        self.pressureUnit = self.demoImperial ? .inHg : preferences.pressureUnit
+        self.clockFormat = self.demoImperial ? .h12 : preferences.clockFormat
+        self.metric = self.demoMetric ?? preferences.metric
         self.stepHours = preferences.stepHours
         self.tab = preferences.tab
         self.weightConsensusByAccuracy = preferences.weightConsensusByAccuracy
         self.showAirQuality = preferences.showAirQuality
-        self.aqiScale = preferences.aqiScale
+        self.aqiScale = self.demoImperial ? .us : preferences.aqiScale
         self.outdoorPreset = preferences.outdoorPreset
         self.customOutdoorThresholds = preferences.customOutdoorThresholds
         self.radarCityPins = preferences.radarCityPins
         self.alertSettings = preferences.alertSettings
         self.disabledModelIDs = WeatherModel.sanitizedDisabledModelIDs(preferences.disabledModelIDs)
+        if let demoAcc = self.demoAccuracyMetric {
+            self.accuracyMetric = demoAcc
+        }
 
         self.radar.showCityPins = preferences.radarCityPins
 
@@ -1445,14 +1457,17 @@ final class IOSWeatherStore: ObservableObject {
         let stressComparison = Comparison(forecasts: stressForecasts, grid: grid)
         let stressSummary = ConsensusSummary(comparison: stressComparison, isDaylight: true)
         let stressSplit = ConsensusEngine.biggestSplit(in: stressComparison, metric: .temperature)
-        let stressLabels = TimeLabels(timeZone: tz, clockFormat: .h24)
+        let stressFormatter = demoImperial
+            ? formatter
+            : UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+        let stressLabels = TimeLabels(timeZone: tz, clockFormat: demoImperial ? .h12 : .h24)
 
         return ShareCardSnapshot.build(
             city: stressCity,
             comparison: stressComparison,
             summary: stressSummary,
             metric: .temperature,
-            formatter: UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa),
+            formatter: stressFormatter,
             timeLabels: stressLabels,
             selectedDayTitle: nil,
             biggestSplit: stressSplit,
@@ -1568,14 +1583,25 @@ final class IOSWeatherStore: ObservableObject {
         aemetAPIKey = demoNoAEMETKey ? nil : "demo-aemet-key"
 
         let now = Date()
-        cityGlances = [
-            3110044: CityGlance(temperature: Envelope(median: -11.9, min: -14.2, max: -9.2, count: 7), confidence: .low, rainOutlook: RainAgreement(rainyModels: 6, totalModels: 7), rainStart: now.addingTimeInterval(3600), symbolName: "cloud.snow.fill", fetchedAt: now),
-            3117735: CityGlance(temperature: Envelope(median: 19.2, min: 17.8, max: 20.6, count: 7), confidence: .high, rainOutlook: RainAgreement(rainyModels: 5, totalModels: 7), rainStart: now.addingTimeInterval(5 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
-            5391959: CityGlance(temperature: Envelope(median: 15.6, min: 14.2, max: 17.5, count: 6), confidence: .medium, rainOutlook: RainAgreement(rainyModels: 1, totalModels: 6), rainStart: nil, symbolName: "cloud.sun.fill", fetchedAt: now),
-            1850147: CityGlance(temperature: Envelope(median: 22.4, min: 21.6, max: 23.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 0, totalModels: 6), rainStart: nil, symbolName: "sun.max.fill", fetchedAt: now),
-            3143244: CityGlance(temperature: Envelope(median: 8.1, min: 5.4, max: 10.2, count: 6), confidence: .low, rainOutlook: RainAgreement(rainyModels: 4, totalModels: 6), rainStart: now.addingTimeInterval(2 * 3600), symbolName: "cloud.rain.fill", fetchedAt: now),
-            2657896: CityGlance(temperature: Envelope(median: 13.8, min: 12.6, max: 15.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 2, totalModels: 6), rainStart: now.addingTimeInterval(8 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
-        ]
+        if demoImperial {
+            cityGlances = [
+                3110044: CityGlance(temperature: Envelope(median: -27.8, min: -29.4, max: -26.1, count: 7), confidence: .low, rainOutlook: RainAgreement(rainyModels: 6, totalModels: 7), rainStart: now.addingTimeInterval(3600), symbolName: "cloud.snow.fill", fetchedAt: now),
+                3117735: CityGlance(temperature: Envelope(median: 40.0, min: 38.3, max: 41.7, count: 7), confidence: .medium, rainOutlook: RainAgreement(rainyModels: 7, totalModels: 7), rainStart: now.addingTimeInterval(2 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
+                5391959: CityGlance(temperature: Envelope(median: 15.6, min: 14.2, max: 17.5, count: 6), confidence: .medium, rainOutlook: RainAgreement(rainyModels: 1, totalModels: 6), rainStart: nil, symbolName: "cloud.sun.fill", fetchedAt: now),
+                1850147: CityGlance(temperature: Envelope(median: 36.1, min: 35.0, max: 37.2, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 0, totalModels: 6), rainStart: nil, symbolName: "sun.max.fill", fetchedAt: now),
+                3143244: CityGlance(temperature: Envelope(median: -27.8, min: -29.4, max: -25.6, count: 6), confidence: .low, rainOutlook: RainAgreement(rainyModels: 4, totalModels: 6), rainStart: now.addingTimeInterval(2 * 3600), symbolName: "cloud.snow.fill", fetchedAt: now),
+                2657896: CityGlance(temperature: Envelope(median: -12.2, min: -13.9, max: -10.5, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 2, totalModels: 6), rainStart: now.addingTimeInterval(8 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
+            ]
+        } else {
+            cityGlances = [
+                3110044: CityGlance(temperature: Envelope(median: -11.9, min: -14.2, max: -9.2, count: 7), confidence: .low, rainOutlook: RainAgreement(rainyModels: 6, totalModels: 7), rainStart: now.addingTimeInterval(3600), symbolName: "cloud.snow.fill", fetchedAt: now),
+                3117735: CityGlance(temperature: Envelope(median: 19.2, min: 17.8, max: 20.6, count: 7), confidence: .high, rainOutlook: RainAgreement(rainyModels: 5, totalModels: 7), rainStart: now.addingTimeInterval(5 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
+                5391959: CityGlance(temperature: Envelope(median: 15.6, min: 14.2, max: 17.5, count: 6), confidence: .medium, rainOutlook: RainAgreement(rainyModels: 1, totalModels: 6), rainStart: nil, symbolName: "cloud.sun.fill", fetchedAt: now),
+                1850147: CityGlance(temperature: Envelope(median: 22.4, min: 21.6, max: 23.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 0, totalModels: 6), rainStart: nil, symbolName: "sun.max.fill", fetchedAt: now),
+                3143244: CityGlance(temperature: Envelope(median: 8.1, min: 5.4, max: 10.2, count: 6), confidence: .low, rainOutlook: RainAgreement(rainyModels: 4, totalModels: 6), rainStart: now.addingTimeInterval(2 * 3600), symbolName: "cloud.rain.fill", fetchedAt: now),
+                2657896: CityGlance(temperature: Envelope(median: 13.8, min: 12.6, max: 15.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 2, totalModels: 6), rainStart: now.addingTimeInterval(8 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
+            ]
+        }
 
         seedDemoWeather(for: initialCity)
         if tab == .radar {
@@ -1613,6 +1639,7 @@ final class IOSWeatherStore: ObservableObject {
         }
 
         let isStressScenario = demoStressHero && targetCity.id == Self.demoStressCity.id
+        let isImperialStress = demoImperial && !isStressScenario
         let baseStart = TimeGrid.starting(at: now, hours: 168).start
 
         let baseTemp: Double
@@ -1635,15 +1662,25 @@ final class IOSWeatherStore: ObservableObject {
                 (.gem, -1.6, 0.4, 1.0, 0.0, 1),
                 (.aemet, 0.4, -0.05, -0.2, 1.1, 0),
             ]
-            : [
-                (.ecmwf, 0.2, 0.0, 0.0, 1.0, 0),
-                (.gfs, 1.3, 0.35, 1.2, 1.35, 1),
-                (.icon, -0.6, -0.25, -0.4, 0.85, 0),
-                (.meteoFrance, 0.5, 0.15, 0.3, 1.1, -1),
-                (.metNorway, -0.3, -0.1, 0.5, 0.9, 0),
-                (.gem, -1.1, 0.45, 0.9, 0.65, 2),
-                (.aemet, 0.1, -0.05, -0.2, 1.05, 0),
-            ]
+            : (isImperialStress
+                ? [
+                    (.ecmwf, 0.0, 0.0, 0.0, 1.0, 0),
+                    (.gfs, 1.7, 0.28, 1.8, 1.08, 0),
+                    (.icon, -1.7, -0.22, -1.3, 0.91, -1),
+                    (.meteoFrance, 0.6, 0.14, 0.6, 1.01, 0),
+                    (.metNorway, -0.6, -0.08, -0.7, 0.92, 0),
+                    (.gem, -1.1, 0.34, 1.1, 0.81, -1),
+                    (.aemet, 0.2, -0.04, 0.2, 1.0, 0),
+                ]
+                : [
+                    (.ecmwf, 0.2, 0.0, 0.0, 1.0, 0),
+                    (.gfs, 1.3, 0.35, 1.2, 1.35, 1),
+                    (.icon, -0.6, -0.25, -0.4, 0.85, 0),
+                    (.meteoFrance, 0.5, 0.15, 0.3, 1.1, -1),
+                    (.metNorway, -0.3, -0.1, 0.5, 0.9, 0),
+                    (.gem, -1.1, 0.45, 0.9, 0.65, 2),
+                    (.aemet, 0.1, -0.05, -0.2, 1.05, 0),
+                ])
 
         var seededForecasts: [String: ModelForecast] = [:]
         var seededStatuses: [String: ModelStatus] = [:]
@@ -1665,7 +1702,32 @@ final class IOSWeatherStore: ObservableObject {
                 let temp: Double
                 let wind: Double
                 let precip: Double
-                if isStressScenario {
+                if isImperialStress {
+                    // Extreme Imperial visual stress sweep:
+                    // Starts at 104°F (40.0°C) at h=0, plunges to −18°F (−27.8°C) around h=12..14,
+                    // then swings across wide Imperial extremes across all 7 days (−18°..104°).
+                    let swing = cos(Double(h) / 12.0 * .pi) // +1 at h=0, -1 at h=12, +1 at h=24
+                    let dayDecay = h >= 24 ? Double(min(h / 24, 6)) * 1.1 : 0.0
+                    let baseCurve = 6.1 + 33.9 * swing - dayDecay
+                    let divergence = (h >= 12 && h <= 30) ? (spec.tempBias * 1.4) : spec.tempBias
+                    temp = baseCurve + divergence
+
+                    // 42 mph (18.78 m/s) at h=0 with realistic gusty profile across 48h
+                    wind = max(4.5, 18.78 * (0.72 + 0.28 * cos(Double(h) / 9.0 * .pi + spec.phaseShift * 0.4)) + spec.windBias)
+
+                    // 0.85 in (21.6 mm) peak storm pulse at h=2 & 24h median total = 0.85 in
+                    if h == 2 {
+                        precip = 21.6 * spec.rainFactor
+                    } else if h == 1 && (spec.model == .icon || spec.model == .gem) {
+                        precip = spec.model == .icon ? 2.0 : 1.5
+                    } else if h == 3 && (spec.model == .gfs || spec.model == .meteoFrance || spec.model == .metNorway) {
+                        precip = spec.model == .gfs ? 4.6 : (spec.model == .meteoFrance ? 2.5 : 1.8)
+                    } else if h == 28 {
+                        precip = 14.2 * spec.rainFactor
+                    } else {
+                        precip = 0
+                    }
+                } else if isStressScenario {
                     // Cold front starts at −14.2° to −9.2° at h=0, warming steadily across zero to +8° over 48h
                     // so negative-only ranges ("−14° to −9°") and zero-crossing ranges ("−4° to 6°") both appear.
                     let thawProgress = min(Double(h) / 48.0, 1.0)
@@ -1705,10 +1767,12 @@ final class IOSWeatherStore: ObservableObject {
                         precip = 0
                     }
                 }
-                let gust = wind * 1.55 + 1.4
+                let gust = isImperialStress ? (wind * 1.42 + 0.2) : (wind * 1.55 + 1.4)
                 let baseCloud: Double = precip > 0.1 ? 84.0 : 34.0
                 let clouds = min(100.0, max(8.0, baseCloud + cos(Double(h) / 9.0 + spec.phaseShift) * 22.0))
-                let pressure = 1018.5 - Double(min(h, 24)) * 0.26 + sin(Double(h) / 18.0) * 1.8 + spec.tempBias * 0.4
+                let pressure = isImperialStress
+                    ? (1013.25 - Double(min(h, 24)) * 0.42 + sin(Double(h) / 12.0) * 1.6 + spec.tempBias * 0.3)
+                    : (1018.5 - Double(min(h, 24)) * 0.26 + sin(Double(h) / 18.0) * 1.8 + spec.tempBias * 0.4)
                 let rainHum: Double = precip > 0.1 ? 26.0 : 0.0
                 let humidity = min(96.0, max(28.0, 56.0 + rainHum - dayWave * 14.0))
                 let dewPoint = temp - ((100.0 - humidity) / 5.0)
@@ -1813,7 +1877,7 @@ final class IOSWeatherStore: ObservableObject {
     private func seedDemoAccuracy(now: Date) {
         let history = demoAccuracyEmpty
             ? Self.makeDemoWarmingAccuracyHistory(now: now)
-            : Self.makeDemoAccuracyHistory(now: now)
+            : Self.makeDemoAccuracyHistory(now: now, isImperial: demoImperial)
         currentHistory = history
         accuracy = AccuracyEngine.report(history, now: now)
         refreshAccuracyTrend()
@@ -1837,14 +1901,22 @@ final class IOSWeatherStore: ObservableObject {
         return history
     }
 
-    private static func makeDemoAccuracyHistory(now: Date) -> AccuracyHistory {
-        let models: [(id: String, temperature: Double, warm: Double, misses: Int, alarms: Int, wind: Double, windy: Double)] = [
-            ("ecmwf_ifs025", 0.55, 0.1, 0, 1, 0.65, 0.2),
-            ("icon_seamless", 0.95, -0.7, 1, 0, 0.95, 0.1),
-            ("metno", 1.05, 0.0, 1, 1, 1.1, -0.2),
-            ("meteofrance_seamless", 1.15, 0.2, 1, 1, 1.05, 0.3),
-            ("gfs_seamless", 1.35, 0.9, 0, 3, 1.6, 1.3),
-        ]
+    private static func makeDemoAccuracyHistory(now: Date, isImperial: Bool = false) -> AccuracyHistory {
+        let models: [(id: String, temperature: Double, warm: Double, misses: Int, alarms: Int, wind: Double, windy: Double)] = isImperial
+            ? [
+                ("ecmwf_ifs025", 0.68, 0.2, 0, 1, 0.72, 0.2),
+                ("icon_seamless", 0.92, -0.7, 1, 0, 1.02, 0.1),
+                ("metno", 1.08, 0.0, 1, 1, 1.18, -0.2),
+                ("meteofrance_seamless", 1.22, 0.2, 1, 1, 1.28, 0.3),
+                ("gfs_seamless", 1.48, 0.9, 0, 3, 1.45, 1.3),
+            ]
+            : [
+                ("ecmwf_ifs025", 0.55, 0.1, 0, 1, 0.65, 0.2),
+                ("icon_seamless", 0.95, -0.7, 1, 0, 0.95, 0.1),
+                ("metno", 1.05, 0.0, 1, 1, 1.1, -0.2),
+                ("meteofrance_seamless", 1.15, 0.2, 1, 1, 1.05, 0.3),
+                ("gfs_seamless", 1.35, 0.9, 0, 3, 1.6, 1.3),
+            ]
         let today = AccuracyEngine.day(of: now)
         var history = AccuracyHistory()
         for (mIdx, model) in models.enumerated() {

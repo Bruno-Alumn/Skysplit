@@ -14,8 +14,6 @@ struct ModelsView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var scaledCompactHero: CGFloat = 56
-    @ScaledMetric(relativeTo: .largeTitle) private var scaledRegularHero: CGFloat = 64
 
     @State private var containerWidth: CGFloat = 0
     @State private var hasAppliedDemoScroll = false
@@ -53,7 +51,14 @@ struct ModelsView: View {
                             advisoryBanner(store.advisories[0])
                         }
 
-                        heroHeader(summary)
+                        ModelsHeroHeaderView(
+                            store: store,
+                            scrubber: store.scrubber,
+                            summary: summary,
+                            chartComparison: chartComparison,
+                            useTwoColumns: useTwoColumns,
+                            stackHero: stackHero
+                        )
 
                         VStack(alignment: .leading, spacing: 0) {
                             ModelChipsBar(
@@ -68,6 +73,7 @@ struct ModelsView: View {
                                 aemetInlineNotice(isInvalidKey: true)
                             }
                         }
+                        .id("chips")
 
                         VStack(alignment: .leading, spacing: 12) {
                             metricHeaderRow
@@ -164,7 +170,7 @@ struct ModelsView: View {
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let accent = IOSTheme.accent(scheme, contrast: contrast)
         let messageText: Text = {
-            let lead = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1 h Spain model ")
+            let lead = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1\u{00A0}h Spain model ")
                 .foregroundStyle(secondaryInk)
             let sep = Text("· ")
                 .foregroundStyle(secondaryInk)
@@ -247,214 +253,6 @@ struct ModelsView: View {
         }
     }
 
-    // MARK: - Hero Consensus Header
-
-    private func heroHeader(_ summary: ConsensusSummary) -> some View {
-        let heroFontSize = min(useTwoColumns ? scaledRegularHero : scaledCompactHero, useTwoColumns ? 76 : 68)
-        let layout = stackHero
-            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
-            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
-        let condition = IOSTheme.conditionLabel(for: summary.symbolName)
-        let todayHigh = store.days.first?.high?.median
-        let todayLow = store.days.first?.low?.median
-
-        return layout {
-            if let temp = summary.temperature {
-                Text(store.formatter.temperature(temp.median))
-                    .font(.system(size: heroFontSize, weight: .light))
-                    .monospacedDigit()
-                    .tracking(-1.5)
-                    .foregroundStyle(.primary)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                // Condition + Today H / L (single line when it fits, clean 2-line break at large Dynamic Type)
-                let conditionLeadSingleLine = HStack(spacing: 6) {
-                    Image(systemName: summary.symbolName)
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                        .accessibilityHidden(true)
-                    Text(condition)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                }
-                let conditionLeadWrapped = HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Image(systemName: summary.symbolName)
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.body)
-                        .foregroundStyle(.primary)
-                        .accessibilityHidden(true)
-                    Text(condition)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
-                    let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-                    let hlString = "H \(store.formatter.temperature(hi))  L \(store.formatter.temperature(lo))"
-
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 6) {
-                            conditionLeadSingleLine
-                            Text("·")
-                                .foregroundStyle(secondaryInk)
-                                .accessibilityHidden(true)
-                            Text(hlString)
-                                .font(.subheadline)
-                                .monospacedDigit()
-                                .foregroundStyle(secondaryInk)
-                                .lineLimit(1)
-                        }
-                        .fixedSize(horizontal: true, vertical: false)
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            conditionLeadWrapped
-                            Text(hlString)
-                                .font(.subheadline)
-                                .monospacedDigit()
-                                .foregroundStyle(secondaryInk)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                } else {
-                    conditionLeadWrapped
-                }
-
-                // Agreement + model spread & count
-                heroMetadataLine(summary)
-
-                if let nowcast = store.rainNowcast {
-                    let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
-                    Text("\(nowcast.intensityTier.label) rain \(countdown) · \(nowcast.rainyModels)/\(nowcast.totalModels) models")
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
-                        .fixedSize(horizontal: false, vertical: true)
-                } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
-                    Text(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in next 12h")
-                        .font(.footnote)
-                        .monospacedDigit()
-                        .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-
-            if !stackHero {
-                Spacer(minLength: 0)
-            }
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(heroAccessibilityLabel(summary, condition: condition, todayHigh: todayHigh, todayLow: todayLow))
-    }
-
-    @ViewBuilder
-    private func heroMetadataLine(_ summary: ConsensusSummary) -> some View {
-        let isWeighted = store.weightConsensusByAccuracy && store.comparison?.isAccuracyWeighted == true
-        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-        let accent = IOSTheme.accent(scheme, contrast: contrast)
-        let confView = Group {
-            if let conf = summary.confidence {
-                let confColor = IOSTheme.color(for: conf, scheme: scheme)
-                let dotSize: CGFloat = dynamicTypeSize.isAccessibilitySize
-                    ? (contrast == .increased ? 10 : 9)
-                    : (contrast == .increased ? 7.5 : 6.5)
-                HStack(alignment: .center, spacing: dynamicTypeSize.isAccessibilitySize ? 7 : 5) {
-                    Circle()
-                        .fill(confColor)
-                        .frame(width: dotSize, height: dotSize)
-                        .accessibilityHidden(true)
-                    Text("\(conf.label) agreement")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(confColor)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-
-        if let temp = summary.temperature, temp.count >= 2 {
-            let rangeText = store.formatter.rangeText(min: temp.min, max: temp.max, metric: .temperature)
-            let countText = "\(temp.count) models"
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    confView
-                    if summary.confidence != nil {
-                        Text("·")
-                            .foregroundStyle(secondaryInk)
-                            .accessibilityHidden(true)
-                    }
-                    Text("\(rangeText) · \(countText)")
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(secondaryInk)
-                    if isWeighted {
-                        Text("· Weighted")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(accent)
-                    }
-                }
-                .fixedSize(horizontal: true, vertical: false)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    confView
-                    Text("\(rangeText) · \(countText)\(isWeighted ? " · Weighted" : "")")
-                        .font(.footnote.weight(.medium))
-                        .monospacedDigit()
-                        .foregroundStyle(secondaryInk)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        } else {
-            HStack(spacing: 6) {
-                confView
-                if isWeighted {
-                    Text("Weighted by local accuracy")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(accent)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-
-    private func heroAccessibilityLabel(
-        _ summary: ConsensusSummary,
-        condition: String,
-        todayHigh: Double?,
-        todayLow: Double?
-    ) -> String {
-        var parts: [String] = []
-        if let city = store.city {
-            parts.append(city.name)
-        }
-        if let temp = summary.temperature {
-            parts.append("consensus \(store.formatter.temperature(temp.median))")
-        }
-        parts.append(condition)
-        if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
-            parts.append("today high \(store.formatter.temperature(hi)), low \(store.formatter.temperature(lo))")
-        }
-        if let temp = summary.temperature, temp.count >= 2 {
-            parts.append("range \(store.formatter.temperature(temp.min)) to \(store.formatter.temperature(temp.max)) across \(temp.count) models")
-        }
-        if let conf = summary.confidence {
-            parts.append("\(conf.label) agreement")
-        }
-        if store.weightConsensusByAccuracy && store.comparison?.isAccuracyWeighted == true {
-            parts.append("weighted by local accuracy")
-        }
-        if let nowcast = store.rainNowcast {
-            let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
-            parts.append("\(nowcast.intensityTier.label) rain \(countdown), \(nowcast.rainyModels) of \(nowcast.totalModels) models")
-        } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
-            parts.append(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in the next 12 hours")
-        }
-        return parts.joined(separator: ", ")
-    }
-
     // MARK: - Calm Hairline-Divided Insights
 
     @ViewBuilder
@@ -521,12 +319,12 @@ struct ModelsView: View {
                     .padding(.top, isAX ? 2 : 0)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Biggest split · \(store.timeLabels.dayTime(split.time))")
+                    Text("Biggest split · \(store.timeLabels.dayTime(split.time).nonBreakingWeatherUnits)")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(secondaryInk)
                         .monospacedDigit()
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("\(high.shortName) vs \(low.shortName) · \(store.formatter.delta(split.spread, metric: split.metric))")
+                    Text("\(high.shortName) vs \(low.shortName) · \(store.formatter.delta(split.spread, metric: split.metric).nonBreakingWeatherUnits)")
                         .font(.subheadline.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
@@ -599,7 +397,7 @@ struct ModelsView: View {
         let titleText = Text(window.preset.windowTitle)
             .font(.caption.weight(.medium))
             .foregroundStyle(secondaryInk)
-        let rangeText = Text(store.timeLabels.range(from: window.start, to: window.end))
+        let rangeText = Text(store.timeLabels.range(from: window.start, to: window.end).nonBreakingWeatherUnits)
             .font(.subheadline.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(.primary)
@@ -666,7 +464,7 @@ struct ModelsView: View {
                     .monospacedDigit()
                     .foregroundStyle(tint)
                     .fixedSize(horizontal: false, vertical: true)
-                    Text(advisory.summary)
+                    Text(advisory.summary.nonBreakingWeatherUnits)
                         .font(.footnote)
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -685,7 +483,7 @@ struct ModelsView: View {
                             .monospacedDigit()
                             .foregroundStyle(tint)
                             .fixedSize(horizontal: false, vertical: true)
-                        Text(advisory.summary)
+                        Text(advisory.summary.nonBreakingWeatherUnits)
                             .font(.footnote)
                             .foregroundStyle(.primary)
                             .lineLimit(3)
@@ -837,6 +635,362 @@ struct ModelsView: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
+    }
+}
+
+/// Isolated Hero header observing `store.scrubber` so active chart/matrix scrubbing
+/// brings the Hero into clear, unmistakable alignment with `ModelChipsBar` and `MultiModelChartView`
+/// (showing the scrubbed hour's consensus temp, condition, spread, agreement, and a single 44pt return-to-Now chip)
+/// without invalidating the entire `ModelsView` ScrollView tree on each drag tick.
+private struct ModelsHeroHeaderView: View {
+    @ObservedObject var store: IOSWeatherStore
+    @ObservedObject var scrubber: IOSScrubber
+    let summary: ConsensusSummary
+    let chartComparison: Comparison
+    let useTwoColumns: Bool
+    let stackHero: Bool
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .largeTitle) private var scaledCompactHero: CGFloat = 56
+    @ScaledMetric(relativeTo: .largeTitle) private var scaledRegularHero: CGFloat = 64
+
+    private var activeScrubHour: Int? {
+        let count = min(chartComparison.grid.size, chartComparison.consensus.count)
+        guard count > 0, let raw = scrubber.scrubbedHour, (0..<count).contains(raw) else { return nil }
+        return raw
+    }
+
+    var body: some View {
+        let heroFontSize = min(useTwoColumns ? scaledRegularHero : scaledCompactHero, useTwoColumns ? 76 : 68)
+        let layout = stackHero
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: 14))
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+
+        if let scrubHour = activeScrubHour {
+            let consensus = chartComparison.consensus[scrubHour]
+            let scrubbedDate = chartComparison.grid.time(at: scrubHour)
+            let isDaylight = store.activeChartDaylight.indices.contains(scrubHour) ? store.activeChartDaylight[scrubHour] : true
+            let symbolName = ConsensusSummary.symbolName(for: consensus, isDaylight: isDaylight)
+            let condition = IOSTheme.conditionLabel(for: symbolName)
+            let temp = consensus[.temperature]
+            let confidence = consensus.confidence
+            let rainAgreement = consensus.rainAgreement
+            let rainMedian = consensus[.rain]?.median
+
+            let returnChip = scrubbedReturnChip(date: scrubbedDate)
+            let conditionLead = HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: symbolName)
+                    .symbolRenderingMode(.hierarchical)
+                    .font(.body)
+                    .foregroundStyle(.primary)
+                    .accessibilityHidden(true)
+                Text(condition)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            layout {
+                if let temp, temp.median.isFinite {
+                    Text(store.formatter.temperature(temp.median))
+                        .font(.system(size: heroFontSize, weight: .light))
+                        .monospacedDigit()
+                        .tracking(-1.5)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 8) {
+                            conditionLead
+                                .fixedSize(horizontal: true, vertical: false)
+                            returnChip
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            returnChip
+                            conditionLead
+                        }
+                    }
+
+                    heroMetadataLine(
+                        temp: temp,
+                        confidence: confidence,
+                        isWeighted: store.weightConsensusByAccuracy && chartComparison.isAccuracyWeighted
+                    )
+
+                    if let rain = rainAgreement, rain.rainyModels > 0 {
+                        let amountPart: String = {
+                            if let mm = rainMedian, mm.isFinite, ConsensusEngine.isRain(mm) {
+                                return " · \(store.formatter.precipitation(mm).nonBreakingWeatherUnits)"
+                            }
+                            return ""
+                        }()
+                        Text("\(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels))\(amountPart)")
+                            .font(.footnote.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if !stackHero {
+                    Spacer(minLength: 0)
+                }
+            }
+            .accessibilityElement(children: .contain)
+        } else {
+            let condition = IOSTheme.conditionLabel(for: summary.symbolName)
+            let todayHigh = store.days.first?.high?.median
+            let todayLow = store.days.first?.low?.median
+
+            layout {
+                if let temp = summary.temperature {
+                    Text(store.formatter.temperature(temp.median))
+                        .font(.system(size: heroFontSize, weight: .light))
+                        .monospacedDigit()
+                        .tracking(-1.5)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    let conditionLeadSingleLine = HStack(spacing: 6) {
+                        Image(systemName: summary.symbolName)
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .accessibilityHidden(true)
+                        Text(condition)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
+                    let conditionLeadWrapped = HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: summary.symbolName)
+                            .symbolRenderingMode(.hierarchical)
+                            .font(.body)
+                            .foregroundStyle(.primary)
+                            .accessibilityHidden(true)
+                        Text(condition)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
+                        let hlString = "H\u{00A0}\(store.formatter.temperature(hi))  L\u{00A0}\(store.formatter.temperature(lo))"
+
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 6) {
+                                conditionLeadSingleLine
+                                Text("·")
+                                    .foregroundStyle(secondaryInk)
+                                    .accessibilityHidden(true)
+                                Text(hlString)
+                                    .font(.subheadline)
+                                    .monospacedDigit()
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(1)
+                            }
+                            .fixedSize(horizontal: true, vertical: false)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                conditionLeadWrapped
+                                Text(hlString)
+                                    .font(.subheadline)
+                                    .monospacedDigit()
+                                    .foregroundStyle(secondaryInk)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    } else {
+                        conditionLeadWrapped
+                    }
+
+                    heroMetadataLine(
+                        temp: summary.temperature,
+                        confidence: summary.confidence,
+                        isWeighted: store.weightConsensusByAccuracy && store.comparison?.isAccuracyWeighted == true
+                    )
+
+                    if let nowcast = store.rainNowcast {
+                        let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
+                        Text("\(nowcast.intensityTier.label) rain \(countdown) · \(nowcast.rainyModels)/\(nowcast.totalModels) models".nonBreakingWeatherUnits)
+                            .font(.footnote.weight(.medium))
+                            .monospacedDigit()
+                            .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
+                        Text((UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in next 12\u{00A0}h"))
+                            .font(.footnote)
+                            .monospacedDigit()
+                            .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if !stackHero {
+                    Spacer(minLength: 0)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(heroAccessibilityLabel(summary, condition: condition, todayHigh: todayHigh, todayLow: todayLow))
+        }
+    }
+
+    private func scrubbedReturnChip(date: Date) -> some View {
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
+        let fillOpacity: Double = contrast == .increased
+            ? (scheme == .dark ? 0.24 : 0.16)
+            : (scheme == .dark ? 0.18 : 0.12)
+        let timeLabel = store.timeLabels.dayTime(date).nonBreakingWeatherUnits
+
+        return Button {
+            scrubber.scrubbedHour = nil
+        } label: {
+            HStack(spacing: 4) {
+                Text(timeLabel)
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Image(systemName: "xmark")
+                    .font(.caption2.weight(.bold))
+                    .imageScale(.small)
+                    .accessibilityHidden(true)
+            }
+            .foregroundStyle(accent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                Capsule()
+                    .fill(accent.opacity(fillOpacity))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        contrast == .increased ? accent.opacity(0.92) : Color.clear,
+                        lineWidth: 1.25
+                    )
+            )
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Inspecting \(store.timeLabels.dayTime(date)). Double-tap to return to now.")
+    }
+
+    @ViewBuilder
+    private func heroMetadataLine(
+        temp: Envelope?,
+        confidence: Confidence?,
+        isWeighted: Bool
+    ) -> some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
+        let confView = Group {
+            if let conf = confidence {
+                let confColor = IOSTheme.color(for: conf, scheme: scheme)
+                let dotSize: CGFloat = dynamicTypeSize.isAccessibilitySize
+                    ? (contrast == .increased ? 10 : 9)
+                    : (contrast == .increased ? 7.5 : 6.5)
+                HStack(alignment: .center, spacing: dynamicTypeSize.isAccessibilitySize ? 7 : 5) {
+                    Circle()
+                        .fill(confColor)
+                        .frame(width: dotSize, height: dotSize)
+                        .accessibilityHidden(true)
+                    Text("\(conf.label) agreement")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(confColor)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+
+        if let temp, temp.count >= 2 {
+            let rangeText = store.formatter.rangeText(min: temp.min, max: temp.max, metric: .temperature)
+            let countText = "\(temp.count) models"
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    confView
+                    if confidence != nil {
+                        Text("·")
+                            .foregroundStyle(secondaryInk)
+                            .accessibilityHidden(true)
+                    }
+                    Text("\(rangeText) · \(countText)")
+                        .font(.footnote.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(secondaryInk)
+                    if isWeighted {
+                        Text("· Weighted")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(accent)
+                    }
+                }
+                .fixedSize(horizontal: true, vertical: false)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    confView
+                    Text("\(rangeText) · \(countText)\(isWeighted ? " · Weighted" : "")")
+                        .font(.footnote.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } else {
+            HStack(spacing: 6) {
+                confView
+                if isWeighted {
+                    Text("Weighted by local accuracy")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func heroAccessibilityLabel(
+        _ summary: ConsensusSummary,
+        condition: String,
+        todayHigh: Double?,
+        todayLow: Double?
+    ) -> String {
+        var parts: [String] = []
+        if let city = store.city {
+            parts.append(city.name)
+        }
+        if let temp = summary.temperature {
+            parts.append("consensus \(store.formatter.temperature(temp.median))")
+        }
+        parts.append(condition)
+        if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
+            parts.append("today high \(store.formatter.temperature(hi)), low \(store.formatter.temperature(lo))")
+        }
+        if let temp = summary.temperature, temp.count >= 2 {
+            parts.append("range \(store.formatter.temperature(temp.min)) to \(store.formatter.temperature(temp.max)) across \(temp.count) models")
+        }
+        if let conf = summary.confidence {
+            parts.append("\(conf.label) agreement")
+        }
+        if store.weightConsensusByAccuracy && store.comparison?.isAccuracyWeighted == true {
+            parts.append("weighted by local accuracy")
+        }
+        if let nowcast = store.rainNowcast {
+            let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
+            parts.append("\(nowcast.intensityTier.label) rain \(countdown), \(nowcast.rainyModels) of \(nowcast.totalModels) models")
+        } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
+            parts.append(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in the next 12 hours")
+        }
+        return parts.joined(separator: ", ")
     }
 }
 

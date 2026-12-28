@@ -100,6 +100,7 @@ struct AtmosphereSolarView: View {
                     hourDate: activeHourDate
                 )
             }
+            let solarOwnsResetChip = activeConsensus == nil
             if useWideSecondarySplit, let solar = activeSolar, store.showAirQuality, let aq = activeAirQuality {
                 HairlineDivider()
                 HStack(alignment: .top, spacing: 28) {
@@ -110,7 +111,8 @@ struct AtmosphereSolarView: View {
                         comparison: activeComparison,
                         hourCount: hourCount,
                         isInspecting: isInspecting,
-                        hourDate: activeHourDate
+                        hourDate: activeHourDate,
+                        showResetChip: solarOwnsResetChip
                     )
                     .frame(maxWidth: .infinity, alignment: .leading)
                     airQualitySection(aq)
@@ -127,7 +129,8 @@ struct AtmosphereSolarView: View {
                         comparison: activeComparison,
                         hourCount: hourCount,
                         isInspecting: isInspecting,
-                        hourDate: activeHourDate
+                        hourDate: activeHourDate,
+                        showResetChip: solarOwnsResetChip
                     )
                     .id("solar")
                 }
@@ -154,7 +157,7 @@ struct AtmosphereSolarView: View {
             selectionFeedback.selectionChanged()
         } label: {
             HStack(spacing: 4) {
-                Text(store.timeLabels.dayTime(date))
+                Text(store.timeLabels.dayTime(date).nonBreakingWeatherUnits)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -252,9 +255,10 @@ struct AtmosphereSolarView: View {
                 )
                 metricTile(
                     title: "Wind",
-                    value: c.envelopes[.wind].flatMap { $0.median.isFinite ? store.formatter.detailed($0.median, metric: .wind) : nil } ?? "—",
+                    value: c.envelopes[.wind].flatMap { $0.median.isFinite ? store.formatter.detailed($0.median, metric: .wind).nonBreakingWeatherUnits : nil } ?? "—",
                     subtitle: windSubtitle(c)
                 )
+                .id("wind")
                 metricTile(
                     title: "Cloud cover",
                     value: c.envelopes[.clouds].flatMap { $0.median.isFinite ? "\(Int($0.median.rounded()))%" : nil } ?? "—",
@@ -301,7 +305,7 @@ struct AtmosphereSolarView: View {
                             }
                         }
 
-                        Text(c.surfacePressure.flatMap { $0.isFinite ? store.formatter.pressure($0) : nil } ?? "—")
+                        Text(c.surfacePressure.flatMap { $0.isFinite ? store.formatter.pressure($0).nonBreakingWeatherUnits : nil } ?? "—")
                             .font(.headline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
@@ -309,7 +313,7 @@ struct AtmosphereSolarView: View {
                             .minimumScaleFactor(0.85)
                             .fixedSize(horizontal: false, vertical: true)
                         if let trend = pressureTrend {
-                            Text("\(trend.direction.label) \(store.formatter.pressureDelta(trend.deltaHpa, includeUnit: true))")
+                            Text("\(trend.direction.label) \(store.formatter.pressureDelta(trend.deltaHpa, includeUnit: true))".nonBreakingWeatherUnits)
                                 .font(.caption2)
                                 .foregroundStyle(secondaryInk)
                                 .monospacedDigit()
@@ -350,7 +354,7 @@ struct AtmosphereSolarView: View {
             parts.append(WindStream.compassPoint(dir))
         }
         if let gust = c.windGusts?.median {
-            parts.append("Gusts \(store.formatter.detailed(gust, metric: .wind))")
+            parts.append("Gusts \(store.formatter.detailed(gust, metric: .wind))".nonBreakingWeatherUnits)
         }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
@@ -411,12 +415,12 @@ struct AtmosphereSolarView: View {
             .foregroundStyle(secondaryInk)
         let trailingReadout: Text = {
             if isInspecting, let pt = activePoint {
-                return Text("\(store.formatter.pressure(pt.medianHpa)) · \(store.timeLabels.dayTime(pt.time))")
+                return Text("\(store.formatter.pressure(pt.medianHpa)) · \(store.timeLabels.dayTime(pt.time))".nonBreakingWeatherUnits)
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(accentColor)
             }
-            return Text("Net \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))")
+            return Text("Net \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))".nonBreakingWeatherUnits)
                 .font(.caption.weight(.medium))
                 .monospacedDigit()
                 .foregroundStyle(history.hasRapidDrop ? IOSTheme.warning(scheme, contrast: contrast) : secondaryInk)
@@ -720,7 +724,8 @@ struct AtmosphereSolarView: View {
         comparison: Comparison?,
         hourCount: Int,
         isInspecting: Bool,
-        hourDate: Date?
+        hourDate: Date?,
+        showResetChip: Bool
     ) -> some View {
         let isRTL = layoutDirection == .rightToLeft
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
@@ -745,7 +750,18 @@ struct AtmosphereSolarView: View {
 
         let trailingStatusView: AnyView = {
             if isInspecting, let hourDate {
-                return AnyView(scrubbedTimestampChip(hourDate))
+                if showResetChip {
+                    return AnyView(scrubbedTimestampChip(hourDate))
+                }
+                // Calm, borderless inline tabular timestamp when ATMOSPHERE already owns
+                // the single 44pt reset pill above (zero duplicated pill noise).
+                return AnyView(
+                    Text(store.timeLabels.dayTime(hourDate).nonBreakingWeatherUnits)
+                        .font(.caption.weight(.medium))
+                        .monospacedDigit()
+                        .foregroundStyle(secondaryInk)
+                        .accessibilityLabel("Inspecting \(store.timeLabels.dayTime(hourDate))")
+                )
             } else if let statusText {
                 return AnyView(
                     Text(statusText)
@@ -759,14 +775,14 @@ struct AtmosphereSolarView: View {
 
         let sunTimes = HStack(spacing: 16) {
             if let sunrise = solar.sunrise {
-                Label(store.timeLabels.time(sunrise), systemImage: "sunrise.fill")
+                Label(store.timeLabels.time(sunrise).nonBreakingWeatherUnits, systemImage: "sunrise.fill")
                     .font(.footnote.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
                     .accessibilityLabel("Sunrise \(store.timeLabels.time(sunrise))")
             }
             if let sunset = solar.sunset {
-                Label(store.timeLabels.time(sunset), systemImage: "sunset.fill")
+                Label(store.timeLabels.time(sunset).nonBreakingWeatherUnits, systemImage: "sunset.fill")
                     .font(.footnote.weight(.medium))
                     .monospacedDigit()
                     .foregroundStyle(.primary)
@@ -802,7 +818,7 @@ struct AtmosphereSolarView: View {
                     trailingStatusView
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: ((isInspecting && showResetChip) || useWideSecondarySplit) ? 44 : 24)
 
                 VStack(alignment: .leading, spacing: 4) {
                     titleView
@@ -914,13 +930,13 @@ struct AtmosphereSolarView: View {
                             .fixedSize(horizontal: true, vertical: false)
                         VStack(alignment: .leading, spacing: 4) {
                             if let sunrise = solar.sunrise {
-                                Label(store.timeLabels.time(sunrise), systemImage: "sunrise.fill")
+                                Label(store.timeLabels.time(sunrise).nonBreakingWeatherUnits, systemImage: "sunrise.fill")
                                     .font(.footnote.weight(.medium))
                                     .monospacedDigit()
                                     .foregroundStyle(.primary)
                             }
                             if let sunset = solar.sunset {
-                                Label(store.timeLabels.time(sunset), systemImage: "sunset.fill")
+                                Label(store.timeLabels.time(sunset).nonBreakingWeatherUnits, systemImage: "sunset.fill")
                                     .font(.footnote.weight(.medium))
                                     .monospacedDigit()
                                     .foregroundStyle(.primary)
@@ -937,7 +953,7 @@ struct AtmosphereSolarView: View {
                     parts.append(statusText)
                 }
                 if let golden = goldenRange {
-                    parts.append("Golden hour \(store.timeLabels.range(from: golden.start, to: golden.end))")
+                    parts.append("Golden hour \(store.timeLabels.range(from: golden.start, to: golden.end))".nonBreakingWeatherUnits)
                 }
                 return parts
             }()
@@ -1388,13 +1404,13 @@ struct AtmosphereSolarView: View {
                 spacing: 10
             ) {
                 if let pm25 = point.pm25, pm25.isFinite {
-                    aqPill(label: "PM2.5", value: "\(UnitFormatter.fixed(pm25, 1)) µg/m³")
+                    aqPill(label: "PM2.5", value: "\(UnitFormatter.fixed(pm25, 1))\u{00A0}µg/m³")
                 }
                 if let pm10 = point.pm10, pm10.isFinite {
-                    aqPill(label: "PM10", value: "\(UnitFormatter.fixed(pm10, 1)) µg/m³")
+                    aqPill(label: "PM10", value: "\(UnitFormatter.fixed(pm10, 1))\u{00A0}µg/m³")
                 }
                 if let o3 = point.ozone, o3.isFinite {
-                    aqPill(label: "O₃", value: "\(Int(o3.rounded())) µg/m³")
+                    aqPill(label: "O₃", value: "\(Int(o3.rounded()))\u{00A0}µg/m³")
                 }
             }
         }

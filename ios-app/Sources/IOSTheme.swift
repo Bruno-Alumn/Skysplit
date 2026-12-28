@@ -301,20 +301,36 @@ enum IOSTheme {
     }
 }
 
+extension String {
+    private static let nonBreakingUnitRegex: NSRegularExpression? = try? NSRegularExpression(
+        pattern: "(?<=[0-9°]) (?=(?:inHg|hPa|mmHg|km/h|mm/h|in/h|mph|m/s|kt|mm|in|cm|µg/m³|°F|°C|AM|PM|ms|pts|h)(?![A-Za-z]))",
+        options: []
+    )
+
+    /// Binds numeric values to their trailing weather/time unit with a non-breaking space (`\u{00A0}`)
+    /// so numbers never orphan from units (`1\u{00A0}h`, `29.92\u{00A0}inHg`, `42\u{00A0}mph`, `12:00\u{00A0}PM`)
+    /// across `AX5` line wraps while leaving normal prose words untouched.
+    var nonBreakingWeatherUnits: String {
+        guard contains(" "), let regex = Self.nonBreakingUnitRegex else { return self }
+        let range = NSRange(startIndex..<endIndex, in: self)
+        return regex.stringByReplacingMatches(in: self, options: [], range: range, withTemplate: "\u{00A0}")
+    }
+}
+
 extension UnitFormatter {
-    /// Consistent chip/inline readout value with `°` / `%` or metric unit.
+    /// Consistent chip/inline readout value with `°` / `%` or non-breaking metric unit.
     func chipValue(_ value: Double, metric: Metric) -> String {
         guard value.isFinite else { return "–" }
         switch metric {
         case .temperature:
             return temperature(value, decimals: 0)
         case .wind:
-            return Self.fixed(wind.convert(max(value, 0)), 0) + " " + wind.symbol
+            return Self.fixed(wind.convert(max(value, 0)), 0) + "\u{00A0}" + wind.symbol
         case .rain:
             let converted = precipitation.convert(max(value, 0))
-            if precipitation == .mm && converted < 0.05 { return "0 mm" }
-            if precipitation == .inches && converted < 0.005 { return "0 in" }
-            return precipitation(value)
+            if precipitation == .mm && converted < 0.05 { return "0\u{00A0}mm" }
+            if precipitation == .inches && converted < 0.005 { return "0\u{00A0}in" }
+            return precipitation(value).nonBreakingWeatherUnits
         case .clouds:
             return Self.fixed(min(max(value, 0), 100), 0) + "%"
         }
@@ -333,7 +349,7 @@ extension UnitFormatter {
         }
     }
 
-    /// Formatted spread range with consistent units.
+    /// Formatted spread range with consistent non-breaking units.
     /// Renders `"−14° to −9°"` / `"−4° to 6°"` whenever either formatted temperature bound is negative
     /// (eliminating double-minus `"−14°–−9°"`), keeping compact `"16°–20°"` when both are non-negative.
     func rangeText(min lo: Double, max hi: Double, metric: Metric, temperatureDecimals: Int = 0) -> String {
@@ -346,9 +362,9 @@ extension UnitFormatter {
                 || hiText.hasPrefix("−") || hiText.hasPrefix("-")
             return hasNegative ? "\(loText) to \(hiText)" : "\(loText)–\(hiText)"
         case .wind:
-            return "\(compact(lo, metric: .wind))–\(compact(hi, metric: .wind)) \(wind.symbol)"
+            return "\(compact(lo, metric: .wind))–\(compact(hi, metric: .wind))\u{00A0}\(wind.symbol)"
         case .rain:
-            return "\(compact(lo, metric: .rain))–\(compact(hi, metric: .rain)) \(precipitation.symbol)"
+            return "\(compact(lo, metric: .rain))–\(compact(hi, metric: .rain))\u{00A0}\(precipitation.symbol)"
         case .clouds:
             return "\(compact(lo, metric: .clouds))%–\(compact(hi, metric: .clouds))%"
         }
