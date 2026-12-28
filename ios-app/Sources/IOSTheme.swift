@@ -496,8 +496,9 @@ private struct ContrastBorderedCapsuleModifier: ViewModifier {
 
 /// Crisp minimalist segmented control styled to match Skysplit's monochrome typography
 /// while guaranteeing >= 44pt HIG touch targets without marshmallow pill bloat.
-/// When overflowing horizontally at large Dynamic Type sizes, renders a smooth leading/trailing
-/// edge-fade cue matching Android parity, with zero fade whenever all items fit cleanly.
+/// When overflowing horizontally (e.g. AX3–AX5 Dynamic Type or narrow panes), remains smoothly
+/// scrollable with a calm, scroll-aware 4-stop leading/trailing edge-fade mask and zero hard-clipped
+/// characters, while staying completely unmasked and evenly centered whenever all items fit.
 struct IOSSegmentedBar<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
@@ -515,10 +516,11 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         let trackRadius: CGFloat = compact ? 9 : 11
         let visualSegmentHeight = compact
             ? min(compactHeight, dynamicTypeSize.isAccessibilitySize ? 54 : 44)
-            : min(regularHeight, dynamicTypeSize.isAccessibilitySize ? 60 : 50)
-        let adaptiveScroll = !compact && dynamicTypeSize >= .xxLarge && items.count >= 3
+            : min(regularHeight, dynamicTypeSize.isAccessibilitySize ? 64 : 50)
+        let adaptiveScroll = !compact && items.count >= 3
         let trackFill = IOSTheme.subtleFill(scheme, contrast: contrast)
         let trackBorder = IOSTheme.controlBorder(scheme, contrast: contrast)
+        let trackBorderWidth: CGFloat = contrast == .increased ? 1.25 : 0
 
         if adaptiveScroll {
             ViewThatFits(in: .horizontal) {
@@ -530,16 +532,18 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                     strictNoShrink: true,
                     includeTrackBackground: true,
                     trackFill: trackFill,
-                    trackBorder: trackBorder
+                    trackBorder: trackBorder,
+                    trackBorderWidth: trackBorderWidth
                 )
 
                 ScrollableSegmentedTrack(
                     selection: selection,
+                    isFirstSelected: items.first == selection,
                     trackRadius: trackRadius,
                     trackHeight: visualSegmentHeight + 6,
                     trackFill: trackFill,
                     trackBorder: trackBorder,
-                    trackBorderWidth: contrast == .increased ? 1 : 0
+                    trackBorderWidth: trackBorderWidth
                 ) {
                     segmentsRow(
                         radius: radius,
@@ -549,7 +553,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         strictNoShrink: true,
                         includeTrackBackground: false,
                         trackFill: trackFill,
-                        trackBorder: trackBorder
+                        trackBorder: trackBorder,
+                        trackBorderWidth: trackBorderWidth
                     )
                 }
             }
@@ -562,7 +567,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                 strictNoShrink: false,
                 includeTrackBackground: true,
                 trackFill: trackFill,
-                trackBorder: trackBorder
+                trackBorder: trackBorder,
+                trackBorderWidth: trackBorderWidth
             )
         }
     }
@@ -575,7 +581,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         strictNoShrink: Bool,
         includeTrackBackground: Bool,
         trackFill: Color,
-        trackBorder: Color
+        trackBorder: Color,
+        trackBorderWidth: CGFloat
     ) -> some View {
         let thumbFill: Color = {
             if scheme == .dark {
@@ -585,7 +592,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         }()
         let thumbBorder: Color = {
             if contrast == .increased {
-                return scheme == .dark ? Color.white.opacity(0.76) : Color.black.opacity(0.62)
+                return scheme == .dark ? Color.white.opacity(0.78) : Color.black.opacity(0.65)
             }
             return IOSTheme.hairline(scheme, contrast: contrast)
         }()
@@ -607,7 +614,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         .minimumScaleFactor(strictNoShrink ? 1.0 : 0.78)
                         .fixedSize(horizontal: strictNoShrink, vertical: false)
                         .foregroundStyle(isSelected ? Color.primary : inactiveInk)
-                        .padding(.horizontal, scrolling ? 11 : (compact ? 11 : 8))
+                        .padding(.horizontal, scrolling ? 12 : (compact ? 11 : 8))
                         .frame(
                             minWidth: 44,
                             maxWidth: (compact || scrolling) ? nil : .infinity,
@@ -629,7 +636,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                             radius: 1.5,
                             y: 0.5
                         )
-                        .frame(minHeight: 44)
+                        .frame(minHeight: max(44, visualSegmentHeight))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -637,14 +644,15 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(.horizontal, 3)
+        .padding(.horizontal, scrolling ? 4 : 3)
+        .frame(minHeight: visualSegmentHeight + 6)
         .background {
             if includeTrackBackground {
                 RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
                     .fill(trackFill)
                     .overlay(
                         RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
-                            .strokeBorder(trackBorder, lineWidth: contrast == .increased ? 1 : 0)
+                            .strokeBorder(trackBorder, lineWidth: trackBorderWidth)
                     )
                     .frame(height: visualSegmentHeight + 6)
             }
@@ -652,11 +660,12 @@ struct IOSSegmentedBar<Item: Hashable>: View {
     }
 }
 
-/// Horizontally scrolling segmented-bar container that applies a subtle leading/trailing alpha
-/// edge-fade mask only along directions with off-screen segments, while preserving the outer
-/// rounded track frame cleanly in Light & Dark modes.
+/// Horizontally scrolling segmented-bar container that applies a calm, scroll-aware 4-stop alpha
+/// edge-fade mask along overflowing directions (so characters dissolve cleanly before touching the
+/// rounded track frame), while preserving crisp Light, Dark, and Increase Contrast borders.
 private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
     let selection: Item
+    let isFirstSelected: Bool
     let trackRadius: CGFloat
     let trackHeight: CGFloat
     let trackFill: Color
@@ -678,23 +687,28 @@ private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
 
     var body: some View {
         let trackShape = RoundedRectangle(cornerRadius: trackRadius, style: .continuous)
-        let fadeFraction = min(44 / max(fadeState.viewportWidth, 1), 0.18)
-        let leadingOpacity = Double(1 - fadeState.leadingAlpha)
-        let trailingOpacity = Double(1 - fadeState.trailingAlpha)
+        let maskStops = Self.edgeFadeStops(
+            leadingAlpha: fadeState.leadingAlpha,
+            trailingAlpha: fadeState.trailingAlpha,
+            viewportWidth: fadeState.viewportWidth,
+            borderInset: trackBorderWidth + 2
+        )
 
         ScrollViewReader { proxy in
             scrolledContent
                 .mask {
                     LinearGradient(
-                        stops: [
-                            .init(color: .black.opacity(leadingOpacity), location: 0),
-                            .init(color: .black, location: fadeState.leadingAlpha > 0.01 ? fadeFraction : 0),
-                            .init(color: .black, location: fadeState.trailingAlpha > 0.01 ? (1 - fadeFraction) : 1),
-                            .init(color: .black.opacity(trailingOpacity), location: 1),
-                        ],
+                        stops: maskStops,
                         startPoint: .leading,
                         endPoint: .trailing
                     )
+                }
+                .onAppear {
+                    if !isFirstSelected {
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(selection, anchor: .center)
+                        }
+                    }
                 }
                 .onChange(of: selection) { _, newValue in
                     withAnimation(.easeOut(duration: 0.18)) {
@@ -702,18 +716,58 @@ private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
                     }
                 }
         }
+        .frame(height: trackHeight)
         .background(
             trackShape
                 .fill(trackFill)
-                .frame(height: trackHeight)
         )
+        .clipShape(trackShape)
         .overlay(
             trackShape
                 .strokeBorder(trackBorder, lineWidth: trackBorderWidth)
-                .frame(height: trackHeight)
                 .allowsHitTesting(false)
         )
-        .clipShape(trackShape)
+    }
+
+    /// Builds a smooth 4-stop ease-out alpha ramp on each overflowing edge so glyphs fade completely
+    /// before reaching the rounded clip / Increase Contrast border (zero hard-clipped characters).
+    private static func edgeFadeStops(
+        leadingAlpha: CGFloat,
+        trailingAlpha: CGFloat,
+        viewportWidth: CGFloat,
+        borderInset: CGFloat
+    ) -> [Gradient.Stop] {
+        let safeW = max(viewportWidth, 1)
+        let fadeWidth = min(max(safeW * 0.16, 40), 64)
+        let fadeFrac = Double(min(fadeWidth / safeW, 0.22))
+        let insetFrac = Double(min(max(borderInset, 2) / safeW, CGFloat(fadeFrac) * 0.14))
+        let span = max(fadeFrac - insetFrac, 0.01)
+
+        let lAlpha = Double(min(max(leadingAlpha, 0), 1))
+        let tAlpha = Double(min(max(trailingAlpha, 0), 1))
+
+        var stops: [Gradient.Stop] = []
+        if lAlpha > 0.01 {
+            stops.append(.init(color: .black.opacity(1.0 - lAlpha), location: 0.0))
+            stops.append(.init(color: .black.opacity(1.0 - lAlpha * 0.96), location: insetFrac))
+            stops.append(.init(color: .black.opacity(1.0 - lAlpha * 0.62), location: insetFrac + span * 0.34))
+            stops.append(.init(color: .black.opacity(1.0 - lAlpha * 0.20), location: insetFrac + span * 0.70))
+            stops.append(.init(color: .black, location: fadeFrac))
+        } else {
+            stops.append(.init(color: .black, location: 0.0))
+        }
+
+        if tAlpha > 0.01 {
+            stops.append(.init(color: .black, location: 1.0 - fadeFrac))
+            stops.append(.init(color: .black.opacity(1.0 - tAlpha * 0.20), location: 1.0 - (insetFrac + span * 0.70)))
+            stops.append(.init(color: .black.opacity(1.0 - tAlpha * 0.62), location: 1.0 - (insetFrac + span * 0.34)))
+            stops.append(.init(color: .black.opacity(1.0 - tAlpha * 0.96), location: 1.0 - insetFrac))
+            stops.append(.init(color: .black.opacity(1.0 - tAlpha), location: 1.0))
+        } else {
+            stops.append(.init(color: .black, location: 1.0))
+        }
+
+        return stops
     }
 
     @ViewBuilder

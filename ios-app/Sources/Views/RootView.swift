@@ -17,6 +17,7 @@ struct RootView: View {
     var initialDemoScrollTarget: String? = nil
     var initialDemoShareCard: Bool = false
     var initialDemoShareStress: Bool = false
+    var initialDemoExpandAdvisories: Bool = false
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -95,7 +96,11 @@ struct RootView: View {
     private func presentShareSheet() {
         var items: [Any] = []
         if let snapshot = store.buildShareCardSnapshot() {
-            let cardImage = IOSShareCardRenderer.renderImage(snapshot, isDark: scheme == .dark)
+            let cardImage = IOSShareCardRenderer.renderImage(
+                snapshot,
+                isDark: scheme == .dark,
+                increasedContrast: contrast == .increased
+            )
             items.append(cardImage)
         }
         items.append(store.shareSummaryText())
@@ -116,7 +121,11 @@ struct RootView: View {
         return ZStack {
             backdrop.ignoresSafeArea()
             if let snapshot {
-                let image = IOSShareCardRenderer.renderImage(snapshot, isDark: scheme == .dark)
+                let image = IOSShareCardRenderer.renderImage(
+                    snapshot,
+                    isDark: scheme == .dark,
+                    increasedContrast: contrast == .increased
+                )
                 Image(uiImage: image)
                     .resizable()
                     .interpolation(.high)
@@ -130,7 +139,7 @@ struct RootView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 16)
                     .accessibilityLabel("Skysplit forecast share card preview for \(snapshot.cityName)")
-                    .task(id: "\(scheme == .dark ? "dark" : "light")-\(initialDemoShareStress ? "stress" : "std")-\(store.temperatureUnit.rawValue)") {
+                    .task(id: "\(scheme == .dark ? "dark" : "light")-\(contrast == .increased ? "hc" : "std")-\(initialDemoShareStress ? "stress" : "std")-\(store.temperatureUnit.rawValue)") {
                         if let png = image.pngData() {
                             let url = FileManager.default.temporaryDirectory.appendingPathComponent("demo-share-card.png")
                             try? png.write(to: url, options: .atomic)
@@ -152,6 +161,7 @@ struct RootView: View {
                     store: store,
                     isRegularWidth: isWideSinglePane,
                     demoScrollTarget: initialDemoScrollTarget,
+                    demoExpandAdvisories: initialDemoExpandAdvisories,
                     onOpenAEMETSettings: { openSettings(destination: .tailscaleSync, scrollTarget: "aemet") },
                     onOpenCities: { showCitiesSheet = true }
                 )
@@ -335,6 +345,7 @@ struct RootView: View {
                             store: store,
                             isRegularWidth: detailIsRegular,
                             demoScrollTarget: initialDemoScrollTarget,
+                            demoExpandAdvisories: initialDemoExpandAdvisories,
                             onOpenAEMETSettings: { openSettings(destination: .tailscaleSync, scrollTarget: "aemet") },
                             onOpenCities: { showCitiesSheet = true }
                         )

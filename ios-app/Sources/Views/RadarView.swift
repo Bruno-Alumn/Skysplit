@@ -25,7 +25,7 @@ struct RadarView: View {
     private static let lightMapMatrix = buildMapMatrix(.light)
 
     private var useImperial: Bool {
-        store.windUnit == .mph || store.temperatureUnit == .fahrenheit
+        store.windUnit == .mph || store.precipitationUnit == .inches || store.temperatureUnit == .fahrenheit
     }
 
     var body: some View {
@@ -91,19 +91,20 @@ struct RadarView: View {
 
     private func nowcastBanner(_ nowcast: RainNowcast) -> some View {
         let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let message: Text = {
-            let lead = Text("\(nowcast.intensityTier.label) rain \(countdown)")
+            let lead = Text("\(nowcast.intensityTier.label) rain \(countdown)".nonBreakingWeatherUnits)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.primary)
             let models = Text(" · \(nowcast.rainyModels)/\(nowcast.totalModels) models")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
             return lead + models
         }()
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: "cloud.rain.fill")
                 .font(.footnote)
-                .foregroundStyle(IOSTheme.rain(scheme))
+                .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
                 .accessibilityHidden(true)
             message
                 .fixedSize(horizontal: false, vertical: true)
@@ -111,7 +112,7 @@ struct RadarView: View {
         }
         .padding(.horizontal, isRegularWidth ? 24 : 16)
         .padding(.vertical, 9)
-        .background(IOSTheme.elevated(scheme))
+        .background(IOSTheme.elevated(scheme, contrast: contrast))
         .overlay(alignment: .bottom) { HairlineDivider() }
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .accessibilityElement(children: .combine)
@@ -235,15 +236,19 @@ struct RadarView: View {
         ]
 
         let ringPairs: [(Double, String)] = [
-            (rings.outerRadiusPt, rings.outerLabel),
-            (rings.innerRadiusPt, rings.innerLabel),
+            (rings.outerRadiusPt, rings.outerLabel.replacingOccurrences(of: " ", with: "\u{00A0}")),
+            (rings.innerRadiusPt, rings.innerLabel.replacingOccurrences(of: " ", with: "\u{00A0}")),
         ]
         for (radius, label) in ringPairs {
             let r = CGFloat(radius)
             guard r > 14, r < max(canvasSize.width, canvasSize.height) * 1.4 else { continue }
             let circle = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
-            context.stroke(circle, with: .color(ringHalo), lineWidth: 1.8)
-            context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: 1.0, dash: [5, 4]))
+            context.stroke(circle, with: .color(ringHalo), lineWidth: contrast == .increased ? 2.1 : 1.8)
+            context.stroke(
+                circle,
+                with: .color(ringColor),
+                style: StrokeStyle(lineWidth: contrast == .increased ? 1.3 : 1.0, dash: [5, 4])
+            )
 
             let resolvedText = context.resolve(
                 Text(label)
@@ -291,7 +296,7 @@ struct RadarView: View {
         shaft.addLine(to: endPt)
 
         let halo = scheme == .dark ? Color.black.opacity(0.76) : Color.white.opacity(0.92)
-        let arrowColor = IOSTheme.accent(scheme)
+        let arrowColor = IOSTheme.accent(scheme, contrast: contrast)
         context.stroke(shaft, with: .color(halo), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
         context.stroke(shaft, with: .color(arrowColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
 
@@ -319,7 +324,7 @@ struct RadarView: View {
         )
         context.fill(
             Path(ellipseIn: CGRect(x: center.x - 4.5, y: center.y - 4.5, width: 9, height: 9)),
-            with: .color(IOSTheme.accent(scheme))
+            with: .color(IOSTheme.accent(scheme, contrast: contrast))
         )
 
         guard let cityName = store.city?.name else { return }
@@ -764,12 +769,13 @@ struct RadarView: View {
     /// ONE calm frosted hairline-divided HUD capsule combining the calibrated intensity scale and storm track readout.
     private func unifiedTopLeftHUD(strokeWidth: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let rateUnit = store.precipitationUnit.rateSymbol
         let scaleTicks = RadarIntensityScale.stops
             .map { $0.rateLabel(for: store.precipitationUnit) }
             .joined(separator: " · ")
-        let tickSize = min(max(scaledTickFontSize, 10), 12.5)
-        let barWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 62 : 74
+        let tickSize = min(max(scaledTickFontSize, 10), 12.0)
+        let barWidth: CGFloat = dynamicTypeSize.isAccessibilitySize ? 64 : 76
 
         return Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
             GridRow {
@@ -777,7 +783,7 @@ struct RadarView: View {
                     HStack(spacing: 6) {
                         Text("Light")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.primary.opacity(0.90))
+                            .foregroundStyle(.primary.opacity(contrast == .increased ? 1.0 : 0.90))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                         LinearGradient(
@@ -787,26 +793,32 @@ struct RadarView: View {
                         )
                         .frame(width: barWidth, height: 5.5)
                         .clipShape(Capsule())
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        .overlay(
+                            Capsule().strokeBorder(
+                                contrast == .increased ? hudStroke : Color.primary.opacity(0.12),
+                                lineWidth: contrast == .increased ? 0.75 : 0.5
+                            )
+                        )
                         Text("Heavy")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.primary.opacity(0.90))
+                            .foregroundStyle(.primary.opacity(contrast == .increased ? 1.0 : 0.90))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    HStack(spacing: 4) {
+                    (
                         Text(scaleTicks)
                             .font(.system(size: tickSize, weight: .medium).monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.85)
-                        Text(rateUnit)
+                            .foregroundStyle(secondaryInk)
+                        + Text("\u{00A0}")
+                            .font(.system(size: tickSize, weight: .medium))
+                        + Text(rateUnit)
                             .font(.system(size: tickSize, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.secondary.opacity(0.92))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
+                            .foregroundStyle(contrast == .increased ? Color.primary : secondaryInk)
+                    )
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
@@ -815,7 +827,7 @@ struct RadarView: View {
             }
 
             if let track = radar.stormTrack {
-                let speed = store.formatter.detailed(track.speedMs, metric: .wind)
+                let speed = store.formatter.detailed(track.speedMs, metric: .wind).nonBreakingWeatherUnits
                 GridRow {
                     Rectangle()
                         .fill(hudDivider)
@@ -827,16 +839,15 @@ struct RadarView: View {
                     HStack(alignment: .center, spacing: 5) {
                         Image(systemName: "arrow.up")
                             .font(.system(size: 10.5, weight: .bold))
-                            .foregroundStyle(IOSTheme.accent(scheme))
+                            .foregroundStyle(IOSTheme.accent(scheme, contrast: contrast))
                             .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 45))
                             .accessibilityHidden(true)
                         Text("Moving \(track.compassDirection) · \(speed)")
                             .font(.caption2.weight(.semibold))
                             .monospacedDigit()
-                            .foregroundStyle(.primary.opacity(0.92))
-                            .lineLimit(2)
-                            .minimumScaleFactor(0.88)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(.primary.opacity(contrast == .increased ? 1.0 : 0.92))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.84)
                     }
                     .padding(.horizontal, 11)
                     .padding(.vertical, 7)
@@ -857,19 +868,19 @@ struct RadarView: View {
         wind: (speedMs: Double, directionDegrees: Double),
         strokeWidth: CGFloat
     ) -> some View {
-        let speed = store.formatter.detailed(wind.speedMs, metric: .wind)
+        let speed = store.formatter.detailed(wind.speedMs, metric: .wind).nonBreakingWeatherUnits
         let compass = WindStream.compassPoint(wind.directionDegrees)
         return HStack(spacing: 5.5) {
             // Meteorological convention: direction is where wind comes from, arrow points where wind goes.
             Image(systemName: "location.north.fill")
                 .font(.system(size: 10, weight: .bold))
-                .foregroundStyle(.primary.opacity(0.78))
+                .foregroundStyle(contrast == .increased ? Color.primary : Color.primary.opacity(0.78))
                 .rotationEffect(.degrees(wind.directionDegrees.isFinite ? wind.directionDegrees + 180 : 0))
                 .accessibilityHidden(true)
             Text("\(speed) \(compass)")
                 .font(.caption2.weight(.semibold))
                 .monospacedDigit()
-                .foregroundStyle(.primary.opacity(0.92))
+                .foregroundStyle(.primary.opacity(contrast == .increased ? 1.0 : 0.92))
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
         }
@@ -980,6 +991,7 @@ struct RadarView: View {
         let isLatestObserved = radar.timeline.map {
             frame?.isForecast == false && radar.frameIndex == $0.latestPastIndex
         } ?? false
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let buttonFill = scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.055)
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
@@ -1024,18 +1036,19 @@ struct RadarView: View {
         let timelineMeta = Group {
             if let frame {
                 let statusColor: Color = if frame.isForecast {
-                    IOSTheme.warning(scheme)
+                    IOSTheme.warning(scheme, contrast: contrast)
                 } else if isLatestObserved {
                     IOSTheme.color(for: .high, scheme: scheme)
                 } else {
-                    Color.secondary.opacity(0.75)
+                    secondaryInk
                 }
+                let timeText = store.timeLabels.time(frame.time).nonBreakingWeatherUnits
                 let timePart = HStack(spacing: 6) {
                     Circle()
                         .fill(statusColor)
                         .frame(width: 6, height: 6)
                         .accessibilityHidden(true)
-                    Text(store.timeLabels.time(frame.time))
+                    Text(timeText)
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
@@ -1044,7 +1057,7 @@ struct RadarView: View {
                 }
                 let stateLabel = Text(frame.isForecast ? "Forecast" : "Observed")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(frame.isForecast ? IOSTheme.warning(scheme) : .secondary)
+                    .foregroundStyle(frame.isForecast ? IOSTheme.warning(scheme, contrast: contrast) : secondaryInk)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
 
@@ -1063,7 +1076,7 @@ struct RadarView: View {
             } else {
                 Text(radar.isLoading ? "Loading…" : (radar.hasFailed ? (store.isOffline ? "Offline" : "Unavailable") : "Radar"))
                     .font(.footnote.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(1)
             }
         }
@@ -1089,7 +1102,7 @@ struct RadarView: View {
                     }
                     Text("RainViewer · OSM")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 14)
@@ -1098,16 +1111,15 @@ struct RadarView: View {
                 HStack(alignment: .center, spacing: 12) {
                     playButton
 
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
                             timelineMeta
                             Spacer(minLength: 6)
                             Text("RainViewer · OSM")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary.opacity(0.85))
+                                .foregroundStyle(contrast == .increased ? secondaryInk : secondaryInk.opacity(0.85))
                                 .lineLimit(1)
                         }
-                        .padding(.bottom, frames.count > 1 ? -6 : 0)
 
                         if frames.count > 1 {
                             scrubber
@@ -1117,8 +1129,7 @@ struct RadarView: View {
                     speedButton
                 }
                 .padding(.horizontal, 12)
-                .padding(.top, 10)
-                .padding(.bottom, frames.count > 1 ? 4 : 10)
+                .padding(.vertical, 9)
             }
         }
         .background(.regularMaterial, in: shape)
@@ -1128,7 +1139,7 @@ struct RadarView: View {
     }
 }
 
-// MARK: - Custom Precision Instrument Scrubber (>= 44pt Vertical Hit Area)
+// MARK: - Custom Precision Instrument Scrubber (>= 44pt Vertical Hit Area + Now-Aligned Axis Labels)
 
 private struct RadarInstrumentScrubber: View {
     let timeline: RadarTimeline?
@@ -1140,8 +1151,8 @@ private struct RadarInstrumentScrubber: View {
     @Environment(\.effectiveContrast) private var contrast
     @State private var isDragging = false
 
-    private static let thumbDiameter: CGFloat = 15
-    private static let activeThumbDiameter: CGFloat = 18
+    private static let thumbDiameter: CGFloat = 14
+    private static let activeThumbDiameter: CGFloat = 17
 
     var body: some View {
         let count = timeline?.frames.count ?? 0
@@ -1150,25 +1161,50 @@ private struct RadarInstrumentScrubber: View {
         let safeIndex = timeline?.clampedIndex(frameIndex) ?? 0
         let isInForecast = timeline?.frame(at: safeIndex)?.isForecast ?? false
 
-        let accent = IOSTheme.accent(scheme)
-        let forecastTint = IOSTheme.warning(scheme)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
+        let forecastTint = IOSTheme.warning(scheme, contrast: contrast)
         let liveTint = IOSTheme.color(for: .high, scheme: scheme)
-        let trackBg = Color.primary.opacity(scheme == .dark ? (contrast == .increased ? 0.28 : 0.18) : (contrast == .increased ? 0.24 : 0.14))
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let trackBg = Color.primary.opacity(scheme == .dark ? (contrast == .increased ? 0.30 : 0.18) : (contrast == .increased ? 0.26 : 0.14))
+
+        let firstTimeLabel: String = {
+            guard let timeline, let first = timeline.frame(at: 0) else { return "–" }
+            return timeLabels.time(first.time).nonBreakingWeatherUnits
+        }()
+        let lastTimeLabel: String = {
+            guard let timeline, let last = timeline.frame(at: timeline.latestIndex) else { return "–" }
+            return timeLabels.time(last.time).nonBreakingWeatherUnits
+        }()
+        let firstDetailedLabel: String = {
+            guard let timeline, let first = timeline.frame(at: 0) else { return "–" }
+            return "\(timeline.compactOffsetLabel(at: 0)) · \(timeLabels.time(first.time))".nonBreakingWeatherUnits
+        }()
+        let lastDetailedLabel: String = {
+            guard let timeline, let last = timeline.frame(at: timeline.latestIndex) else { return "–" }
+            let idx = timeline.latestIndex
+            return "\(timeline.compactOffsetLabel(at: idx)) · \(timeLabels.time(last.time))".nonBreakingWeatherUnits
+        }()
 
         GeometryReader { proxy in
             let inset = Self.activeThumbDiameter / 2
             let trackWidth = max(proxy.size.width - inset * 2, 1)
             let xFor: (Int) -> CGFloat = { index in
-                guard count > 1 else { return inset + trackWidth / 2 }
-                return inset + trackWidth * CGFloat(index) / CGFloat(count - 1)
+                let frac = RadarScrubberLayout.fraction(
+                    for: index,
+                    count: count,
+                    latestPast: latestPast,
+                    hasForecast: hasForecast
+                )
+                return inset + trackWidth * CGFloat(frac)
             }
 
             let thumbSize = isDragging ? Self.activeThumbDiameter : Self.thumbDiameter
             let thumbX = xFor(safeIndex)
+            let trackCenterY: CGFloat = 15
 
-            ZStack(alignment: .leading) {
+            ZStack(alignment: .topLeading) {
                 Canvas { context, size in
-                    let cy = size.height / 2
+                    let cy = trackCenterY
                     let startX = inset
                     let endX = size.width - inset
                     let pastEndX = hasForecast ? xFor(latestPast) : endX
@@ -1203,7 +1239,13 @@ private struct RadarInstrumentScrubber: View {
                         forecastTrack.addLine(to: CGPoint(x: endX, y: cy))
                         context.stroke(
                             forecastTrack,
-                            with: .color(forecastTint.opacity(scheme == .dark ? 0.44 : 0.34)),
+                            with: .color(
+                                forecastTint.opacity(
+                                    contrast == .increased
+                                        ? (scheme == .dark ? 0.68 : 0.60)
+                                        : (scheme == .dark ? 0.44 : 0.34)
+                                )
+                            ),
                             style: StrokeStyle(lineWidth: 3.5, lineCap: .round, dash: [4.5, 3.5])
                         )
 
@@ -1219,12 +1261,18 @@ private struct RadarInstrumentScrubber: View {
                         }
 
                         var nowTick = Path()
-                        nowTick.move(to: CGPoint(x: pastEndX, y: cy - 6))
-                        nowTick.addLine(to: CGPoint(x: pastEndX, y: cy + 6))
+                        nowTick.move(to: CGPoint(x: pastEndX, y: cy - 8.5))
+                        nowTick.addLine(to: CGPoint(x: pastEndX, y: cy + 8.5))
+                        let tickHalo = scheme == .dark ? Color.black.opacity(0.65) : Color.white.opacity(0.85)
+                        context.stroke(
+                            nowTick,
+                            with: .color(tickHalo),
+                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                        )
                         context.stroke(
                             nowTick,
                             with: .color(liveTint),
-                            style: StrokeStyle(lineWidth: 1.75, lineCap: .round)
+                            style: StrokeStyle(lineWidth: contrast == .increased ? 2.1 : 1.75, lineCap: .round)
                         )
                     }
 
@@ -1239,31 +1287,71 @@ private struct RadarInstrumentScrubber: View {
                                 let ring = Path(ellipseIn: CGRect(x: tx - 2.0, y: cy - 2.0, width: 4.0, height: 4.0))
                                 context.stroke(
                                     ring,
-                                    with: .color(index <= safeIndex ? Color.white.opacity(0.9) : forecastTint.opacity(0.8)),
-                                    lineWidth: 1.0
+                                    with: .color(index <= safeIndex ? Color.white.opacity(0.92) : forecastTint.opacity(0.85)),
+                                    lineWidth: 1.05
                                 )
                             } else {
                                 let dot = Path(ellipseIn: CGRect(x: tx - 1.5, y: cy - 1.5, width: 3.0, height: 3.0))
                                 let dotColor = index <= safeIndex
-                                    ? Color.white.opacity(0.75)
-                                    : Color.primary.opacity(scheme == .dark ? 0.34 : 0.28)
+                                    ? Color.white.opacity(0.80)
+                                    : Color.primary.opacity(scheme == .dark ? (contrast == .increased ? 0.48 : 0.34) : (contrast == .increased ? 0.44 : 0.28))
                                 context.fill(dot, with: .color(dotColor))
                             }
                         }
                     }
+
+                    // 5. Tabular 12h/24h endpoint labels + collision-safe "Now" anchor aligned with pastEndX
+                    guard size.width > 60 else { return }
+                    let labelY = size.height - 6.5
+                    let useDetailed = size.width >= 250
+                    let leadingStr = useDetailed ? firstDetailedLabel : firstTimeLabel
+                    let trailingStr = useDetailed ? lastDetailedLabel : lastTimeLabel
+
+                    let firstResolved = context.resolve(
+                        Text(leadingStr)
+                            .font(.system(size: 10, weight: .regular).monospacedDigit())
+                            .foregroundStyle(secondaryInk)
+                    )
+                    let lastResolved = context.resolve(
+                        Text(trailingStr)
+                            .font(.system(size: 10, weight: hasForecast ? .medium : .regular).monospacedDigit())
+                            .foregroundStyle(hasForecast ? forecastTint : secondaryInk)
+                    )
+                    let firstW = firstResolved.measure(in: CGSize(width: 150, height: 18)).width
+                    let lastW = lastResolved.measure(in: CGSize(width: 150, height: 18)).width
+
+                    let leftEdge: CGFloat = 2
+                    let rightEdge: CGFloat = size.width - 2
+                    context.draw(firstResolved, at: CGPoint(x: leftEdge, y: labelY), anchor: .leading)
+                    context.draw(lastResolved, at: CGPoint(x: rightEdge, y: labelY), anchor: .trailing)
+
+                    if hasForecast, count > 1 {
+                        let nowResolved = context.resolve(
+                            Text("Now")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(liveTint)
+                        )
+                        let nowW = nowResolved.measure(in: CGSize(width: 60, height: 18)).width
+                        let minCenter = leftEdge + firstW + 8 + nowW / 2
+                        let maxCenter = rightEdge - lastW - 8 - nowW / 2
+                        if minCenter <= maxCenter {
+                            let clampedCenter = min(max(pastEndX, minCenter), maxCenter)
+                            context.draw(nowResolved, at: CGPoint(x: clampedCenter, y: labelY), anchor: .center)
+                        }
+                    }
                 }
 
-                // 5. Crisp precision thumb
+                // 6. Crisp precision thumb
                 if count > 0 {
                     Circle()
                         .fill(Color.white)
                         .overlay(
                             Circle()
-                                .strokeBorder(isInForecast ? forecastTint : accent, lineWidth: 2.5)
+                                .strokeBorder(isInForecast ? forecastTint : accent, lineWidth: contrast == .increased ? 2.6 : 2.25)
                         )
                         .shadow(color: Color.black.opacity(scheme == .dark ? 0.45 : 0.24), radius: 2.5, y: 1)
                         .frame(width: thumbSize, height: thumbSize)
-                        .position(x: thumbX, y: proxy.size.height / 2)
+                        .position(x: thumbX, y: trackCenterY)
                         .animation(.easeOut(duration: 0.12), value: isDragging)
                 }
             }
@@ -1275,8 +1363,13 @@ private struct RadarInstrumentScrubber: View {
                     .onChanged { value in
                         guard count > 1 else { return }
                         if !isDragging { isDragging = true }
-                        let frac = min(max((value.location.x - inset) / trackWidth, 0), 1)
-                        let idx = Int((frac * CGFloat(count - 1)).rounded())
+                        let frac = Double(min(max((value.location.x - inset) / trackWidth, 0), 1))
+                        let idx = RadarScrubberLayout.frameIndex(
+                            for: frac,
+                            count: count,
+                            latestPast: latestPast,
+                            hasForecast: hasForecast
+                        )
                         if idx != frameIndex {
                             onSelectFrame(idx)
                         }

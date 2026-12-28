@@ -8,6 +8,7 @@ struct ModelsView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
     var demoScrollTarget: String? = nil
+    var demoExpandAdvisories: Bool = false
     var onOpenAEMETSettings: () -> Void = {}
     var onOpenCities: () -> Void = {}
 
@@ -48,7 +49,14 @@ struct ModelsView: View {
                 VStack(alignment: .leading, spacing: useTwoColumns ? IOSTheme.sectionSpacing : 18) {
                     if let summary = store.summary, let chartComparison = store.activeChartComparison {
                         if !store.advisories.isEmpty {
-                            advisoryBanner(store.advisories[0])
+                            SevereAdvisoryBanner(
+                                advisories: store.advisories,
+                                timeLabels: store.timeLabels,
+                                initialExpanded: demoExpandAdvisories,
+                                onJumpToHour: { hour in
+                                    store.scrubber.scrubbedHour = hour
+                                }
+                            )
                         }
 
                         ModelsHeroHeaderView(
@@ -442,68 +450,6 @@ struct ModelsView: View {
         }
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-    }
-
-    // MARK: - Severe Advisory Strip
-
-    private func advisoryBanner(_ advisory: WeatherAdvisory) -> some View {
-        let tint = IOSTheme.severityColor(advisory.severity, scheme: scheme, contrast: contrast)
-        let extraCount = max(store.advisories.count - 1, 0)
-        let headerSuffix = extraCount > 0 ? " · +\(extraCount)" : ""
-        let headerText = "\(advisory.isOfficial ? advisory.source : advisory.severity.label) · \(advisory.title)\(headerSuffix)"
-
-        return Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    (
-                        Text(Image(systemName: "exclamationmark.triangle.fill"))
-                            + Text(" ")
-                            + Text(headerText)
-                    )
-                    .font(.subheadline.weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(tint)
-                    .fixedSize(horizontal: false, vertical: true)
-                    Text(advisory.summary.nonBreakingWeatherUnits)
-                        .font(.footnote)
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(tint)
-                        .padding(.top, 2)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(headerText)
-                            .font(.subheadline.weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(tint)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Text(advisory.summary.nonBreakingWeatherUnits)
-                            .font(.footnote)
-                            .foregroundStyle(.primary)
-                            .lineLimit(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                }
-            }
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(tint.opacity(scheme == .dark ? (contrast == .increased ? 0.18 : 0.14) : (contrast == .increased ? 0.11 : 0.08)))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(tint.opacity(contrast == .increased ? 0.78 : 0.35), lineWidth: contrast == .increased ? 1.25 : 0.75)
-        )
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(ChartLayout.severeAdvisorySummary(advisories: store.advisories, timeLabels: store.timeLabels))
     }
 
     // MARK: - Loading & Error States
@@ -1133,5 +1079,254 @@ private struct ModelChipsBar: View {
             parts.append(isFocused ? "focused" : "enabled")
         }
         return parts.joined(separator: ", ")
+    }
+}
+
+/// Calm hairline-bordered severe-weather advisory banner supporting multi-advisory stacking.
+/// Displays the highest-severity advisory collapsed with a quiet `+N` count, and expands inline
+/// inside the same container (hairline-separated, zero box/pill bloat) with `12h`/`24h` expiry
+/// and `>= 44pt` peak-hour jump actions across `large` and `AX5` Dynamic Type.
+private struct SevereAdvisoryBanner: View {
+    let advisories: [WeatherAdvisory]
+    let timeLabels: TimeLabels
+    let initialExpanded: Bool
+    let onJumpToHour: (Int) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var isExpanded: Bool
+
+    init(
+        advisories: [WeatherAdvisory],
+        timeLabels: TimeLabels,
+        initialExpanded: Bool = false,
+        onJumpToHour: @escaping (Int) -> Void
+    ) {
+        self.advisories = advisories
+        self.timeLabels = timeLabels
+        self.initialExpanded = initialExpanded
+        self.onJumpToHour = onJumpToHour
+        _isExpanded = State(initialValue: initialExpanded)
+    }
+
+    private var canExpand: Bool {
+        guard let primary = advisories.first else { return false }
+        if advisories.count > 1 { return true }
+        if let desc = primary.description, !desc.isEmpty { return true }
+        return primary.expires != nil || primary.peakHourIndex != nil
+    }
+
+    var body: some View {
+        if let primary = advisories.first {
+            let tint = IOSTheme.severityColor(primary.severity, scheme: scheme, contrast: contrast)
+            let extraCount = max(advisories.count - 1, 0)
+            let headerSuffix = extraCount > 0 ? " · +\(extraCount)" : ""
+            let headerText = "\(primary.isOfficial ? primary.source : primary.severity.label) · \(primary.title)\(headerSuffix)"
+
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    guard canExpand else { return }
+                    withAnimation(.easeOut(duration: 0.18)) {
+                        isExpanded.toggle()
+                    }
+                } label: {
+                    Group {
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    (
+                                        Text(Image(systemName: "exclamationmark.triangle.fill"))
+                                            + Text(" ")
+                                            + Text(headerText)
+                                    )
+                                    .font(.subheadline.weight(.semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(tint)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    if canExpand {
+                                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(tint)
+                                            .accessibilityHidden(true)
+                                    }
+                                }
+                                Text(primary.summary.nonBreakingWeatherUnits)
+                                    .font(.footnote)
+                                    .monospacedDigit()
+                                    .foregroundStyle(.primary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            HStack(alignment: .top, spacing: 10) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.subheadline)
+                                    .foregroundStyle(tint)
+                                    .padding(.top, 2)
+                                    .accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(headerText)
+                                        .font(.subheadline.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(tint)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Text(primary.summary.nonBreakingWeatherUnits)
+                                        .font(.footnote)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(isExpanded ? nil : 3)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 6)
+                                if canExpand {
+                                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(tint)
+                                        .padding(.top, 3)
+                                        .accessibilityHidden(true)
+                                }
+                            }
+                        }
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!canExpand)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(ChartLayout.severeAdvisorySummary(advisories: advisories, timeLabels: timeLabels))
+                .accessibilityValue(canExpand ? (isExpanded ? "Expanded" : "Collapsed") : "")
+                .accessibilityHint(canExpand ? (isExpanded ? "Double-tap to collapse advisories." : "Double-tap to expand all \(advisories.count) advisories.") : "")
+
+                if isExpanded && canExpand {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Rectangle()
+                            .fill(tint.opacity(contrast == .increased ? 0.55 : 0.25))
+                            .frame(height: IOSTheme.hairlineWidth(contrast))
+
+                        ForEach(Array(advisories.enumerated()), id: \.element.id) { index, advisory in
+                            if index > 0 {
+                                HairlineDivider()
+                            }
+                            advisoryDetailRow(advisory: advisory, showTitleAndSummary: index > 0)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 6)
+                }
+            }
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(tint.opacity(scheme == .dark ? (contrast == .increased ? 0.18 : 0.14) : (contrast == .increased ? 0.11 : 0.08)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(tint.opacity(contrast == .increased ? 0.78 : 0.35), lineWidth: contrast == .increased ? 1.25 : 0.75)
+            )
+        }
+    }
+
+    private func advisoryDetailRow(advisory: WeatherAdvisory, showTitleAndSummary: Bool) -> some View {
+        let rowTint = IOSTheme.severityColor(advisory.severity, scheme: scheme, contrast: contrast)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let rowHeader = "\(advisory.isOfficial ? advisory.source : advisory.severity.label) · \(advisory.title)"
+
+        let expiryText: String? = advisory.expires.map {
+            "Until \(timeLabels.dayTime($0))".nonBreakingWeatherUnits
+        }
+
+        let inspectButton: AnyView = {
+            guard let peakIdx = advisory.peakHourIndex else { return AnyView(EmptyView()) }
+            return AnyView(
+                Button {
+                    onJumpToHour(peakIdx)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("Inspect hour")
+                            .font(.caption.weight(.semibold))
+                        Image(systemName: "scope")
+                            .font(.caption2.weight(.semibold))
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(rowTint)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Inspect peak hour for \(advisory.title)")
+                .accessibilityHint("Double-tap to jump chart to this hour.")
+            )
+        }()
+
+        return VStack(alignment: .leading, spacing: 4) {
+            if showTitleAndSummary {
+                Text(rowHeader)
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(rowTint)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(advisory.summary.nonBreakingWeatherUnits)
+                    .font(.footnote)
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if let desc = advisory.description, !desc.isEmpty {
+                Text(desc.nonBreakingWeatherUnits)
+                    .font(.caption)
+                    .monospacedDigit()
+                    .foregroundStyle(secondaryInk)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if expiryText != nil || advisory.peakHourIndex != nil {
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let expiryText {
+                            Text(expiryText)
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        inspectButton
+                    }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .center, spacing: 8) {
+                            if let expiryText {
+                                Text(expiryText)
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            Spacer(minLength: 8)
+                            inspectButton
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            if let expiryText {
+                                Text(expiryText)
+                                    .font(.caption)
+                                    .monospacedDigit()
+                                    .foregroundStyle(secondaryInk)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            inspectButton
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.top, 10)
+        .padding(.bottom, (advisory.peakHourIndex != nil) ? 0 : 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

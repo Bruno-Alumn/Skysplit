@@ -14,7 +14,11 @@ enum IOSShareCardRenderer {
     static let renderScale: CGFloat = 2.0
 
     /// Renders `snapshot` into a crisp `@2x` (`1200×1400`) `UIImage` in ink-on-white (light) or true OLED `#000000` (dark).
-    static func renderImage(_ snapshot: ShareCardSnapshot, isDark: Bool) -> UIImage {
+    static func renderImage(
+        _ snapshot: ShareCardSnapshot,
+        isDark: Bool,
+        increasedContrast: Bool = false
+    ) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = renderScale
         format.opaque = true
@@ -22,13 +26,22 @@ enum IOSShareCardRenderer {
 
         let renderer = UIGraphicsImageRenderer(size: logicalSize, format: format)
         return renderer.image { ctx in
-            drawPoster(in: ctx.cgContext, snapshot: snapshot, isDark: isDark)
+            drawPoster(
+                in: ctx.cgContext,
+                snapshot: snapshot,
+                isDark: isDark,
+                increasedContrast: increasedContrast
+            )
         }
     }
 
     /// Renders `snapshot` into PNG bytes (`1200×1400 px`).
-    static func renderPNGData(_ snapshot: ShareCardSnapshot, isDark: Bool) -> Data? {
-        renderImage(snapshot, isDark: isDark).pngData()
+    static func renderPNGData(
+        _ snapshot: ShareCardSnapshot,
+        isDark: Bool,
+        increasedContrast: Bool = false
+    ) -> Data? {
+        renderImage(snapshot, isDark: isDark, increasedContrast: increasedContrast).pngData()
     }
 
     // MARK: - Palette
@@ -41,26 +54,34 @@ enum IOSShareCardRenderer {
         let bandFill: UIColor
         let rainFill: UIColor
         let gustStroke: UIColor
+        let freezingLine: UIColor
+        let freezingLabel: UIColor
         let isDark: Bool
+        let increasedContrast: Bool
 
-        init(isDark: Bool) {
+        init(isDark: Bool, increasedContrast: Bool) {
             self.isDark = isDark
+            self.increasedContrast = increasedContrast
             if isDark {
                 paper = Self.color(0x000000)
                 ink = Self.color(0xF4F5F6)
-                softInk = Self.color(0x8F949C)
-                hairline = Self.color(0x1F2226)
-                bandFill = Self.color(0xF4F5F6, alpha: 0.12)
-                rainFill = Self.color(0x52A8FF, alpha: 0.42)
-                gustStroke = Self.color(0xE8A825, alpha: 0.85)
+                softInk = Self.color(increasedContrast ? 0xCDD3DC : 0x8F949C)
+                hairline = Self.color(increasedContrast ? 0x3D434D : 0x1F2226)
+                bandFill = Self.color(0xF4F5F6, alpha: increasedContrast ? 0.18 : 0.12)
+                rainFill = Self.color(0x52A8FF, alpha: increasedContrast ? 0.56 : 0.42)
+                gustStroke = Self.color(0xE8A825, alpha: increasedContrast ? 0.96 : 0.85)
+                freezingLine = Self.color(increasedContrast ? 0x6EBCFF : 0x52A8FF, alpha: increasedContrast ? 0.78 : 0.50)
+                freezingLabel = Self.color(increasedContrast ? 0x6EBCFF : 0x52A8FF, alpha: increasedContrast ? 1.0 : 0.88)
             } else {
                 paper = Self.color(0xFFFFFF)
                 ink = Self.color(0x0D1014)
-                softInk = Self.color(0x666B73)
-                hairline = Self.color(0xE7E8EA)
-                bandFill = Self.color(0x0D1014, alpha: 0.08)
-                rainFill = Self.color(0x1C64D1, alpha: 0.34)
-                gustStroke = Self.color(0xC98500, alpha: 0.85)
+                softInk = Self.color(increasedContrast ? 0x363C45 : 0x666B73)
+                hairline = Self.color(increasedContrast ? 0xB8BFC8 : 0xE7E8EA)
+                bandFill = Self.color(0x0D1014, alpha: increasedContrast ? 0.13 : 0.08)
+                rainFill = Self.color(0x1C64D1, alpha: increasedContrast ? 0.48 : 0.34)
+                gustStroke = Self.color(0xC98500, alpha: increasedContrast ? 0.96 : 0.85)
+                freezingLine = Self.color(increasedContrast ? 0x1149A8 : 0x1C64D1, alpha: increasedContrast ? 0.72 : 0.40)
+                freezingLabel = Self.color(increasedContrast ? 0x1149A8 : 0x1C64D1, alpha: increasedContrast ? 1.0 : 0.84)
             }
         }
 
@@ -84,8 +105,13 @@ enum IOSShareCardRenderer {
 
     // MARK: - Poster Layout (600×700 pt @2x = 1200×1400 px)
 
-    private static func drawPoster(in cg: CGContext, snapshot: ShareCardSnapshot, isDark: Bool) {
-        let palette = Palette(isDark: isDark)
+    private static func drawPoster(
+        in cg: CGContext,
+        snapshot: ShareCardSnapshot,
+        isDark: Bool,
+        increasedContrast: Bool
+    ) {
+        let palette = Palette(isDark: isDark, increasedContrast: increasedContrast)
         let width = logicalSize.width
         let height = logicalSize.height
         let pad: CGFloat = 38
@@ -367,32 +393,84 @@ enum IOSShareCardRenderer {
             return min(max(plot.maxY - plot.height * CGFloat(norm), plot.minY), plot.maxY)
         }
 
-        // 1. Horizontal gridlines & Y-axis ticks (subtle accented 0° freezing reference when crossing zero)
-        let crossesZero = snapshot.metric == .temperature && lower < 0 && upper > 0
+        // 1. Horizontal gridlines & Y-axis ticks, plus dashed freezing reference line at 32°F or 0°C
+        let freezingValue = snapshot.freezingReferenceValue
+        let drawsFreezingLine = snapshot.showsFreezingReferenceLine
+        let freezingMatchesTick = drawsFreezingLine
+            && snapshot.scale.ticks.contains(where: { abs($0 - freezingValue) < 1e-6 })
+
         for item in tickLabels {
             let y = yFor(item.tick)
-            let isZeroRef = crossesZero && abs(item.tick) < 1e-6
-            cg.saveGState()
-            if isZeroRef {
-                cg.setStrokeColor(palette.softInk.withAlphaComponent(palette.isDark ? 0.45 : 0.35).cgColor)
-                cg.setLineWidth(1.0)
-                cg.setLineDash(phase: 0, lengths: [3, 3])
-            } else {
+            let isFreezingTick = drawsFreezingLine && abs(item.tick - freezingValue) < 1e-6
+            if !isFreezingTick {
+                cg.saveGState()
                 cg.setStrokeColor(palette.hairline.cgColor)
                 cg.setLineWidth(1.0)
+                cg.move(to: CGPoint(x: plot.minX, y: y))
+                cg.addLine(to: CGPoint(x: plot.maxX, y: y))
+                cg.strokePath()
+                cg.restoreGState()
             }
-            cg.move(to: CGPoint(x: plot.minX, y: y))
-            cg.addLine(to: CGPoint(x: plot.maxX, y: y))
-            cg.strokePath()
-            cg.restoreGState()
 
             drawText(
                 item.text,
                 at: CGPoint(x: plot.minX - 10, y: y - tickHeight / 2.0),
-                font: tickFont,
-                color: isZeroRef ? palette.ink.withAlphaComponent(0.78) : palette.softInk,
+                font: isFreezingTick
+                    ? UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+                    : tickFont,
+                color: isFreezingTick ? palette.freezingLabel : palette.softInk,
                 alignment: .right
             )
+        }
+
+        // Subtle dashed freezing reference hairline when temperature spans across freezing (32°F or 0°C)
+        if drawsFreezingLine {
+            let freezingY = yFor(freezingValue)
+            cg.saveGState()
+            cg.setStrokeColor(palette.freezingLine.cgColor)
+            cg.setLineWidth(palette.increasedContrast ? 1.35 : 1.05)
+            cg.setLineDash(phase: 0, lengths: [4, 3.5])
+            cg.move(to: CGPoint(x: plot.minX, y: freezingY))
+            cg.addLine(to: CGPoint(x: plot.maxX, y: freezingY))
+            cg.strokePath()
+            cg.restoreGState()
+
+            // When freezing doesn't land on a round Y-axis tick (typical for 32°F), add a discreet
+            // right-aligned "32°" (or "0°") tag cleanly separated from the left Y-axis bounds.
+            if !freezingMatchesTick {
+                let refLabel = snapshot.temperatureUnit == .fahrenheit ? "32°" : "0°"
+                let refFont = UIFont.monospacedDigitSystemFont(
+                    ofSize: 10.5,
+                    weight: palette.increasedContrast ? .bold : .semibold
+                )
+                let refSize = measureText(refLabel, font: refFont)
+                let labelHeight = ceil(refFont.lineHeight)
+                let aboveY = freezingY - labelHeight - 2.5
+                let labelY = aboveY >= plot.minY + 1
+                    ? aboveY
+                    : min(plot.maxY - labelHeight - 1, freezingY + 2.5)
+                let rightX = plot.maxX - 3
+                let pillRect = CGRect(
+                    x: rightX - ceil(refSize.width) - 4,
+                    y: labelY - 1,
+                    width: ceil(refSize.width) + 6,
+                    height: labelHeight + 2
+                )
+                cg.saveGState()
+                let pillPath = CGPath(roundedRect: pillRect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+                cg.setFillColor(palette.paper.withAlphaComponent(0.86).cgColor)
+                cg.addPath(pillPath)
+                cg.fillPath()
+                cg.restoreGState()
+
+                drawText(
+                    refLabel,
+                    at: CGPoint(x: rightX, y: labelY),
+                    font: refFont,
+                    color: palette.freezingLabel,
+                    alignment: .right
+                )
+            }
         }
 
         // 2. Precipitation capsules when plotting Rain

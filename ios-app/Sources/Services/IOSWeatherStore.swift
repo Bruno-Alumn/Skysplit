@@ -1782,7 +1782,7 @@ final class IOSWeatherStore: ObservableObject {
                     return precip >= 1.5 ? 63 : (precip >= 0.2 ? 61 : (clouds > 70 ? 3 : (clouds > 35 ? 2 : 1)))
                 }()
                 let apparent = temp - (isStressScenario ? 3.2 : (wind > 5.0 ? 1.1 : 0.3))
-                let windDir = (235.0 + Double(h) * 2.5).truncatingRemainder(dividingBy: 360.0)
+                let windDir = ((isImperialStress ? 315.0 : 235.0) + Double(h) * 2.5).truncatingRemainder(dividingBy: 360.0)
                 let precipProb: Double = precip > 0.1 ? min(95.0, 45.0 + precip * 18.0) : max(5.0, clouds * 0.15)
 
                 let point = ForecastPoint(

@@ -16,6 +16,7 @@ struct SkysplitIOSApp: App {
     private let initialDemoShareCard: Bool
     private let initialDemoShareStress: Bool
     private let initialDemoIncreaseContrast: Bool
+    private let initialDemoExpandAdvisories: Bool
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -193,6 +194,11 @@ struct SkysplitIOSApp: App {
         self.initialDemoIncreaseContrast = args.contains("-demo-increase-contrast")
             || args.contains("--demo-increase-contrast")
             || env["SKYSPLIT_DEMO_INCREASE_CONTRAST"] == "1"
+        self.initialDemoExpandAdvisories = isDemo && (
+            args.contains("-demo-expand-advisories")
+                || args.contains("--demo-expand-advisories")
+                || env["SKYSPLIT_DEMO_EXPAND_ADVISORIES"] == "1"
+        )
 
         let prefs = isDemo ? Preferences(defaults: MemoryDefaults()) : Preferences()
         let weatherStore = IOSWeatherStore(
@@ -232,7 +238,8 @@ struct SkysplitIOSApp: App {
                 initialCityQuery: initialCityQuery,
                 initialDemoScrollTarget: initialDemoScrollTarget,
                 initialDemoShareCard: initialDemoShareCard,
-                initialDemoShareStress: initialDemoShareStress
+                initialDemoShareStress: initialDemoShareStress,
+                initialDemoExpandAdvisories: initialDemoExpandAdvisories
             )
                 .environment(\.increaseContrastOverride, initialDemoIncreaseContrast)
                 .onAppear {
