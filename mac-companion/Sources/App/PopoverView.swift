@@ -105,6 +105,21 @@ private struct NoticeBar: View {
 
     @Environment(\.colorScheme) private var scheme
 
+    private var hasVisibleNotice: Bool {
+        switch updates.status {
+        case .available, .installing, .installFailed, .upToDate, .failed:
+            return true
+        case .checking where updates.isManualCheck:
+            return true
+        default:
+            break
+        }
+        return store.locationState != .idle
+            || loginItem.failure != nil
+            || store.notificationPermissionDenied
+            || store.exportNotice != nil
+    }
+
     var body: some View {
         VStack(spacing: 6) {
             switch updates.status {
@@ -169,7 +184,7 @@ private struct NoticeBar: View {
             }
         }
         .padding(.horizontal, Theme.margin)
-        .padding(.top, updates.status == .idle && store.locationState == .idle && loginItem.failure == nil && !store.notificationPermissionDenied && store.exportNotice == nil ? 0 : 8)
+        .padding(.top, hasVisibleNotice ? 8 : 0)
         .task(id: store.exportNotice) {
             guard store.exportNotice != nil else { return }
             try? await Task.sleep(nanoseconds: 2_500_000_000)
@@ -204,7 +219,10 @@ private struct NoticeBar: View {
         @ViewBuilder trailing: () -> Trailing
     ) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: symbol).foregroundStyle(tint).accessibilityHidden(true)
+            Image(systemName: symbol)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .accessibilityHidden(true)
             Text(text)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -213,8 +231,8 @@ private struct NoticeBar: View {
         }
         .font(.system(size: 11.5, weight: .medium))
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(minHeight: 32)
+        .padding(.vertical, 7)
+        .frame(minHeight: 34)
         .card()
         .accessibilityElement(children: .contain)
     }
@@ -705,10 +723,10 @@ private struct OfflineStaleBanner: View {
         let message: String = {
             if let lastUpdated {
                 return isOffline
-                    ? "Offline · Showing cached forecast from \(timeLabels.time(lastUpdated))"
-                    : "Showing cached forecast from \(timeLabels.time(lastUpdated))"
+                    ? "Offline · Cached \(timeLabels.time(lastUpdated))"
+                    : "Cached forecast · \(timeLabels.time(lastUpdated))"
             }
-            return isOffline ? "Offline · Showing cached forecast" : "Showing cached forecast"
+            return isOffline ? "Offline · Cached forecast" : "Showing cached forecast"
         }()
         let spoken: String = {
             if let lastUpdated {
@@ -720,11 +738,11 @@ private struct OfflineStaleBanner: View {
         }()
         HStack(spacing: 7) {
             Image(systemName: isOffline ? "wifi.slash" : "clock.arrow.circlepath")
-                .font(.system(size: 11, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Theme.warning(scheme))
                 .accessibilityHidden(true)
             Text(message)
-                .font(.system(size: 11, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .monospacedDigit()
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
@@ -734,8 +752,8 @@ private struct OfflineStaleBanner: View {
                 .accessibilityHint("Retry fetching fresh weather forecasts")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .frame(minHeight: 32)
+        .padding(.vertical, 7)
+        .frame(minHeight: 34)
         .card()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(spoken)
@@ -747,57 +765,83 @@ private struct StatusCard: View {
     @ObservedObject var store: WeatherStore
     var openSync: () -> Void = {}
 
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             if let failure = store.failure {
-                Image(systemName: "icloud.slash")
-                    .font(.system(size: 26, weight: .light))
-                    .foregroundStyle(.secondary)
+                Image(systemName: failureIcon(for: failure))
+                    .font(.system(size: 22, weight: .light))
+                    .foregroundStyle(Theme.warning(scheme))
                     .accessibilityHidden(true)
-                VStack(spacing: 6) {
-                    Text("No forecast")
-                        .font(.headline)
+                VStack(spacing: 4) {
+                    Text(failureTitle(for: failure))
+                        .font(.system(size: 13.5, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text(failure.message)
-                        .font(.callout)
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                        .frame(maxWidth: 270)
                 }
                 .accessibilityElement(children: .combine)
                 Button("Try Again") { store.refresh(force: true) }
+                    .controlSize(.small)
             } else if store.isRefreshing {
                 ProgressView().controlSize(.small)
                 Text("Asking \(UnitFormatter.plural(store.visibleModels.count, "model"))…")
-                    .font(.callout)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
                 Image(systemName: store.needsAEMETKeyForCurrentCity ? "key.fill" : "cloud.slash")
-                    .font(.system(size: 24, weight: .light))
+                    .font(.system(size: 22, weight: .light))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                VStack(spacing: 6) {
+                VStack(spacing: 4) {
                     Text("No forecast available")
-                        .font(.headline)
+                        .font(.system(size: 13.5, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text(store.needsAEMETKeyForCurrentCity
-                        ? "Configure an AEMET API key in Tailscale Sync or enable another weather model below."
-                        : "Enable a weather model below or retry fetching forecasts.")
-                        .font(.callout)
+                        ? "Add an AEMET API key in Tailscale Sync or enable another model below."
+                        : "Enable a weather model below or try again.")
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                        .frame(maxWidth: 270)
                 }
                 .accessibilityElement(children: .combine)
                 HStack(spacing: 8) {
                     if store.needsAEMETKeyForCurrentCity {
                         Button("Set Key…", action: openSync)
+                            .controlSize(.small)
                     }
                     Button("Try Again") { store.refresh(force: true) }
+                        .controlSize(.small)
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 160)
-        .padding(Theme.margin)
+        .frame(maxWidth: .infinity, minHeight: 152)
+        .padding(.horizontal, Theme.cardPadding)
+        .padding(.vertical, 20)
         .card()
+    }
+
+    private func failureIcon(for failure: FetchFailure) -> String {
+        switch failure {
+        case .offline: return "wifi.slash"
+        case .captivePortal: return "wifi.exclamationmark"
+        case .timedOut: return "clock.badge.exclamationmark"
+        case .rateLimited: return "hourglass"
+        default: return "icloud.slash"
+        }
+    }
+
+    private func failureTitle(for failure: FetchFailure) -> String {
+        switch failure {
+        case .offline: return "Offline"
+        case .captivePortal: return "Network sign-in required"
+        default: return "No forecast"
+        }
     }
 }
 
@@ -809,15 +853,18 @@ private struct FooterView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+    @State private var isDiagnosticsHovered = false
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
     }
 
     var body: some View {
+        let mutedTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Text(attributionText)
+                    .foregroundStyle(mutedTint)
                 Spacer(minLength: 8)
                 Button {
                     store.showDiagnostics.toggle()
@@ -833,15 +880,17 @@ private struct FooterView: View {
                             .font(.system(size: 8, weight: .semibold))
                             .accessibilityHidden(true)
                     }
+                    .foregroundStyle(isDiagnosticsHovered ? Color.primary : mutedTint)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { isDiagnosticsHovered = $0 }
                 .help("Show model freshness & cache diagnostics")
                 .accessibilityLabel("Model freshness and cache diagnostics")
                 .accessibilityValue(store.showDiagnostics ? "Expanded" : "Collapsed")
                 .accessibilityHint(store.showDiagnostics ? "Click to hide diagnostics" : "Click to show model freshness and cache diagnostics")
             }
             .font(.system(size: 10))
-            .foregroundStyle(.secondary)
             .lineLimit(1)
 
             if store.showDiagnostics, let diag = store.cacheDiagnostics {
@@ -889,75 +938,86 @@ private struct DiagnosticsCard: View {
     let onRefresh: () -> Void
     let onClearTiles: () -> Void
 
+    private var hairline: Color {
+        Theme.border(scheme, contrast: contrast)
+    }
+
+    private var hairlineHeight: CGFloat {
+        contrast == .increased ? 1 : 0.5
+    }
+
+    private var labelTint: Color {
+        contrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Freshness & Cache")
-                    .textCase(.uppercase)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(.secondary)
-                    .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                SectionEyebrow("Freshness & Cache")
                 Spacer()
                 Text("\(diagnostics.freshModelCount)/\(diagnostics.modelEntries.count) fresh · \(Self.formatBytes(diagnostics.totalCacheBytes))")
                     .font(.system(size: 10, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(labelTint)
             }
 
-            ForEach(diagnostics.modelEntries) { entry in
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(entry.model.color(scheme))
-                        .frame(width: 6, height: 6)
-                    Text(entry.model.shortName)
-                        .font(.system(size: 11, weight: .medium))
-                    Spacer()
-                    Text(Self.modelStatusLabel(entry, now: diagnostics.capturedAt))
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(Self.modelStatusColor(entry.status, scheme: scheme))
+            VStack(alignment: .leading, spacing: 5) {
+                ForEach(diagnostics.modelEntries) { entry in
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(entry.model.color(scheme))
+                            .frame(width: 6, height: 6)
+                            .accessibilityHidden(true)
+                        Text(entry.model.shortName)
+                            .font(.system(size: 11, weight: .medium))
+                        Spacer()
+                        Text(Self.modelStatusLabel(entry, now: diagnostics.capturedAt))
+                            .font(.system(size: 10.5, weight: entry.status == .fresh ? .regular : .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(Self.modelStatusColor(entry.status, scheme: scheme, contrast: contrast))
+                    }
                 }
             }
 
-            Rectangle()
-                .fill(Theme.border(scheme, contrast: contrast))
-                .frame(height: contrast == .increased ? 1 : 0.5)
+            Rectangle().fill(hairline).frame(height: hairlineHeight)
 
-            statRow("Air quality cache", value: Self.optionalAge(
-                diagnostics.airQualityFetchedAt,
-                now: diagnostics.capturedAt,
-                disabledLabel: diagnostics.airQualityEnabled ? nil : "Off"
-            ))
-            statRow("Warnings cache", value: Self.optionalAge(diagnostics.warningsFetchedAt, now: diagnostics.capturedAt))
+            VStack(alignment: .leading, spacing: 4.5) {
+                statRow("Air quality cache", value: Self.optionalAge(
+                    diagnostics.airQualityFetchedAt,
+                    now: diagnostics.capturedAt,
+                    disabledLabel: diagnostics.airQualityEnabled ? nil : "Off"
+                ))
+                statRow("Warnings cache", value: Self.optionalAge(diagnostics.warningsFetchedAt, now: diagnostics.capturedAt))
+            }
 
-            Rectangle()
-                .fill(Theme.border(scheme, contrast: contrast))
-                .frame(height: contrast == .increased ? 1 : 0.5)
+            Rectangle().fill(hairline).frame(height: hairlineHeight)
 
-            statRow("Forecast cache", value: "\(UnitFormatter.plural(diagnostics.forecastCacheFiles, "file")) · \(Self.formatBytes(diagnostics.forecastCacheBytes))")
-            statRow("Radar tile cache", value: "\(UnitFormatter.plural(diagnostics.radarTileCount, "tile")) · \(Self.formatBytes(diagnostics.radarTileBytes))")
-            statRow("Accuracy history", value: "\(UnitFormatter.plural(diagnostics.accuracyCacheFiles, "file")) · \(Self.formatBytes(diagnostics.accuracyCacheBytes))")
+            VStack(alignment: .leading, spacing: 4.5) {
+                statRow("Forecast cache", value: "\(UnitFormatter.plural(diagnostics.forecastCacheFiles, "file")) · \(Self.formatBytes(diagnostics.forecastCacheBytes))")
+                statRow("Radar tile cache", value: "\(UnitFormatter.plural(diagnostics.radarTileCount, "tile")) · \(Self.formatBytes(diagnostics.radarTileBytes))")
+                statRow("Accuracy history", value: "\(UnitFormatter.plural(diagnostics.accuracyCacheFiles, "file")) · \(Self.formatBytes(diagnostics.accuracyCacheBytes))")
+            }
+
+            Rectangle().fill(hairline).frame(height: hairlineHeight)
 
             HStack(spacing: 8) {
                 Button("Clear Tile Cache", action: onClearTiles)
                     .controlSize(.small)
                     .disabled(diagnostics.radarTileCount == 0 && diagnostics.radarTileBytes == 0)
+                Spacer()
                 Button("Refresh", action: onRefresh)
                     .controlSize(.small)
-                Spacer()
             }
-            .padding(.top, 2)
         }
-        .padding(10)
-        .card(cornerRadius: 10)
+        .padding(Theme.cardPadding)
+        .card()
     }
 
     private func statRow(_ label: String, value: String) -> some View {
         HStack {
             Text(label)
                 .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(labelTint)
             Spacer()
             Text(value)
                 .font(.system(size: 10.5, weight: .medium))
@@ -966,12 +1026,12 @@ private struct DiagnosticsCard: View {
         }
     }
 
-    private static func modelStatusColor(_ status: ModelFreshnessStatus, scheme: ColorScheme) -> Color {
+    private static func modelStatusColor(_ status: ModelFreshnessStatus, scheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
         switch status {
         case .fresh: return Theme.color(for: .high, scheme: scheme)
         case .stale: return Theme.warning(scheme)
         case .failed: return Theme.color(for: .low, scheme: scheme)
-        case .missing: return .secondary
+        case .missing: return contrast == .increased ? Color.primary.opacity(0.75) : .secondary
         }
     }
 

@@ -72,7 +72,7 @@ struct AccuracySection: View {
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .disabled(!canExport)
-                    .opacity(canExport ? 1 : 0.45)
+                    .opacity(canExport ? 1 : (effectiveContrast == .increased ? 0.6 : 0.45))
                     .fixedSize()
                     .help("Export per-city accuracy verification as CSV or JSON")
                     .accessibilityLabel("Export accuracy data as CSV or JSON")
@@ -96,10 +96,13 @@ struct AccuracySection: View {
                     .padding(Theme.cardPadding)
                     .card()
                 } else if report.isLearning(metric) {
-                    LearningCard(report: report, metric: metric, labels: store.timeLabels)
-                    WeightedConsensusRow(store: store, rankedCount: rankedCount)
-                        .padding(Theme.cardPadding)
-                        .card()
+                    LearningCard(
+                        store: store,
+                        report: report,
+                        rankedCount: rankedCount,
+                        metric: metric,
+                        labels: store.timeLabels
+                    )
                 } else {
                     LeaderCard(
                         store: store,
@@ -192,39 +195,67 @@ private struct AccuracyMeshFootnote: View {
 
 // MARK: - Header
 
-/// Shown until a first model was verified often enough to be ranked.
+/// Shown until a first model was verified often enough to be ranked, unified with the inline weighting toggle.
 private struct LearningCard: View {
+    @ObservedObject var store: WeatherStore
     let report: AccuracyReport
+    let rankedCount: Int
     let metric: AccuracyMetric
     let labels: TimeLabels
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         let checks = min(report.checkCount(of: metric), AccuracyEngine.minSamples)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "hourglass")
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(Theme.accent(scheme))
-                Text(AccuracyLabels.learning(report, metric: metric))
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .monospacedDigit()
-                    .accessibilityAddTraits(.isHeader)
-            }
-            ProgressView(value: Double(checks), total: Double(AccuracyEngine.minSamples))
-                .tint(Theme.accent(scheme))
+        let fraction = Double(checks) / Double(max(AccuracyEngine.minSamples, 1))
+        VStack(alignment: .leading, spacing: 9) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 7) {
+                    Image(systemName: "hourglass")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Theme.accent(scheme))
+                        .accessibilityHidden(true)
+                    Text(AccuracyLabels.learning(report, metric: metric))
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .monospacedDigit()
+                        .accessibilityAddTraits(.isHeader)
+                }
+                GeometryReader { proxy in
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.primary.opacity(effectiveContrast == .increased ? 0.18 : 0.09))
+                        if checks > 0 {
+                            Capsule()
+                                .fill(Theme.accent(scheme))
+                                .frame(width: max(proxy.size.width * fraction, 4))
+                        }
+                    }
+                }
+                .frame(height: 4)
                 .accessibilityHidden(true)
-            Text(detail)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+                Text(detail)
+                    .font(.system(size: 11))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: effectiveContrast))
+                .frame(height: effectiveContrast == .increased ? 1 : 0.5)
+
+            WeightedConsensusRow(store: store, rankedCount: rankedCount)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(Theme.cardPadding)
         .card()
-        .accessibilityElement(children: .combine)
     }
 
     private var detail: String {
@@ -477,12 +508,19 @@ private struct WaitingRow: View {
     let checks: Int
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
+        let mutedTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.76) : Color.secondary
         HStack(spacing: 8) {
             Text("–")
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(mutedTint)
                 .frame(width: 20, alignment: .leading)
             // Spaced as in the rows of the models that are ranked.
             HStack(spacing: 6) {
@@ -491,13 +529,13 @@ private struct WaitingRow: View {
                     .frame(width: 8, height: 8)
                 Text(model?.shortName ?? id)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.86) : Color.secondary)
             }
             Spacer(minLength: 4)
             Text("\(min(checks, AccuracyEngine.minSamples))/\(AccuracyEngine.minSamples) checks")
                 .font(.system(size: 11))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(mutedTint)
         }
         .padding(.vertical, 7)
         .help(model?.name ?? id)

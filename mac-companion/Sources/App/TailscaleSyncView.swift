@@ -6,6 +6,7 @@ import SwiftUI
 struct TailscaleSyncView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     static let size = CGSize(width: 488, height: 636)
 
     private enum FocusField: Hashable {
@@ -32,12 +33,23 @@ struct TailscaleSyncView: View {
     @State private var isKeyVisible = false
     @State private var newPeer = ""
 
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
     private var hairline: Color {
-        Theme.border(colorScheme, contrast: contrast)
+        Theme.border(colorScheme, contrast: effectiveContrast)
     }
 
     private var hairlineHeight: CGFloat {
-        contrast == .increased ? 1 : 0.5
+        effectiveContrast == .increased ? 1 : 0.5
+    }
+
+    private var promptColor: Color {
+        if colorScheme == .dark {
+            return Color.white.opacity(effectiveContrast == .increased ? 0.56 : 0.36)
+        }
+        return Color.black.opacity(effectiveContrast == .increased ? 0.54 : 0.36)
     }
 
     var body: some View {
@@ -116,9 +128,14 @@ struct TailscaleSyncView: View {
                                 .foregroundStyle(.secondary)
                                 .textSelection(.enabled)
                         } else {
-                            Label("Tailscale not connected", systemImage: "exclamationmark.triangle.fill")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(Theme.warning(colorScheme))
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .accessibilityHidden(true)
+                                Text("Tailscale not connected")
+                                    .font(.system(size: 11.5, weight: .medium))
+                            }
+                            .foregroundStyle(Theme.warning(colorScheme))
                         }
                         Spacer(minLength: 8)
                         listenerStatus
@@ -177,7 +194,7 @@ struct TailscaleSyncView: View {
                             .help("Copy read-only local/tailnet JSON API URL (zero secrets)")
                         }
                     }
-                    if service.isEnabled, service.lastAccuracyMeshSync != nil {
+                    if service.isEnabled, !isHomeAssistantFailed, service.lastAccuracyMeshSync != nil {
                         TimelineView(.periodic(from: .now, by: 30)) { timeline in
                             Text(homeAssistantCaption(now: timeline.date))
                                 .font(.system(size: 10.5))
@@ -188,7 +205,7 @@ struct TailscaleSyncView: View {
                     } else {
                         Text(homeAssistantCaption(now: Date()))
                             .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(isHomeAssistantFailed ? Theme.warning(colorScheme) : .secondary)
                             .lineLimit(2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -268,9 +285,14 @@ struct TailscaleSyncView: View {
         }
     }
 
+    private var isHomeAssistantFailed: Bool {
+        if case .failed = service.homeAssistantListener { return true }
+        return false
+    }
+
     private func homeAssistantCaption(now: Date) -> String {
         if !service.isEnabled {
-            return "Turn on sync to merge accuracy and enable the local Home Assistant API"
+            return "Turn on sync to merge accuracy and enable the local API"
         }
         if case let .failed(reason) = service.homeAssistantListener {
             return "Home Assistant API error: \(reason)"
@@ -423,7 +445,7 @@ struct TailscaleSyncView: View {
             return "Save to clear passphrase — remove it on other devices too"
         }
         return service.passphrase.isEmpty && !hasUnsavedPassphrase
-            ? "Optional on Tailscale — only needed to share keys over local Wi-Fi"
+            ? "Optional on Tailscale · only needed over local Wi-Fi"
             : "Use the same passphrase in Skysplit on every device"
     }
 
@@ -562,7 +584,7 @@ struct TailscaleSyncView: View {
             return "Turn on Tailscale Sync to discover devices on your tailnet"
         }
         return service.canListTailnet
-            ? "No devices found yet — tailnet peers appear automatically"
+            ? "No devices found yet. Tailnet peers appear automatically."
             : "Incoming peers are remembered automatically, or add one below"
     }
 
@@ -582,16 +604,22 @@ struct TailscaleSyncView: View {
         onSubmit: @escaping () -> Void
     ) -> some View {
         let isFocused = focusedField == focus
-        return TextField(
-            "",
-            text: text,
-            prompt: Text(prompt).foregroundColor(Color.secondary.opacity(0.85))
-        )
-            .textFieldStyle(.plain)
-            .font(.system(size: 11.5))
-            .focused($focusedField, equals: focus)
-            .onSubmit(onSubmit)
-            .accessibilityLabel(accessibilityLabel)
+        return ZStack(alignment: .leading) {
+            if text.wrappedValue.isEmpty {
+                Text(prompt)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(promptColor)
+                    .lineLimit(1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            TextField("", text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .focused($focusedField, equals: focus)
+                .onSubmit(onSubmit)
+                .accessibilityLabel(accessibilityLabel)
+        }
             .padding(.horizontal, 8)
             .frame(height: 24)
             .background(
@@ -618,21 +646,30 @@ struct TailscaleSyncView: View {
         onSubmit: @escaping () -> Void
     ) -> some View {
         let isFocused = focusedField == focus
-        let styledPrompt = Text(prompt).foregroundColor(Color.secondary.opacity(0.85))
         return HStack(spacing: 6) {
-            Group {
-                if isVisible.wrappedValue {
-                    TextField("", text: text, prompt: styledPrompt)
-                } else {
-                    SecureField("", text: text, prompt: styledPrompt)
+            ZStack(alignment: .leading) {
+                if text.wrappedValue.isEmpty {
+                    Text(prompt)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(promptColor)
+                        .lineLimit(1)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
+                Group {
+                    if isVisible.wrappedValue {
+                        TextField("", text: text)
+                    } else {
+                        SecureField("", text: text)
+                    }
+                }
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5, design: isVisible.wrappedValue && !text.wrappedValue.isEmpty ? .monospaced : .default))
+                .autocorrectionDisabled()
+                .focused($focusedField, equals: focus)
+                .onSubmit(onSubmit)
+                .accessibilityLabel(accessibilityLabel)
             }
-            .textFieldStyle(.plain)
-            .font(.system(size: 11.5, design: isVisible.wrappedValue && !text.wrappedValue.isEmpty ? .monospaced : .default))
-            .autocorrectionDisabled()
-            .focused($focusedField, equals: focus)
-            .onSubmit(onSubmit)
-            .accessibilityLabel(accessibilityLabel)
 
             if !text.wrappedValue.isEmpty {
                 Button {
@@ -669,12 +706,18 @@ struct TailscaleSyncView: View {
 
 private struct PeerRow: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @ObservedObject var service: TailscaleSyncService
     let peer: SyncPeer
     let canAsk: Bool
     let now: Date
 
     @State private var isHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         let isOffline = peer.isOnline == false
@@ -686,7 +729,7 @@ private struct PeerRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(peer.name)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isOffline ? .secondary : .primary)
+                    .foregroundStyle(isOffline ? (effectiveContrast == .increased ? Color.primary.opacity(0.75) : .secondary) : .primary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(detail)
@@ -723,7 +766,7 @@ private struct PeerRow: View {
             }
             .fixedSize()
             .disabled(!canAsk || isBusy)
-            .opacity(isOffline ? 0.55 : 1)
+            .opacity(isOffline ? (effectiveContrast == .increased ? 0.72 : 0.55) : 1)
             .accessibilityLabel("Sync now with \(peer.name)")
 
             if peer.manualEntry != nil {
@@ -769,7 +812,7 @@ private struct PeerRow: View {
     private var dotColor: Color {
         switch peer.isOnline {
         case true?: return Theme.color(for: .high, scheme: colorScheme)
-        case false?: return Color.secondary.opacity(0.4)
+        case false?: return Color.secondary.opacity(effectiveContrast == .increased ? 0.72 : 0.42)
         case nil: return Color.secondary.opacity(0.8)
         }
     }

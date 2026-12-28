@@ -322,6 +322,8 @@ final class WeatherStore: ObservableObject {
     @Published var demoAdvisories: [WeatherAdvisory]?
     /// Optional demo override used only by `--accuracy-scrub` snapshots to showcase the scrubbed trend tooltip.
     @Published var demoAccuracyScrubIndex: Int?
+    /// Optional demo override used only by `--search ... --offline-demo` snapshots to showcase search error states.
+    @Published var demoSearchFailure: FetchFailure?
     /// Cached severe-weather advisories rebuilt only on forecast/warning/unit/time-zone updates (never per SwiftUI render).
     private(set) var cachedSevereAdvisories: [WeatherAdvisory] = []
     @Published private var radarNowcastStart: Date?
@@ -1304,6 +1306,47 @@ final class WeatherStore: ObservableObject {
             statuses[WeatherModel.aemet.id] = .needsKey
         }
         rebuild()
+    }
+
+    /// Forces deterministic offline/failed-fetch states for `--offline-demo` and `--offline-stale-demo` snapshots.
+    func seedDemoOffline(keepStaleCache: Bool = false, now: Date = Date()) {
+        refreshTask?.cancel()
+        aemetTask?.cancel()
+        airQualityTask?.cancel()
+        warningsTask?.cancel()
+        isRefreshing = false
+        isOffline = true
+        if keepStaleCache, !forecasts.isEmpty {
+            let staleAt = now.addingTimeInterval(-3 * 3600)
+            for model in visibleModels where forecasts[model.id] != nil {
+                statuses[model.id] = .loaded(fetchedAt: staleAt, isStale: true)
+            }
+            lastUpdated = staleAt
+            rebuild(now: now)
+        } else {
+            forecasts = [:]
+            statuses = [:]
+            for model in visibleModels {
+                if model.source == .aemet && aemetAPIKey.isEmpty {
+                    statuses[model.id] = .needsKey
+                } else {
+                    statuses[model.id] = .failed(.offline)
+                }
+            }
+            lastUpdated = nil
+            rebuild(now: now)
+        }
+    }
+
+    /// Forces a deterministic 0-checks warming report for `--accuracy-empty-demo` visual QA snapshots.
+    func seedDemoEmptyAccuracy(now: Date = Date()) {
+        accuracyTask?.cancel()
+        accuracy = AccuracyReport(
+            models: [],
+            pendingCount: 18,
+            nextCheckTime: now.addingTimeInterval(6 * 3600),
+            rankingTime: now.addingTimeInterval(36 * 3600)
+        )
     }
 
     // MARK: - Alerts

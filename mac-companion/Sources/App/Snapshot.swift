@@ -54,6 +54,14 @@ struct SnapshotOptions {
     var isImperial = false
     /// Simulates macOS Increase Contrast display accessibility for visual QA.
     var increaseContrast = false
+    /// Forces offline/failed-fetch Models state (or offline City Search error when combined with `--search`).
+    var hasOfflineDemo = false
+    /// Forces offline cached-fallback Models state with the stale banner above the forecast.
+    var hasOfflineStaleDemo = false
+    /// Forces the Accuracy warming / 0-checks empty state for visual QA.
+    var hasAccuracyEmptyDemo = false
+    /// Forces the Radar load-failure overlay state for visual QA.
+    var hasRadarErrorDemo = false
 
     /// - Returns: nil when the app is launched normally.
     init?(arguments: [String]) {
@@ -92,6 +100,10 @@ struct SnapshotOptions {
         isDark = arguments.contains("--dark")
         isImperial = arguments.contains("--imperial")
         increaseContrast = arguments.contains("--increase-contrast")
+        hasOfflineDemo = arguments.contains("--offline-demo")
+        hasOfflineStaleDemo = arguments.contains("--offline-stale-demo")
+        hasAccuracyEmptyDemo = arguments.contains("--accuracy-empty-demo")
+        hasRadarErrorDemo = arguments.contains("--radar-error-demo")
     }
 }
 
@@ -137,9 +149,13 @@ enum Snapshot {
                     store: store, preferences: preferences, secrets: MemorySecretStore(), isLive: false
                 )
                 sync.loadDemo(syncDemo)
+                let a11yOverride: DisplayAccessibility? = options.increaseContrast
+                    ? DisplayAccessibility(reduceTransparency: true, increaseContrast: true)
+                    : nil
                 let view = NSHostingView(
                     rootView: TailscaleSyncView(service: sync)
                         .background(Color(nsColor: .windowBackgroundColor))
+                        .environment(\.displayAccessibility, a11yOverride)
                         .environment(\.controlActiveState, .key)
                 )
                 let frame = NSRect(origin: .zero, size: TailscaleSyncView.size)
@@ -341,6 +357,12 @@ enum Snapshot {
         let a11yOverride: DisplayAccessibility? = options.increaseContrast
             ? DisplayAccessibility(reduceTransparency: true, increaseContrast: true)
             : nil
+        if options.searchQuery != nil, options.hasOfflineDemo {
+            store.demoSearchFailure = .offline
+        }
+        if options.hasRadarErrorDemo {
+            store.radar.seedDemoFailure()
+        }
         let hosting: NSView
         if let query = options.searchQuery {
             hosting = NSHostingView(
@@ -430,6 +452,17 @@ enum Snapshot {
             seedDemoAEMETIfNeeded(into: store)
         } else if options.hasAEMETNeedsKeyDemo {
             store.seedDemoAEMETNeedsKey()
+        }
+        if options.hasOfflineDemo && options.searchQuery == nil {
+            store.seedDemoOffline(keepStaleCache: false)
+        } else if options.hasOfflineStaleDemo && options.searchQuery == nil {
+            store.seedDemoOffline(keepStaleCache: true)
+        }
+        if options.hasAccuracyEmptyDemo {
+            store.seedDemoEmptyAccuracy()
+        }
+        if options.hasRadarErrorDemo {
+            store.radar.seedDemoFailure()
         }
         store.demoAccuracyScrubIndex = options.accuracyScrubIndex
         store.scrubber.pinned = options.pinnedHour

@@ -168,19 +168,23 @@ struct CitySearchView: View {
     private var content: some View {
         switch phase {
         case let .results(items) where items.isEmpty:
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 22, weight: .light))
                     .foregroundStyle(.secondary)
                     .accessibilityHidden(true)
-                Text("No city matches \"\(sanitizedQuery)\".")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .multilineTextAlignment(.center)
-                Text("Check spelling or try a nearby larger city.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                VStack(spacing: 4) {
+                    Text("No city matches \"\(sanitizedQuery)\"")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .multilineTextAlignment(.center)
+                    Text("Check spelling or try a nearby larger city.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 270)
+                }
+                .accessibilityElement(children: .combine)
                 Button("Clear Search") {
                     query = ""
                     highlightedIndex = nil
@@ -189,7 +193,7 @@ struct CitySearchView: View {
                 .controlSize(.small)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 32)
+            .padding(.vertical, 28)
             .padding(.horizontal, 24)
 
             let localMatches = City.disambiguatedSaved(matchingSavedCities)
@@ -242,17 +246,22 @@ struct CitySearchView: View {
                 .id(NavItem.result(item.city))
             }
         case let .failed(failure):
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Image(systemName: failureIcon(for: failure))
                     .font(.system(size: 22, weight: .light))
                     .foregroundStyle(Theme.warning(scheme))
                     .accessibilityHidden(true)
-                Text("Couldn't search cities")
-                    .font(.system(size: 13, weight: .semibold))
-                Text(failure.message)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
+                VStack(spacing: 4) {
+                    Text(failure == .offline ? "Offline" : "Couldn't search cities")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(failure.message)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 270)
+                }
+                .accessibilityElement(children: .combine)
                 Button("Try Again") {
                     retrySearch()
                 }
@@ -260,7 +269,7 @@ struct CitySearchView: View {
                 .accessibilityHint("Retry searching for \(sanitizedQuery)")
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 26)
+            .padding(.vertical, 28)
             .padding(.horizontal, 24)
 
             let localMatches = City.disambiguatedSaved(matchingSavedCities)
@@ -316,28 +325,25 @@ struct CitySearchView: View {
             .id(NavItem.currentLocation)
 
             if store.cities.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "cloud.sun.fill")
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(Theme.accent(scheme), Color(hex: scheme == .dark ? 0xF5BE41 : 0xE5980B))
-                        .font(.system(size: 26, weight: .medium))
+                VStack(spacing: 10) {
+                    Image(systemName: "mappin.and.ellipse")
+                        .font(.system(size: 22, weight: .light))
+                        .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
-                    Text("Compare weather models")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("Skysplit compares leading forecast models side by side for any city — showing where they agree and where they split.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                    Text("Search above or pick Current location to start.")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.top, 2)
+                    VStack(spacing: 4) {
+                        Text("No saved cities")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Search above or pick Current location to compare forecast models.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 270)
+                    }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 30)
+                .padding(.vertical, 28)
                 .padding(.horizontal, 24)
                 .accessibilityElement(children: .combine)
             } else {
@@ -451,6 +457,10 @@ struct CitySearchView: View {
         // The service only matches names from two letters on.
         guard text.count >= 2 else {
             phase = .idle
+            return
+        }
+        if let demoFailure = store.demoSearchFailure {
+            phase = .failed(demoFailure)
             return
         }
         phase = .searching
@@ -601,7 +611,7 @@ private struct CityRow: View {
                             if isSavedResult && !isSelected {
                                 Text("· Saved")
                                     .font(.system(size: 10.5))
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(effectiveContrast == .increased ? .secondary : .tertiary)
                             }
                         }
                         if !detail.isEmpty {

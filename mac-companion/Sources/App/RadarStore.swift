@@ -351,6 +351,7 @@ final class RadarStore: ObservableObject {
     private var stormTrackTask: Task<Void, Never>?
     private var lastStormTrackKey: String?
     private var lastNowcastKey: String?
+    private var demoFailureActive = false
 
     init(loader: RadarTileLoader) {
         self.loader = loader
@@ -526,6 +527,11 @@ final class RadarStore: ObservableObject {
     }
 
     private func refreshTimeline(force: Bool = false) async {
+        if demoFailureActive {
+            hasFailed = true
+            isLoadingTimeline = false
+            return
+        }
         let now = Date()
         if !force, let current = timeline, !current.isExpired(now: now), let fetchedAt = timelineFetchedAt,
            (0..<Self.refreshInterval).contains(now.timeIntervalSince(fetchedAt)) {
@@ -644,6 +650,21 @@ final class RadarStore: ObservableObject {
             }
         }
         return nil
+    }
+
+    /// Forces the radar error overlay state deterministically for `--radar-error-demo` visual QA snapshots.
+    func seedDemoFailure(isCaptivePortal: Bool = false) {
+        demoFailureActive = true
+        pause()
+        retryTask?.cancel()
+        retryTask = nil
+        timeline = nil
+        isLoadingTimeline = false
+        self.isCaptivePortal = isCaptivePortal
+        hasFailed = true
+        isTimelineStale = false
+        stormTrack = nil
+        revision += 1
     }
 
     /// Appends deterministic forecast frames for offline snapshot inspection when RainViewer's live feed has none.

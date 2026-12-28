@@ -42,7 +42,6 @@ private struct RadarMap: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -224,42 +223,51 @@ private struct RadarMap: View {
 
     private var status: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
-        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
-        return VStack(spacing: 8) {
+        return VStack(spacing: 10) {
             if radar.hasFailed {
                 Image(systemName: radar.isCaptivePortal ? "wifi.exclamationmark" : "icloud.slash")
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 20, weight: .light))
+                    .foregroundStyle(Theme.warning(scheme))
                     .accessibilityHidden(true)
-                Text(
-                    radar.isCaptivePortal
-                        ? "Network sign-in required.\nOpen a browser to connect."
-                        : "Couldn't load the radar.\nCheck your connection."
-                )
-                    .font(.callout)
-                    .multilineTextAlignment(.center)
+                VStack(spacing: 3) {
+                    Text(radar.isCaptivePortal ? "Network sign-in required" : "Couldn't load radar")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(
+                        radar.isCaptivePortal
+                            ? "Open a browser to connect."
+                            : "Check your connection and try again."
+                    )
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .accessibilityElement(children: .combine)
                 Button("Try Again") { radar.retry() }
+                    .controlSize(.small)
                     .accessibilityHint("Retry loading the precipitation radar")
             } else {
                 ProgressView().controlSize(.small)
-                Text("Loading the radar…")
-                    .font(.callout)
+                Text("Loading radar…")
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .contain)
-        .padding(14)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 14)
         .background(
-            MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency),
-            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            MapGlass.fill(scheme, reduceTransparency: true),
+            in: RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: Theme.cornerRadius, style: .continuous)
                 .strokeBorder(
                     MapGlass.edge(scheme, contrast: effectiveContrast),
                     lineWidth: effectiveContrast == .increased ? 1 : 0.5
                 )
         )
+        .shadow(color: MapGlass.shadow(scheme), radius: 6, y: 2)
     }
 }
 
@@ -332,7 +340,9 @@ private struct RadarCanvas: View, Animatable {
                 }
             }
 
-            if let location = radar.location {
+            let hasLoadedMapTiles = radar.mapTiles.contains { radar.mapImage($0.id) != nil }
+            let hideCenterOverlays = radar.timeline == nil && radar.hasFailed && !hasLoadedMapTiles
+            if let location = radar.location, !hideCenterOverlays {
                 let offset = radar.camera.offset(of: location, tileSize: radar.tileSize)
                 let pin = CGPoint(x: size.width / 2 + offset.x, y: size.height / 2 + offset.y)
                 if radar.showRangeRings,
@@ -1202,7 +1212,7 @@ private struct PlaybackPanel: View {
         }
         .padding(.horizontal, 9)
         .padding(.vertical, 8)
-        .opacity(isAvailable ? 1 : 0.5)
+        .opacity(isAvailable ? 1 : (effectiveContrast == .increased ? 0.65 : 0.5))
         .card()
     }
 
