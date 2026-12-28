@@ -347,6 +347,7 @@ struct AtmosphereSolarSection: View {
                 .monospacedDigit()
                 .foregroundStyle(secondaryInk)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
         }
 
         return Group {
@@ -420,6 +421,7 @@ struct AtmosphereSolarSection: View {
                 .monospacedDigit()
                 .foregroundStyle(secondaryInk)
                 .lineLimit(1)
+                .minimumScaleFactor(0.82)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
@@ -924,6 +926,7 @@ private struct SolarDaylightArcView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(solarDay.activeLightPhase == .goldenHour ? Color.primary : secondaryInk)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                     }
                     if let blueText {
@@ -936,6 +939,7 @@ private struct SolarDaylightArcView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(solarDay.activeLightPhase == .blueHour ? Color.primary : secondaryInk)
                                 .lineLimit(1)
+                                .minimumScaleFactor(0.85)
                         }
                     }
                 }
@@ -1510,6 +1514,7 @@ private struct BarometricPressureChartView: View {
                         .monospacedDigit()
                         .foregroundStyle(isInspecting ? Color.primary : mutedInk)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
 
                 GeometryReader { proxy in
@@ -1639,6 +1644,7 @@ private struct BarometricPressureChartView: View {
                                         .monospacedDigit()
                                         .foregroundStyle(tint)
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
                                 }
                                 .padding(.vertical, 1.5)
                                 .contentShape(Rectangle())

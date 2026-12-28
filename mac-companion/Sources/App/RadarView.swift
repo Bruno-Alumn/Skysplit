@@ -1593,10 +1593,12 @@ private struct RadarLegend: View {
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     ForEach(RadarIntensityScale.stops, id: \.label) { stop in
                         let tick = showDbz ? stop.dbzLabel : stop.rateLabel(for: precipitationUnit)
-                        Text("\(stop.label) \(tick)")
+                        Text("\(stop.label)\u{00A0}\(tick)")
                             .font(.system(size: 9.5))
                             .monospacedDigit()
                             .foregroundStyle(mutedTint)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                         Spacer(minLength: 4)
                     }
 
@@ -1607,6 +1609,8 @@ private struct RadarLegend: View {
                             .font(.system(size: 9.5, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(isUnitHovered ? .primary : (effectiveContrast == .increased ? Color.primary.opacity(0.84) : .secondary))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .contentShape(Rectangle())

@@ -31,7 +31,7 @@ struct RainTimelineSection: View {
                 .lineLimit(1)
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(timeline.headline?.text(store.timeLabels) ?? "One model, nothing to compare")
+                    Text(UnitFormatter.nonBreakingUnits(timeline.headline?.text(store.timeLabels) ?? "One model, nothing to compare"))
                         .font(.system(size: 12, weight: .medium))
                         .monospacedDigit()
                     // Strips without any rain would not tell more than the line above.
@@ -470,6 +470,7 @@ private struct PrecipitationTotalsBar: View {
             .monospacedDigit()
             .foregroundStyle(mutedInk)
             .lineLimit(1)
+            .minimumScaleFactor(0.85)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(spokenSummary(totalText: totalText, rangeText: rangeText, rainText: rainText, snowText: snowText))

@@ -774,7 +774,7 @@ struct ChartScrubLayer: View {
     @ObservedObject var scrubber: Scrubber
     let data: ChartData
 
-    private static let tooltipWidth: CGFloat = 196
+    private static let tooltipWidth: CGFloat = 208
 
     var body: some View {
         GeometryReader { proxy in
@@ -1061,6 +1061,17 @@ private struct ChartTooltip: View {
         }
     }
 
+    /// Consistent delta column width per metric/unit so `Consensus`, `Spread`, and `Gusts` values
+    /// stay vertically aligned with model rows above across `°F`, `mph`, `km/h`, `in`, and `mm`.
+    private var deltaColumnWidth: CGFloat {
+        switch data.metric {
+        case .temperature: return 36
+        case .clouds: return 34
+        case .wind: return 44
+        case .rain: return data.formatter.precipitation == .inches ? 46 : 44
+        }
+    }
+
     private func row<Marker: View>(
         _ name: String,
         _ value: String?,
@@ -1071,19 +1082,23 @@ private struct ChartTooltip: View {
         @ViewBuilder marker: () -> Marker
     ) -> some View {
         let mutedInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : .secondary
+        let colWidth = deltaColumnWidth
         return HStack(spacing: 4) {
             marker().frame(width: 7, height: 7)
             Text(name).foregroundStyle(isStrong ? .primary : mutedInk)
             Spacer(minLength: 4)
-            Text(value ?? "–").fontWeight(isStrong ? .semibold : .regular)
+            Text(value ?? "–")
+                .fontWeight(isStrong ? .semibold : .regular)
+                .fixedSize(horizontal: true, vertical: false)
             if let delta {
                 Text(delta)
                     .font(.system(size: 9, weight: isStrong ? .semibold : .regular))
                     .foregroundStyle(deltaTint)
-                    .frame(minWidth: 34, alignment: .trailing)
+                    .minimumScaleFactor(0.85)
+                    .frame(width: colWidth, alignment: .trailing)
             } else if reserveDeltaColumn {
                 Color.clear
-                    .frame(width: 34, height: 1)
+                    .frame(width: colWidth, height: 1)
             }
         }
         .lineLimit(1)

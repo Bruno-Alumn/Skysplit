@@ -11942,5 +11942,130 @@ enum RunTests {
             expectEqual(PopoverShortcuts.searchCommand(for: .character("["), isCommandDown: false), nil)
             expectEqual(PopoverShortcuts.searchCommand(for: .character("]"), isCommandDown: false), nil)
         }
+
+        test("Imperial + 12h extreme formatting (°F, mph, in, in/h, inHg, non-breaking unit spaces & 32°F ShareCard reference)") {
+            let imperial = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+            let minus18FInC = (-18.0 - 32.0) * 5.0 / 9.0
+            let plus104FInC = (104.0 - 32.0) * 5.0 / 9.0
+            let wind42MphInMs = 42.0 * 1609.344 / 3600.0
+            let rain085InMm = 0.85 * 25.4
+
+            // Extreme Fahrenheit bounds & negative-range separator
+            expectEqual(imperial.temperature(minus18FInC), "−18°")
+            expectEqual(imperial.temperature(plus104FInC), "104°")
+            expectEqual(imperial.temperature(0.0), "32°")
+            expectEqual(imperial.compact(minus18FInC, metric: .temperature), "−18")
+            expectEqual(imperial.compact(plus104FInC, metric: .temperature), "104")
+            expectEqual(imperial.temperatureRange(min: minus18FInC, max: plus104FInC), "−18° to 104°")
+            expectEqual(imperial.temperatureRange(min: 37.0, max: 40.0), "99°–104°")
+
+            // Extreme mph, in, in/h, inHg
+            expectEqual(imperial.detailed(wind42MphInMs, metric: .wind), "42 mph")
+            expectEqual(imperial.compact(wind42MphInMs, metric: .wind), "42")
+            expectEqual(imperial.precipitation(rain085InMm), "0.85 in")
+            expectEqual(imperial.precipitationRate(rain085InMm), "0.85 in/h")
+            expectEqual(imperial.compact(rain085InMm, metric: .rain), "0.85")
+            expectEqual(imperial.compact(0.0, metric: .rain), "0")
+            expectEqual(imperial.pressure(1013.21), "29.92 inHg")
+            expectEqual(imperial.pressure(998.985, includeUnit: false), "29.50")
+            expectEqual(imperial.pressure(1020.996, includeUnit: false), "30.15")
+            expectEqual(imperial.pressureDelta(-6.4, includeUnit: true), "−0.19 inHg")
+            expectEqual(imperial.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true), "Steep front · −0.19 inHg / 3h")
+            expectEqual(PressureUnit.inHg.standardAtmosphereLabel, "29.92")
+
+            // Accuracy labels in Imperial (°F & mph)
+            let sampleAccuracy = ModelAccuracy(
+                modelID: "ecmwf_ifs025",
+                sampleCount: 42,
+                temperatureError: 1.4 * 5.0 / 9.0,
+                windError: 3.8 * 1609.344 / 3600.0,
+                rainHitRate: 90.0,
+                score: 87.0,
+                rank: 1,
+                temperatureCount: 42,
+                windCount: 42,
+                rainCount: 42,
+                criterionScores: [.temperature: 90, .rain: 90, .wind: 80],
+                temperatureBias: 0,
+                windBias: 0,
+                tendencies: [],
+                leads: []
+            )
+            expectEqual(AccuracyLabels.value(of: sampleAccuracy, metric: .temperature, formatter: imperial), "±1.4°")
+            expectEqual(AccuracyLabels.value(of: sampleAccuracy, metric: .wind, formatter: imperial), "±3.8 mph")
+
+            // 12-hour clock formatting & ranges
+            let chi = TimeZone(identifier: "America/Chicago")!
+            let labels12 = TimeLabels(timeZone: chi, clockFormat: .h12, locale: Locale(identifier: "en_US"))
+            let mar2NoonCST = Date(timeIntervalSince1970: 1_772_474_400) // Mon Mar 2, 2026 12:00 PM CST
+            expectEqual(labels12.time(mar2NoonCST), "12 PM")
+            expectEqual(labels12.time(mar2NoonCST.addingTimeInterval(16 * 60)), "12:16 PM")
+            expectEqual(labels12.hour(mar2NoonCST), "12p")
+            expectEqual(labels12.hour(mar2NoonCST.addingTimeInterval(12 * 3600)), "12a")
+            expectEqual(
+                labels12.range(
+                    from: mar2NoonCST.addingTimeInterval(23 * 3600),
+                    to: mar2NoonCST.addingTimeInterval(30 * 3600)
+                ),
+                "Tue 11 AM–6 PM"
+            )
+            expectEqual(
+                labels12.range(
+                    from: mar2NoonCST.addingTimeInterval(10 * 3600),
+                    to: mar2NoonCST.addingTimeInterval(14 * 3600)
+                ),
+                "Mon 10 PM – Tue 2 AM"
+            )
+
+            // Non-breaking spaces between values and units/meridiems without touching normal English words
+            let nbsp = "\u{00A0}"
+            expectEqual(
+                UnitFormatter.nonBreakingUnits("29.92 inHg · 42 mph · 0.85 in/h · 0.85 in in the next 12 h · Until 9 PM · 12:16 PM"),
+                "29.92\(nbsp)inHg · 42\(nbsp)mph · 0.85\(nbsp)in/h · 0.85\(nbsp)in in the next 12 h · Until 9\(nbsp)PM · 12:16\(nbsp)PM"
+            )
+            expectEqual(
+                UnitFormatter.nonBreakingUnits("See rain in 2 hours at 11 AM"),
+                "See rain in 2 hours at 11\(nbsp)AM"
+            )
+
+            // ShareCardSnapshot freezing reference line: 32°F for Fahrenheit, 0°C for Celsius
+            let msp = City(
+                id: 5037649, name: "Minneapolis", region: "Minnesota", country: "United States",
+                countryCode: "US", latitude: 44.9778, longitude: -93.2650, timeZoneID: "America/Chicago"
+            )
+            let grid = TimeGrid(start: mar2NoonCST, size: 6)
+            let spanForecast = ModelForecast(modelID: "ecmwf_ifs025", fetchedAt: mar2NoonCST, points: [
+                ForecastPoint(time: grid.time(at: 0), temperature: minus18FInC, windSpeed: wind42MphInMs, precipitation: rain085InMm),
+                ForecastPoint(time: grid.time(at: 5), temperature: plus104FInC, windSpeed: 5.0, precipitation: 0.0),
+            ])
+            let spanComp = Comparison(forecasts: [spanForecast], grid: grid)
+            let impSnap = ShareCardSnapshot.build(
+                city: msp, comparison: spanComp, summary: nil, metric: .temperature,
+                formatter: imperial, timeLabels: labels12, updatedAt: mar2NoonCST
+            )
+            expectEqual(impSnap.temperatureUnit, .fahrenheit)
+            expectClose(impSnap.freezingReferenceValue, 32.0, accuracy: 1e-9)
+            expectEqual(impSnap.showsFreezingReferenceLine, true)
+            expectEqual(impSnap.heroTempText, "−18°")
+            expect(impSnap.subtitle.contains("°F") && impSnap.subtitle.contains("12 PM"))
+
+            let warmForecast = ModelForecast(modelID: "ecmwf_ifs025", fetchedAt: mar2NoonCST, points: [
+                ForecastPoint(time: grid.time(at: 0), temperature: 10.0, windSpeed: 3.0, precipitation: 0.0), // 50°F
+                ForecastPoint(time: grid.time(at: 5), temperature: 30.0, windSpeed: 3.0, precipitation: 0.0), // 86°F
+            ])
+            let warmSnap = ShareCardSnapshot.build(
+                city: msp, comparison: Comparison(forecasts: [warmForecast], grid: grid), summary: nil, metric: .temperature,
+                formatter: imperial, timeLabels: labels12, updatedAt: mar2NoonCST
+            )
+            expectEqual(warmSnap.showsFreezingReferenceLine, false)
+
+            let metricSnap = ShareCardSnapshot.build(
+                city: msp, comparison: spanComp, summary: nil, metric: .temperature,
+                formatter: UnitFormatter(), timeLabels: TimeLabels(timeZone: chi, clockFormat: .h24), updatedAt: mar2NoonCST
+            )
+            expectEqual(metricSnap.temperatureUnit, .celsius)
+            expectClose(metricSnap.freezingReferenceValue, 0.0, accuracy: 1e-9)
+            expectEqual(metricSnap.showsFreezingReferenceLine, true)
+        }
     }
 }

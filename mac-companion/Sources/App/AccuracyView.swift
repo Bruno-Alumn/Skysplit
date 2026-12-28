@@ -254,7 +254,7 @@ private struct LearningCard: View {
                 }
                 .frame(height: 4.5)
                 .accessibilityHidden(true)
-                Text(detail)
+                Text(UnitFormatter.nonBreakingUnits(detail))
                     .font(.system(size: 11))
                     .monospacedDigit()
                     .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
@@ -467,7 +467,7 @@ private struct LeaderboardRow: View {
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
-                        .frame(minWidth: metric == .overall ? 22 : 44, alignment: .trailing)
+                        .frame(minWidth: headlineValueMinWidth, alignment: .trailing)
                 }
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
@@ -552,6 +552,15 @@ private struct LeaderboardRow: View {
                 .fontWeight(.medium)
                 .foregroundStyle(valueInk)
                 .monospacedDigit()
+        }
+    }
+
+    private var headlineValueMinWidth: CGFloat {
+        switch metric {
+        case .overall: return 26
+        case .rain: return 40
+        case .temperature: return 48
+        case .wind: return 64
         }
     }
 

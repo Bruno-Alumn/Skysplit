@@ -1387,6 +1387,13 @@ final class WeatherStore: ObservableObject {
         )
     }
 
+    /// Seeds a deterministic precomputed accuracy report for offline demo snapshots.
+    func seedDemoAccuracyReport(_ report: AccuracyReport) {
+        accuracyTask?.cancel()
+        accuracy = report
+        if weightConsensusByAccuracy { rebuild() }
+    }
+
     // MARK: - Alerts
 
     func setDivergenceAlertsEnabled(_ enabled: Bool) {

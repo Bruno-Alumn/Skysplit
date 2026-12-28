@@ -1002,8 +1002,9 @@ struct RadarFailureBackoff: Equatable, Sendable {
 /// Piecewise linear track projection for the Radar timeline scrubber so the `"Now"` divider
 /// reserves clean horizontal breathing room for the forecast segment and end timestamp.
 enum RadarScrubberLayout {
-    /// Maximum track fraction occupied by past frames when forecast frames are present.
-    static let maxPastFraction: Double = 0.69
+    /// Maximum track fraction occupied by past frames when forecast frames are present
+    /// (reserves 37% for forecast track & 12-hour end timestamps like `+30m · 12:40 PM`).
+    static let maxPastFraction: Double = 0.63
 
     /// Normalized `[0, 1]` position of `index` along the scrubber track.
     static func fraction(

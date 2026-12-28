@@ -51,6 +51,8 @@ struct SnapshotOptions {
     var isShareStress = false
     /// Seeds a deterministic offline top-of-feed stress fixture (long city `2 of 7`, sub-zero temps, advisory, rain approaching, split & outdoor window).
     var hasHeroStressDemo = false
+    /// Seeds a deterministic offline extreme Imperial + 12h clock stress fixture (`−18°F`..`104°F`, `29.92 inHg`, `0.85 in`, `42 mph`, `12:00 PM`).
+    var hasImperialStressDemo = false
     /// Taller than the popover, to show what would need scrolling.
     var height: CGFloat?
     var isDark = false
@@ -104,9 +106,10 @@ struct SnapshotOptions {
         isShareCard = arguments.contains("--share-card")
         isShareStress = arguments.contains("--share-stress")
         hasHeroStressDemo = arguments.contains("--hero-stress-demo")
+        hasImperialStressDemo = arguments.contains("--imperial-stress")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
-        isImperial = arguments.contains("--imperial")
+        isImperial = arguments.contains("--imperial") || hasImperialStressDemo
         increaseContrast = arguments.contains("--increase-contrast")
         hasOfflineDemo = arguments.contains("--offline-demo")
         hasOfflineStaleDemo = arguments.contains("--offline-stale-demo")
@@ -216,7 +219,9 @@ enum Snapshot {
 
         Task {
             var failure: String?
-            if options.hasHeroStressDemo {
+            if options.hasImperialStressDemo {
+                seedImperialStressDemo(into: store, accuracy: demo != nil ? accuracy : nil)
+            } else if options.hasHeroStressDemo {
                 seedHeroStressDemo(into: store)
             } else if let name = options.cityName {
                 if case let .success(cities) = await store.searchCities(name), let city = cities.first {
@@ -237,7 +242,7 @@ enum Snapshot {
                 store.start()
             }
 
-            if failure == nil, !options.hasHeroStressDemo, await !waitForForecasts(store) {
+            if failure == nil, !options.hasHeroStressDemo, !options.hasImperialStressDemo, await !waitForForecasts(store) {
                 failure = "No forecast after 40 seconds."
             }
             if failure == nil {
@@ -473,13 +478,17 @@ enum Snapshot {
         }
         if options.hasAdvisoryDemo {
             let now = Date()
+            let fmt = store.formatter
+            let lbl = store.timeLabels
+            let windExpiry = lbl.time(now.addingTimeInterval(6 * 3600))
+            let rainTime = lbl.time(now.addingTimeInterval(3 * 3600))
             store.demoAdvisories = [
                 WeatherAdvisory(
                     id: "demo:official:wind",
                     kind: .official,
                     severity: .severe,
                     title: "Wind Advisory",
-                    summary: "Gusts up to 82 km/h expected along exposed ridges · Until 21:00",
+                    summary: "Gusts up to \(fmt.detailed(82.0 / 3.6, metric: .wind)) expected along exposed ridges · Until \(windExpiry)",
                     description: "Official meteorological service advisory for strong afternoon gusts. Expect difficult travel for high-profile vehicles.",
                     source: "NWS",
                     onset: now,
@@ -492,8 +501,8 @@ enum Snapshot {
                     kind: .heavyRain,
                     severity: .severe,
                     title: "Heavy precipitation",
-                    summary: "Up to 11.4 mm/h around 18:00 · 5/5 models",
-                    description: "Multi-model consensus indicates intense precipitation near 18:00.",
+                    summary: "Up to \(fmt.precipitationRate(11.4)) around \(rainTime) · 5/5 models",
+                    description: "Multi-model consensus indicates intense precipitation near \(rainTime).",
                     source: "Consensus",
                     onset: now.addingTimeInterval(3 * 3600),
                     expires: now.addingTimeInterval(8 * 3600),
@@ -890,6 +899,243 @@ enum Snapshot {
             ),
         ]
         store.seedDemoCities([london, tokyo, zurich, rouen, orleans], glances: glances, located: located)
+    }
+
+    /// Deterministic offline extreme Imperial + 12h clock stress fixture:
+    /// `"Minneapolis"` (`America/Chicago`, solar noon ~12:15 PM), `−18°F`..`104°F` crossing `32°F`,
+    /// `29.92 inHg` current pressure (`29.50–30.15 inHg` 48h curve with steep front drop),
+    /// `0.85 in` peak hourly rain, `42 mph` wind (`58 mph` gusts), and `Tue 11 AM–6 PM` Best Outdoor window.
+    private static func seedImperialStressDemo(into store: WeatherStore, accuracy: AccuracyStore?) {
+        // Mon Mar 2, 2026 18:00 UTC = Mon Mar 2, 2026 12:00 PM CST (America/Chicago; sunset ~6:02 PM so Tue 11 AM–6 PM is 100% daylight)
+        let now = Date(timeIntervalSince1970: 1_772_474_400)
+        let minneapolis = City(
+            id: 5037649,
+            name: "Minneapolis",
+            region: "Minnesota",
+            country: "United States",
+            countryCode: "US",
+            latitude: 44.9778,
+            longitude: -93.2650,
+            timeZoneID: "America/Chicago"
+        )
+        let located = City.located(
+            latitude: 41.8781,
+            longitude: -87.6298,
+            name: "Chicago",
+            region: "Illinois",
+            country: "United States",
+            countryCode: "US",
+            timeZoneID: "America/Chicago"
+        )
+        let denver = City(
+            id: 5419384, name: "Denver", region: "Colorado", country: "United States",
+            countryCode: "US", latitude: 39.7392, longitude: -104.9903, timeZoneID: "America/Denver"
+        )
+        let phoenix = City(
+            id: 5308655, name: "Phoenix", region: "Arizona", country: "United States",
+            countryCode: "US", latitude: 33.4484, longitude: -112.0740, timeZoneID: "America/Phoenix"
+        )
+        let savedCities = [minneapolis, denver, phoenix]
+
+        // 6 global models (US city — AEMET excluded automatically outside Spain)
+        let models = WeatherModel.catalog.filter { $0.source != .aemet }
+        // Offsets in °C around median so hour-0 median is −18°F (−27.78°C), spanning −21.6°F to −14.4°F
+        let baseOffsetsC: [Double] = [-2.0, -1.3, -0.4, 0.4, 1.3, 2.0]
+        var demoForecasts: [ModelForecast] = []
+        demoForecasts.reserveCapacity(models.count)
+
+        let minus18FInC = (-18.0 - 32.0) * 5.0 / 9.0   // -27.7778°C
+        let plus104FInC = (104.0 - 32.0) * 5.0 / 9.0   // +40.0°C
+        let outdoor72FInC = (72.0 - 32.0) * 5.0 / 9.0  // +22.2222°C
+        let wind42MphInMs = 42.0 * 1609.344 / 3600.0   // 18.7757 m/s
+        let gust58MphInMs = 58.0 * 1609.344 / 3600.0   // 25.9283 m/s
+        let rain085InMm = 0.85 * 25.4                  // 21.59 mm
+
+        for (mIdx, model) in models.enumerated() {
+            var points: [ForecastPoint] = []
+            points.reserveCapacity(168)
+            let offsetC = baseOffsetsC[mIdx % baseOffsetsC.count]
+            for h in 0..<168 {
+                let time = now.addingTimeInterval(Double(h) * 3600)
+                // Tue 11 AM–6 PM CST: h=23..29 (7 hours, inclusive) -> TimeLabels.range = "Tue 11 AM–6 PM"
+                let isOutdoorWindow = (23...29).contains(h)
+                let tempC: Double = {
+                    if h == 0 {
+                        return minus18FInC + offsetC
+                    }
+                    if isOutdoorWindow {
+                        // Pleasant 72°F outdoor window with tight agreement
+                        return outdoor72FInC + offsetC * 0.20
+                    }
+                    if h < 23 {
+                        // Arctic cold front (−18°F at noon Mon) warming smoothly across 32°F (0°C) into Tue morning
+                        let progress = Double(h) / 23.0
+                        let base = minus18FInC + (outdoor72FInC - minus18FInC) * progress
+                        // Wide model divergence around Tue 12 AM (h=12)
+                        let split = (h >= 8 && h <= 16)
+                            ? Double(mIdx - 2) * 2.1 * sin(Double(h - 7) * .pi / 10.0)
+                            : 0.0
+                        return base + offsetC * 0.65 + split
+                    }
+                    if h <= 47 {
+                        // Extreme chinook heat surge peaking at 104°F (+40.0°C) on Wed morning/midday
+                        let progress = Double(h - 29) / 18.0
+                        let base = outdoor72FInC + (plus104FInC - outdoor72FInC) * progress
+                        let split = (h >= 38 && h <= 46)
+                            ? Double(mIdx - 2) * 1.9 * sin(Double(h - 37) * .pi / 10.0)
+                            : 0.0
+                        return base + offsetC * 0.65 + split
+                    }
+                    // Days 3–7: alternate between extreme hot (104°F) and extreme arctic (−18°F) to stress every DailyOutlook row
+                    let dayOffset = h / 24
+                    let hourInDay = h % 24
+                    let diurnal = 0.5 - 0.5 * cos(Double(hourInDay) * .pi / 12.0)
+                    switch dayOffset {
+                    case 2:
+                        return 12.0 + (plus104FInC - 12.0) * diurnal + offsetC * 0.5
+                    case 3:
+                        return minus18FInC + (5.0 - minus18FInC) * diurnal + offsetC * 0.6
+                    case 4:
+                        return -15.0 + 30.0 * diurnal + offsetC * 0.5
+                    case 5:
+                        return 15.0 + (plus104FInC - 15.0) * diurnal + offsetC * 0.4
+                    default:
+                        return minus18FInC + 20.0 * diurnal + offsetC * 0.5
+                    }
+                }()
+
+                let rainMm: Double = {
+                    if isOutdoorWindow { return 0.0 }
+                    switch h {
+                    case 2: return mIdx < 5 ? 2.54 + Double(mIdx) * 0.5 : 0.0       // ~0.10 in
+                    case 3: return mIdx < 5 ? 6.35 + Double(mIdx) * 0.8 : 0.0       // ~0.25 in
+                    case 4: return mIdx < 5 ? rain085InMm + Double(mIdx) * 1.5 - 2.25 : 0.0 // 0.85 in exact 6-model median!
+                    case 5: return mIdx < 5 ? 5.08 + Double(mIdx) * 0.6 : 0.0       // ~0.20 in
+                    case 6: return mIdx < 4 ? 2.54 : 0.0                            // ~0.10 in
+                    case 52...55: return mIdx < 4 ? 8.0 : 0.0                       // Day 3 wet signal
+                    case 78...81: return mIdx < 5 ? 6.0 + Double(mIdx) * 0.6 : 0.0  // Day 4 (~0.85..1.15 in) extreme −18°/104° stress!
+                    default: return 0.0
+                    }
+                }()
+
+                let windMs: Double = {
+                    if isOutdoorWindow { return 2.68 } // 6 mph
+                    // Keep h=18..22 brisk so Best Outdoor window starts crisply at Tue 11 AM (h=23) and ends Tue 6 PM (h=30)
+                    if (18...22).contains(h) || h == 30 { return 10.5 }
+                    if h == 0 { return wind42MphInMs + (Double(mIdx) - 2.5) * 0.7 } // 42 mph exact median!
+                    if (1...8).contains(h) { return max(5.0, wind42MphInMs * 0.85 + (Double(mIdx) - 2.5) * 0.6) }
+                    return max(2.5, 9.0 + 5.0 * sin(Double(h) * 0.25) + Double(mIdx % 3) * 0.9)
+                }()
+                let gustsMs: Double = isOutdoorWindow ? 4.0 : (h == 0 ? gust58MphInMs : windMs * 1.38)
+                let clouds: Double = isOutdoorWindow ? 16.0 : ((2...7).contains(h) || (18...22).contains(h) ? 90.0 : 48.0)
+                // Pressure curve: 29.92 inHg (1013.21 hPa) at h=0, cresting 30.15 inHg (1021.0 hPa), dropping steeply to 29.50 inHg (998.98 hPa)
+                let pressureHpa: Double = {
+                    if h == 0 { return 1013.21 }
+                    if h < 10 { return 1013.21 + Double(h) * 0.86 } // up to ~1021.0 hPa (30.15 inHg)
+                    if h < 20 { return 1021.0 - Double(h - 9) * 2.20 } // rapid front down to ~999.0 hPa (29.50 inHg)
+                    return 999.0 + Double(h - 19) * 0.55
+                }()
+                let isNoon = (h % 24 == 0)
+                points.append(ForecastPoint(
+                    time: time,
+                    temperature: tempC,
+                    apparentTemperature: tempC - (isOutdoorWindow ? 0.2 : 6.0),
+                    dewPoint: tempC - (isOutdoorWindow ? 6.0 : 3.5),
+                    humidity: isOutdoorWindow ? 48.0 : 82.0,
+                    surfacePressure: pressureHpa,
+                    uvIndex: isNoon ? 7.8 : (isOutdoorWindow ? 5.2 : 0.4),
+                    windSpeed: windMs,
+                    windGusts: gustsMs,
+                    windDirection: 315,
+                    precipitation: rainMm,
+                    precipitationHours: 1,
+                    precipitationProbability: rainMm > 0 ? 85 : 10,
+                    cloudCover: clouds,
+                    weatherCode: rainMm > 0 ? (tempC <= 0 ? 75 : 65) : (isOutdoorWindow ? 1 : 3)
+                ))
+            }
+            demoForecasts.append(ModelForecast(modelID: model.id, fetchedAt: now, points: points))
+        }
+
+        let glances: [Int: CityGlance] = [
+            located.id: CityGlance(
+                temperature: Envelope(median: -15.0, min: -16.5, max: -13.5, count: 6),
+                confidence: .high,
+                rainOutlook: RainAgreement(rainyModels: 0, totalModels: 6),
+                rainStart: nil,
+                symbolName: "sun.max.fill",
+                fetchedAt: now
+            ),
+            denver.id: CityGlance(
+                temperature: Envelope(median: 39.5, min: 38.0, max: 40.5, count: 6),
+                confidence: .medium,
+                rainOutlook: RainAgreement(rainyModels: 4, totalModels: 6),
+                rainStart: now.addingTimeInterval(2 * 3600),
+                symbolName: "cloud.rain.fill",
+                fetchedAt: now
+            ),
+        ]
+
+        if let accuracy {
+            let key = AccuracyStore.key(latitude: minneapolis.latitude, longitude: minneapolis.longitude)
+            let history = demoHistory(now: now)
+            accuracy.write(history, for: key)
+            store.seedDemoAccuracyReport(AccuracyEngine.report(history, now: now))
+            store.seedDemoAccuracyMeshStatus(
+                peerName: "macbook-pro",
+                cityCount: 4,
+                syncedAt: now.addingTimeInterval(-140)
+            )
+        }
+
+        store.seedDemoStressForecast(
+            city: minneapolis,
+            savedCities: savedCities,
+            located: located,
+            glances: glances,
+            forecasts: demoForecasts,
+            now: now
+        )
+        store.demoRainNowcast = RainNowcast(
+            start: now.addingTimeInterval(35 * 60),
+            minutesUntilStart: 35,
+            peakRateMmH: rain085InMm,
+            intensityTier: .heavy,
+            rainyModels: 5,
+            totalModels: 6,
+            source: .radarAndModels
+        )
+        let formatter = store.formatter
+        let labels = store.timeLabels
+        let coldRange = formatter.temperatureRange(min: minus18FInC - 2.0, max: minus18FInC + 2.0, decimals: 1)
+        store.demoAdvisories = [
+            WeatherAdvisory(
+                id: "demo:nws:cold",
+                kind: .official,
+                severity: .extreme,
+                title: "Extreme Cold & Wind Warning",
+                summary: "Arctic air \(coldRange), gusts \(formatter.detailed(gust58MphInMs, metric: .wind)) · Until \(labels.time(now.addingTimeInterval(9 * 3600)))",
+                description: "Official NWS warning for extreme arctic temperatures and dangerous wind chills across the Twin Cities metro.",
+                source: "NWS",
+                onset: now,
+                expires: now.addingTimeInterval(9 * 3600),
+                peakHourIndex: 0,
+                isOfficial: true
+            ),
+            WeatherAdvisory(
+                id: "demo:consensus:rain",
+                kind: .heavyRain,
+                severity: .severe,
+                title: "Heavy precipitation",
+                summary: "Up to \(formatter.precipitationRate(rain085InMm)) around \(labels.time(now.addingTimeInterval(4 * 3600))) · 5/6 models",
+                description: "Multi-model consensus indicates heavy precipitation peaking near \(formatter.precipitationRate(rain085InMm)).",
+                source: "Consensus",
+                onset: now.addingTimeInterval(2 * 3600),
+                expires: now.addingTimeInterval(7 * 3600),
+                peakHourIndex: 4,
+                isOfficial: false
+            ),
+        ]
     }
 
     /// Deterministic offline top-of-feed stress fixture: `"San Sebastián de los Reyes"` as city `2 of 7`,

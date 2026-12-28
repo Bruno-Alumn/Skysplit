@@ -427,6 +427,38 @@ struct UnitFormatter: Equatable, Sendable {
         return clean < 0 ? "−" + text : text
     }
 
+    /// Replaces ordinary spaces immediately preceding unit/meridiem tokens (`inHg`, `hPa`, `mmHg`,
+    /// `mph`, `km/h`, `kt`, `m/s`, `in/h`, `mm/h`, `in`, `mm`, `cm`, `AM`, `PM`) after a digit with
+    /// a non-breaking space (`\u{00A0}`) so multi-line copy never orphans units across line breaks.
+    static func nonBreakingUnits(_ text: String) -> String {
+        guard text.contains(" ") else { return text }
+        let unitTokens: [String] = [
+            "inHg", "mmHg", "hPa",
+            "km/h", "mph", "m/s", "kt",
+            "in/h", "mm/h", "in", "mm", "cm",
+            "AM", "PM",
+        ]
+        var result = text
+        for token in unitTokens {
+            let needle = " \(token)"
+            var searchStart = result.startIndex
+            while let range = result.range(of: needle, range: searchStart..<result.endIndex) {
+                let beforeSpace = range.lowerBound > result.startIndex ? result.index(before: range.lowerBound) : nil
+                let afterToken = range.upperBound < result.endIndex ? result[range.upperBound] : nil
+                let precededByDigit = beforeSpace.map { result[$0].isASCII && result[$0].isNumber } ?? false
+                let followedByBoundary = afterToken.map { !($0.isLetter || $0.isNumber) } ?? true
+                if precededByDigit && followedByBoundary {
+                    let replacement = "\u{00A0}\(token)"
+                    result.replaceSubrange(range, with: replacement)
+                    searchStart = result.index(range.lowerBound, offsetBy: replacement.count)
+                } else {
+                    searchStart = range.upperBound
+                }
+            }
+        }
+        return result
+    }
+
     /// Singular/plural count phrasing (`"1 model"` vs `"6 models"`, `"1 advisory"` vs `"2 advisories"`).
     static func plural(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
         let noun = count == 1 ? singular : (plural ?? (singular + "s"))

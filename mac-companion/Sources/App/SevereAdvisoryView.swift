@@ -73,7 +73,7 @@ struct SevereAdvisoryStrip: View {
                             }
                             let split = splitSummaryAndExpiry(primary)
                             HStack(spacing: 4) {
-                                Text(split.body)
+                                Text(UnitFormatter.nonBreakingUnits(split.body))
                                     .font(.system(size: 10.5))
                                     .monospacedDigit()
                                     .foregroundStyle(secondaryInk)
@@ -83,7 +83,7 @@ struct SevereAdvisoryStrip: View {
                                     Text("·")
                                         .font(.system(size: 10.5))
                                         .foregroundStyle(secondaryInk)
-                                    Text(expiryToken)
+                                    Text(UnitFormatter.nonBreakingUnits(expiryToken))
                                         .font(.system(size: 10.5, weight: .medium))
                                         .monospacedDigit()
                                         .foregroundStyle(secondaryInk)
@@ -159,14 +159,14 @@ struct SevereAdvisoryStrip: View {
                     sourceTag(advisory.isOfficial ? advisory.source : "Consensus", accent: accent)
                         .fixedSize()
                 }
-                Text(advisory.summary)
+                Text(UnitFormatter.nonBreakingUnits(advisory.summary))
                     .font(.system(size: 10))
                     .monospacedDigit()
                     .foregroundStyle(secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let desc = advisory.description, !desc.isEmpty {
-                Text(desc)
+                Text(UnitFormatter.nonBreakingUnits(desc))
                     .font(.system(size: 10.5))
                     .foregroundStyle(secondaryInk)
                     .lineLimit(4)

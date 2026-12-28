@@ -123,12 +123,12 @@ private struct DayRow: View {
                 Text(day.low.map { formatter.temperature($0.median) } ?? "–")
                     .foregroundStyle(mutedInk)
                     .minimumScaleFactor(0.85)
-                    .frame(width: 34, alignment: .trailing)
+                    .frame(width: 38, alignment: .trailing)
                 bar
                 Text(day.high.map { formatter.temperature($0.median) } ?? "–")
                     .fontWeight(.semibold)
                     .minimumScaleFactor(0.85)
-                    .frame(width: 34, alignment: .trailing)
+                    .frame(width: 38, alignment: .trailing)
                 Image(systemName: isExpanded ? "chevron.up" : (isChartFocused ? "checkmark.circle.fill" : "chevron.down"))
                     .font(.system(size: isChartFocused && !isExpanded ? 11 : 9, weight: .semibold))
                     .foregroundStyle(
@@ -718,6 +718,7 @@ private struct DayPrecipitationSplitView: View {
                 .monospacedDigit()
                 .foregroundStyle(mutedInk)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(
@@ -757,7 +758,7 @@ private struct DayModelSummaryGrid: View {
                         .fill(hairline.opacity(contrast == .increased ? 0.85 : 0.6))
                         .frame(height: hairlineHeight)
                 }
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     let leftIdx = row * 2
                     let rightIdx = leftIdx + 1
                     modelCell(summaries[leftIdx], reserveRainSlot: reserveRainSlot)
@@ -781,7 +782,7 @@ private struct DayModelSummaryGrid: View {
         }
         let mutedInk: Color = contrast == .increased ? Color.primary.opacity(0.82) : Color.secondary
 
-        return HStack(spacing: 5) {
+        return HStack(spacing: 4) {
             Circle()
                 .fill(model?.color(scheme) ?? .secondary)
                 .frame(width: 6, height: 6)
@@ -790,19 +791,23 @@ private struct DayModelSummaryGrid: View {
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
-            Spacer(minLength: 4)
+                .minimumScaleFactor(0.85)
+            Spacer(minLength: 2)
             Text("\(lo)/\(hi)")
                 .font(.system(size: 10.5))
                 .monospacedDigit()
                 .foregroundStyle(mutedInk)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .fixedSize(horizontal: true, vertical: false)
             if reserveRainSlot {
                 Text(rain ?? "–")
                     .font(.system(size: 9.5, weight: rain != nil ? .medium : .regular))
                     .monospacedDigit()
                     .foregroundStyle(rain != nil ? Theme.rain(scheme) : mutedInk.opacity(0.55))
                     .lineLimit(1)
-                    .frame(width: 38, alignment: .trailing)
+                    .minimumScaleFactor(0.85)
+                    .frame(width: 42, alignment: .trailing)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

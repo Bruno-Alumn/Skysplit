@@ -29,6 +29,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
     let spreadDetailText: String?
     let isAccuracyWeighted: Bool
     let metric: Metric
+    let temperatureUnit: TemperatureUnit
     let precipitationUnit: PrecipitationUnit
     let scale: ChartScale
     let hourCount: Int
@@ -43,6 +44,18 @@ struct ShareCardSnapshot: Equatable, Sendable {
     let modelRows: [ShareCardModelRow]
     let footerText: String
     let suggestedFileName: String
+
+    /// Freezing threshold in the snapshot's displayed temperature unit (`32°F` or `0°C`).
+    var freezingReferenceValue: Double {
+        temperatureUnit == .fahrenheit ? 32.0 : 0.0
+    }
+
+    /// True when plotting Temperature across the freezing point in the displayed unit.
+    var showsFreezingReferenceLine: Bool {
+        metric == .temperature
+            && scale.lower < freezingReferenceValue - 0.1
+            && scale.upper > freezingReferenceValue + 0.1
+    }
 
     static func build(
         city: City,
@@ -166,6 +179,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
             spreadDetailText: spreadDetailText,
             isAccuracyWeighted: comparison.isAccuracyWeighted,
             metric: metric,
+            temperatureUnit: formatter.temperature,
             precipitationUnit: formatter.precipitation,
             scale: scale,
             hourCount: hourCount,

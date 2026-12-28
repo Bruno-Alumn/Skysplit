@@ -199,6 +199,62 @@ private func makeStressSnapshot(metric: Metric = .temperature) -> ShareCardSnaps
     )
 }
 
+private func makeImperialStressSnapshot(metric: Metric = .temperature) -> ShareCardSnapshot {
+    let start = Date(timeIntervalSince1970: 1_772_474_400) // Mon Mar 2, 2026 12:00 PM CST
+    let city = City(
+        id: 5037649,
+        name: "Minneapolis",
+        region: "Minnesota",
+        country: "United States",
+        countryCode: "US",
+        latitude: 44.9778,
+        longitude: -93.2650,
+        timeZoneID: "America/Chicago"
+    )
+    let models = WeatherModel.catalog.filter { $0.source != .aemet }
+    let grid = TimeGrid(start: start, size: 48)
+    let minus18FInC = (-18.0 - 32.0) * 5.0 / 9.0
+    let plus104FInC = (104.0 - 32.0) * 5.0 / 9.0
+    let rain085InMm = 0.85 * 25.4
+    let wind42MphInMs = 42.0 * 1609.344 / 3600.0
+    let offsetsC: [Double] = [-2.0, -1.3, -0.4, 0.4, 1.3, 2.0]
+    var samples: [String: [HourlySample?]] = [:]
+    for (mIdx, model) in models.enumerated() {
+        var rows: [HourlySample?] = []
+        for h in 0..<48 {
+            let progress = Double(h) / 47.0
+            let temp = minus18FInC + (plus104FInC - minus18FInC) * progress + offsetsC[mIdx]
+            let rain = (h == 4 && mIdx < 5) ? rain085InMm + Double(mIdx) * 1.5 - 2.25 : 0.0
+            let wind = wind42MphInMs + (Double(mIdx) - 2.5) * 0.7
+            rows.append(HourlySample(
+                temperature: temp,
+                windSpeed: wind,
+                windGusts: wind * 1.38,
+                windDirection: 315,
+                precipitation: rain,
+                precipitationProbability: rain > 0 ? 85 : 10,
+                cloudCover: 60
+            ))
+        }
+        samples[model.id] = rows
+    }
+    let comparison = Comparison(grid: grid, modelIDs: models.map(\.id), samples: samples)
+    let formatter = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+    let labels = TimeLabels(timeZone: TimeZone(identifier: "America/Chicago")!, clockFormat: .h12)
+    let summary = ConsensusSummary(comparison: comparison, isDaylight: true)
+    let biggestSplit = ConsensusEngine.biggestSplit(in: comparison, metric: metric)
+    return ShareCardSnapshot.build(
+        city: city,
+        comparison: comparison,
+        summary: summary,
+        metric: metric,
+        formatter: formatter,
+        timeLabels: labels,
+        biggestSplit: biggestSplit,
+        updatedAt: start
+    )
+}
+
 @main
 struct ShareCardRendererTestRunner {
     @MainActor
@@ -361,6 +417,58 @@ struct ShareCardRendererTestRunner {
                 expect(legendInk > 250, "Stress inline legend should render ink (isDark=\(isDark)), got \(legendInk)")
                 expect(footerInk > 300, "Stress rain+split footer should render ink (isDark=\(isDark)), got \(footerInk)")
                 expectEqual(bottomMarginInk, 0)
+            }
+        }
+
+        test("ShareCardRenderer: Imperial stress card (−18°F..104°F, 32°F freezing reference line, 12h clock, 0.85 in rain) renders cleanly in Light & OLED Dark") {
+            let tempSnap = makeImperialStressSnapshot(metric: .temperature)
+            expectEqual(tempSnap.temperatureUnit, .fahrenheit)
+            expectEqual(tempSnap.freezingReferenceValue, 32.0)
+            expectEqual(tempSnap.showsFreezingReferenceLine, true)
+            expectEqual(tempSnap.heroTempText, "−18°")
+            expect(tempSnap.subtitle.contains("°F"), "Expected °F in Imperial subtitle: \(tempSnap.subtitle)")
+            expect(tempSnap.subtitle.contains("12 PM"), "Expected 12 PM in Imperial subtitle: \(tempSnap.subtitle)")
+            expect(tempSnap.axisTicks.contains { $0.label.contains("12p") || $0.label.contains("12a") }, "Expected 12h ticks: \(tempSnap.axisTicks)")
+
+            let rainSnap = makeImperialStressSnapshot(metric: .rain)
+            expectEqual(rainSnap.precipitationUnit, .inches)
+            expect(rainSnap.subtitle.contains("Rain · in"), "Expected Rain · in subtitle: \(rainSnap.subtitle)")
+            expect(rainSnap.footerText.contains("in"), "Expected inch split in rain footer: \(rainSnap.footerText)")
+
+            for (label, snap) in [("temp", tempSnap), ("rain", rainSnap)] {
+                for isDark in [false, true] {
+                    let png = ShareCardRenderer.renderPNGData(snap, isDark: isDark)
+                    expect(png != nil, "Imperial \(label) card isDark=\(isDark) should render")
+                    guard let png, let img = decodeRGBA(png) else { continue }
+                    expectEqual(img.width, 1080)
+                    expectEqual(img.height, 1350)
+
+                    let bg: (r: UInt8, g: UInt8, b: UInt8) = isDark ? (0, 0, 0) : (255, 255, 255)
+                    let corner = pixelRGB(img, x: 8, y: 8)
+                    expectEqual(corner.r, bg.r)
+                    expectEqual(corner.g, bg.g)
+                    expectEqual(corner.b, bg.b)
+
+                    // Left margin outside pad remains clean for negative/triple-digit Fahrenheit ticks
+                    let leftMarginInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 0, y: 400, width: 64, height: 470), bg: bg)
+                    expectEqual(leftMarginInk, 0)
+
+                    // Center gutter in MODELS COMPARED stays clean
+                    let colGutterInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 512, y: 976, width: 56, height: 210), bg: bg)
+                    expectEqual(colGutterInk, 0)
+
+                    // For Temperature, verify the 32°F freezing reference tag region on the right edge draws visible ink
+                    if label == "temp" {
+                        let span = max(snap.scale.upper - snap.scale.lower, 0.1)
+                        let norm = (32.0 - snap.scale.lower) / span
+                        let plotTop: CGFloat = 404 + 18
+                        let plotHeight: CGFloat = 454 - 18 - 46
+                        let freezeY = plotTop + plotHeight * (1.0 - CGFloat(norm))
+                        let freezeTagRect = CGRect(x: 940, y: freezeY - 34, width: 68, height: 40)
+                        let freezeInk = countNonBackgroundPixels(in: img, rect: freezeTagRect, bg: bg)
+                        expect(freezeInk > 20, "Expected 32°F freezing reference line & label ink (isDark=\(isDark)), got \(freezeInk)")
+                    }
+                }
             }
         }
 

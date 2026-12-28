@@ -467,31 +467,49 @@ enum ShareCardRenderer {
         }
 
         // Gridlines first (before NSAttributedString.draw changes graphics state), then Y-axis labels
-        let drawsZeroLine = snapshot.metric == .temperature && lower < -0.1 && upper > 0.1
+        let freezingValue = snapshot.freezingReferenceValue
+        let drawsFreezingLine = snapshot.showsFreezingReferenceLine
         cg.setStrokeColor(palette.hairline.cgColor)
         cg.setLineWidth(2)
         for tick in snapshot.scale.ticks {
-            if drawsZeroLine && abs(tick) < 1e-6 { continue }
+            if drawsFreezingLine && abs(tick - freezingValue) < 1e-6 { continue }
             let y = yFor(tick)
             cg.move(to: CGPoint(x: plot.minX, y: y))
             cg.addLine(to: CGPoint(x: plot.maxX, y: y))
         }
         cg.strokePath()
 
-        // Subtle dashed freezing reference hairline when temperature spans across 0°
-        if drawsZeroLine {
-            let zeroY = yFor(0)
+        // Subtle dashed freezing reference hairline when temperature spans across freezing (0°C or 32°F)
+        if drawsFreezingLine {
+            let freezingY = yFor(freezingValue)
             cg.saveGState()
-            let zeroColor = isDark
-                ? Palette.color(0x52A8FF, alpha: 0.44)
-                : Palette.color(0x1C64D1, alpha: 0.34)
-            cg.setStrokeColor(zeroColor.cgColor)
+            let freezingColor = isDark
+                ? Palette.color(0x52A8FF, alpha: 0.48)
+                : Palette.color(0x1C64D1, alpha: 0.38)
+            cg.setStrokeColor(freezingColor.cgColor)
             cg.setLineWidth(2)
             cg.setLineDash(phase: 0, lengths: [8, 7])
-            cg.move(to: CGPoint(x: plot.minX, y: zeroY))
-            cg.addLine(to: CGPoint(x: plot.maxX, y: zeroY))
+            cg.move(to: CGPoint(x: plot.minX, y: freezingY))
+            cg.addLine(to: CGPoint(x: plot.maxX, y: freezingY))
             cg.strokePath()
             cg.restoreGState()
+
+            // For Fahrenheit, 32° rarely lands on a round axis tick, so add a discreet right-aligned "32°" tag
+            if snapshot.temperatureUnit == .fahrenheit,
+               !snapshot.scale.ticks.contains(where: { abs($0 - freezingValue) < 1e-6 }) {
+                let refFont = NSFont.monospacedDigitSystemFont(ofSize: 19, weight: .medium)
+                let refColor = isDark
+                    ? Palette.color(0x52A8FF, alpha: 0.85)
+                    : Palette.color(0x1C64D1, alpha: 0.78)
+                let labelY = max(plot.minY + 2, freezingY - ceil(refFont.ascender) - 7)
+                drawText(
+                    "32°",
+                    at: CGPoint(x: plot.maxX - 4, y: labelY),
+                    font: refFont,
+                    color: refColor,
+                    alignment: .right
+                )
+            }
         }
 
         let tickVerticalOffset = tickFont.ascender - tickFont.capHeight * 0.5
