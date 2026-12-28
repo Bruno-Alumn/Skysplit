@@ -759,20 +759,23 @@ struct WrappingFlowLayout: Layout {
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxWidth = proposal.width ?? .infinity
+        let itemProposal = ProposedViewSize(width: maxWidth.isFinite ? maxWidth : nil, height: nil)
         var currentX: CGFloat = 0
         var currentY: CGFloat = 0
         var lineHeight: CGFloat = 0
         var maxLineWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentX > 0 && currentX + size.width > maxWidth {
+            let natural = subview.sizeThatFits(.unspecified)
+            let size = natural.width > maxWidth ? subview.sizeThatFits(itemProposal) : natural
+            let clampedWidth = maxWidth.isFinite ? min(size.width, maxWidth) : size.width
+            if currentX > 0 && currentX + clampedWidth > maxWidth {
                 maxLineWidth = max(maxLineWidth, currentX - horizontalSpacing)
                 currentX = 0
                 currentY += lineHeight + verticalSpacing
                 lineHeight = 0
             }
-            currentX += size.width + horizontalSpacing
+            currentX += clampedWidth + horizontalSpacing
             lineHeight = max(lineHeight, size.height)
         }
         maxLineWidth = max(maxLineWidth, max(currentX - horizontalSpacing, 0))
@@ -782,13 +785,17 @@ struct WrappingFlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = bounds.width
+        let itemProposal = ProposedViewSize(width: maxWidth, height: nil)
         var currentX = bounds.minX
         var currentY = bounds.minY
         var lineHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
-            if currentX > bounds.minX && currentX + size.width > bounds.maxX + 0.5 {
+            let natural = subview.sizeThatFits(.unspecified)
+            let size = natural.width > maxWidth ? subview.sizeThatFits(itemProposal) : natural
+            let clampedWidth = min(size.width, maxWidth)
+            if currentX > bounds.minX && currentX + clampedWidth > bounds.maxX + 0.5 {
                 currentX = bounds.minX
                 currentY += lineHeight + verticalSpacing
                 lineHeight = 0
@@ -796,9 +803,9 @@ struct WrappingFlowLayout: Layout {
             subview.place(
                 at: CGPoint(x: currentX, y: currentY),
                 anchor: .topLeading,
-                proposal: ProposedViewSize(size)
+                proposal: ProposedViewSize(width: clampedWidth, height: size.height)
             )
-            currentX += size.width + horizontalSpacing
+            currentX += clampedWidth + horizontalSpacing
             lineHeight = max(lineHeight, size.height)
         }
     }

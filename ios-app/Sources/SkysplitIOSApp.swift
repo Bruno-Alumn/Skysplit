@@ -14,6 +14,7 @@ struct SkysplitIOSApp: App {
     private let initialCityQuery: String
     private let initialDemoScrollTarget: String?
     private let initialDemoShareCard: Bool
+    private let initialDemoShareStress: Bool
     private let initialDemoIncreaseContrast: Bool
 
     init() {
@@ -111,12 +112,30 @@ struct SkysplitIOSApp: App {
             }
             return env["SKYSPLIT_DEMO_SCROLL"]
         }()
+        let demoExpandDayIndex: Int? = {
+            guard isDemo else { return nil }
+            if let idx = args.firstIndex(of: "-demo-expand-day"), idx + 1 < args.count {
+                return Int(args[idx + 1])
+            }
+            if let idx = args.firstIndex(of: "--demo-expand-day"), idx + 1 < args.count {
+                return Int(args[idx + 1])
+            }
+            if let raw = env["SKYSPLIT_DEMO_EXPAND_DAY"] {
+                return Int(raw)
+            }
+            return nil
+        }()
         self.initialDemoScrollTarget = demoScrollTarget
-        self.initialDemoShareCard = isDemo && (
+        self.initialDemoShareStress = isDemo && (
+            args.contains("-demo-share-stress")
+                || args.contains("--demo-share-stress")
+                || env["SKYSPLIT_DEMO_SHARE_STRESS"] == "1"
+        )
+        self.initialDemoShareCard = self.initialDemoShareStress || (isDemo && (
             args.contains("-demo-share-card")
                 || args.contains("--demo-share-card")
                 || env["SKYSPLIT_DEMO_SHARE_CARD"] == "1"
-        )
+        ))
         self.initialDemoIncreaseContrast = args.contains("-demo-increase-contrast")
             || args.contains("--demo-increase-contrast")
             || env["SKYSPLIT_DEMO_INCREASE_CONTRAST"] == "1"
@@ -128,7 +147,8 @@ struct SkysplitIOSApp: App {
             demoNoAEMETKey: demoNoAEMETKey,
             demoAccuracyScrubIndex: demoAccuracyScrubIndex,
             demoOffline: demoOffline,
-            demoAccuracyEmpty: demoAccuracyEmpty
+            demoAccuracyEmpty: demoAccuracyEmpty,
+            demoExpandDayIndex: demoExpandDayIndex
         )
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,
@@ -151,7 +171,8 @@ struct SkysplitIOSApp: App {
                 initialShowCities: initialOpenCities,
                 initialCityQuery: initialCityQuery,
                 initialDemoScrollTarget: initialDemoScrollTarget,
-                initialDemoShareCard: initialDemoShareCard
+                initialDemoShareCard: initialDemoShareCard,
+                initialDemoShareStress: initialDemoShareStress
             )
                 .environment(\.increaseContrastOverride, initialDemoIncreaseContrast)
                 .onAppear {

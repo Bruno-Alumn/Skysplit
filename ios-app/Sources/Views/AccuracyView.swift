@@ -12,6 +12,8 @@ struct AccuracyView: View {
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .footnote) private var scaledRankWidth: CGFloat = 26
+    @ScaledMetric(relativeTo: .headline) private var scaledScoreWidth: CGFloat = 54
+    @ScaledMetric(relativeTo: .caption2) private var scaledLeadColWidth: CGFloat = 62
     @State private var exportURL: URL?
     @State private var showExportSheet = false
     @State private var containerWidth: CGFloat = 0
@@ -75,14 +77,14 @@ struct AccuracyView: View {
                                     .id("leaderboard")
                             }
                         } else {
-                            weightingToggleRow
                             leaderCallout
-                            trendSection(chartHeight: 158)
+                            trendSection(chartHeight: dynamicTypeSize.isAccessibilitySize ? 182 : 162)
                             HairlineDivider()
                             leaderboardSection
                                 .id("leaderboard")
+                            HairlineDivider()
+                            weightingToggleRow
                             if store.isAccuracyMeshEnabled || store.accuracyMeshLastSyncedAt != nil {
-                                HairlineDivider()
                                 accuracyMeshFootnote
                             }
                         }
@@ -130,6 +132,7 @@ struct AccuracyView: View {
             }
         }
 
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let exportMenu = Menu {
             Button {
                 triggerExport(.csv)
@@ -143,24 +146,26 @@ struct AccuracyView: View {
             }
         } label: {
             Label("Export", systemImage: "square.and.arrow.up")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(IOSTheme.subtleFill(scheme, contrast: contrast)))
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(accent)
+                .padding(.horizontal, contrast == .increased ? 10 : 4)
+                .padding(.vertical, contrast == .increased ? 6 : 0)
+                .background(
+                    Capsule()
+                        .fill(contrast == .increased ? IOSTheme.subtleFill(scheme, contrast: contrast) : Color.clear)
+                )
                 .overlay(
-                    Capsule().strokeBorder(
-                        contrast == .increased
-                            ? IOSTheme.controlBorder(scheme, contrast: contrast)
-                            : IOSTheme.hairline(scheme, contrast: contrast),
-                        lineWidth: IOSTheme.hairlineWidth(contrast)
-                    )
+                    Capsule()
+                        .strokeBorder(
+                            contrast == .increased ? IOSTheme.controlBorder(scheme, contrast: contrast) : Color.clear,
+                            lineWidth: 1
+                        )
                 )
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .fixedSize(horizontal: true, vertical: false)
-        .tint(.primary)
+        .tint(accent)
         .disabled(store.accuracy.models.isEmpty)
         .opacity(store.accuracy.models.isEmpty ? 0.45 : 1.0)
         .accessibilityLabel("Export accuracy data as CSV or JSON")
@@ -238,22 +243,23 @@ struct AccuracyView: View {
         return "Accuracy mesh active across your Tailscale devices."
     }
 
-    // MARK: - Leader Callout
+    // MARK: - Leader Callout (Borderless Editorial Accent Rule)
 
     @ViewBuilder
     private var leaderCallout: some View {
         if let leader = store.accuracy.leader(of: store.accuracyMetric),
            let best = WeatherModel.named(leader.modelID),
            let runner = WeatherModel.named(leader.runnerUpID) {
-            HStack(alignment: .top, spacing: 10) {
-                Circle()
+            HStack(alignment: .center, spacing: 11) {
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(best.color(scheme))
-                    .frame(width: 9, height: 9)
-                    .padding(.top, 5)
+                    .frame(width: contrast == .increased ? 4 : 3)
                     .accessibilityHidden(true)
+
                 VStack(alignment: .leading, spacing: 2) {
                     Text("\(best.name) leads in \(store.city?.name ?? "this area")")
                         .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
                     Text("Ahead of \(runner.shortName) by \(UnitFormatter.fixed(leader.margin, 1)) pts (\(AccuracyLabels.unit(of: store.accuracyMetric)))")
                         .font(.caption)
@@ -263,21 +269,8 @@ struct AccuracyView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(IOSTheme.elevated(scheme, contrast: contrast))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(
-                        contrast == .increased
-                            ? IOSTheme.controlBorder(scheme, contrast: contrast)
-                            : IOSTheme.hairline(scheme, contrast: contrast),
-                        lineWidth: IOSTheme.hairlineWidth(contrast)
-                    )
-            )
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, 2)
             .accessibilityElement(children: .combine)
         }
     }
@@ -346,7 +339,14 @@ struct AccuracyView: View {
         let valueText = AccuracyLabels.value(of: item.accuracy, metric: store.accuracyMetric, formatter: store.formatter)
         let tendencies = item.accuracy.tendencies(of: store.accuracyMetric)
         let leads = AccuracyLabels.leads(of: item.accuracy)
+        let leadItems = item.accuracy.leads.compactMap { lead -> (hours: Int, score: String)? in
+            guard let score = lead.score, score.isFinite else { return nil }
+            return (lead.leadHours, UnitFormatter.fixed(score, 0))
+        }
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let stackLeaderboardRow = dynamicTypeSize >= .xxxLarge
+        let rankColWidth = min(scaledRankWidth, 38)
+        let scoreColWidth = min(scaledScoreWidth, 88)
 
         let scoreView = Group {
             if let valueText, item.rank != nil {
@@ -356,17 +356,16 @@ struct AccuracyView: View {
                     .foregroundStyle(.primary)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: stackLeaderboardRow ? nil : scoreColWidth, alignment: .trailing)
             } else {
                 Text("Learning")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(secondaryInk)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: stackLeaderboardRow ? nil : scoreColWidth, alignment: .trailing)
             }
         }
-
-        let stackLeaderboardRow = dynamicTypeSize >= .xxxLarge
-        let rankColWidth = min(scaledRankWidth, 40)
 
         return VStack(alignment: .leading, spacing: 6) {
             if stackLeaderboardRow {
@@ -379,7 +378,7 @@ struct AccuracyView: View {
                             .fixedSize(horizontal: true, vertical: false)
                         Circle()
                             .fill(model.color(scheme))
-                            .frame(width: 8, height: 8)
+                            .frame(width: 9.5, height: 9.5)
                             .accessibilityHidden(true)
                         Text(model.name)
                             .font(.subheadline.weight(.semibold))
@@ -412,11 +411,12 @@ struct AccuracyView: View {
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme, contrast: contrast) : secondaryInk)
-                        .frame(minWidth: rankColWidth, alignment: .leading)
+                        .frame(width: rankColWidth, alignment: .leading)
 
                     Circle()
                         .fill(model.color(scheme))
                         .frame(width: 8, height: 8)
+                        .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 1) {
                         Text(model.name)
@@ -456,26 +456,23 @@ struct AccuracyView: View {
                 .accessibilityHidden(true)
             }
 
-            if !tendencies.isEmpty || leads != nil {
-                VStack(alignment: .leading, spacing: 2) {
+            if !tendencies.isEmpty || leadItems.count >= 2 {
+                VStack(alignment: .leading, spacing: 3) {
                     if let first = tendencies.first {
                         Text(AccuracyLabels.note(for: first, formatter: store.formatter))
                             .font(.caption)
-                            .foregroundStyle(secondaryInk)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let leads {
-                        Text(nonBreakingLeadSummary(leads))
-                            .font(.caption2)
                             .monospacedDigit()
                             .foregroundStyle(secondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if leadItems.count >= 2 {
+                        leadHorizonsRow(leadItems, secondaryInk: secondaryInk)
                     }
                 }
                 .padding(.leading, stackLeaderboardRow ? 0 : rankColWidth + 10)
             }
         }
-        .padding(.vertical, 12)
+        .padding(.vertical, 11)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(leaderboardRowAccessibilityLabel(
             model: model,
@@ -484,6 +481,44 @@ struct AccuracyView: View {
             tendencyNote: tendencies.first.map { AccuracyLabels.note(for: $0, formatter: store.formatter) },
             leads: leads
         ))
+    }
+
+    @ViewBuilder
+    private func leadHorizonsRow(_ items: [(hours: Int, score: String)], secondaryInk: Color) -> some View {
+        let leadWidth = min(scaledLeadColWidth, 84)
+        if dynamicTypeSize.isAccessibilitySize {
+            WrappingFlowLayout(horizontalSpacing: 12, verticalSpacing: 4) {
+                ForEach(items, id: \.hours) { entry in
+                    HStack(spacing: 4) {
+                        Text("+\(entry.hours)h")
+                            .font(.caption2)
+                            .foregroundStyle(secondaryInk)
+                        Text(entry.score)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .monospacedDigit()
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        } else {
+            HStack(spacing: 10) {
+                ForEach(items, id: \.hours) { entry in
+                    HStack(spacing: 4) {
+                        Text("+\(entry.hours)h")
+                            .font(.caption2)
+                            .foregroundStyle(secondaryInk)
+                        Text(entry.score)
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.primary)
+                    }
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: leadWidth, alignment: .leading)
+                }
+            }
+        }
     }
 
     private func leaderboardRowAccessibilityLabel(
@@ -517,6 +552,8 @@ struct AccuracyView: View {
         let checks = min(store.accuracy.checkCount(of: store.accuracyMetric), AccuracyEngine.minSamples)
         let progress = Double(checks) / Double(max(AccuracyEngine.minSamples, 1))
         let partialRankings = rankings.filter { $0.sampleCount > 0 }
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
 
         return VStack(alignment: .leading, spacing: 0) {
             HairlineDivider()
@@ -529,7 +566,7 @@ struct AccuracyView: View {
                 let checksBadge = Text("\(checks)/\(AccuracyEngine.minSamples) checks")
                     .font(.footnote.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(checks > 0 ? IOSTheme.accent(scheme) : .secondary)
+                    .foregroundStyle(checks > 0 ? accent : secondaryInk)
 
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -547,11 +584,18 @@ struct AccuracyView: View {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(IOSTheme.subtleFill(scheme))
+                            .fill(IOSTheme.subtleFill(scheme, contrast: contrast))
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
+                                        lineWidth: 0.75
+                                    )
+                            )
                             .frame(height: 4)
                         if progress > 0 {
                             Capsule()
-                                .fill(IOSTheme.accent(scheme))
+                                .fill(accent)
                                 .frame(width: max(8, geo.size.width * CGFloat(min(max(progress, 0), 1))), height: 4)
                         }
                     }
@@ -562,7 +606,7 @@ struct AccuracyView: View {
                 Text("Forecasts at +6h, +12h, and +24h are graded locally once observations arrive. Rankings unlock after \(AccuracyEngine.minSamples) verified checks.")
                     .font(.footnote)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.vertical, 16)
@@ -574,7 +618,7 @@ struct AccuracyView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text("Collecting Observations")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .textCase(.uppercase)
                         .tracking(0.5)
                         .padding(.top, 14)
@@ -596,7 +640,7 @@ struct AccuracyView: View {
                             let countText = Text("\(min(item.sampleCount, AccuracyEngine.minSamples))/\(AccuracyEngine.minSamples)")
                                 .font(.footnote.weight(.medium))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryInk)
 
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 10) {
@@ -630,14 +674,6 @@ struct AccuracyView: View {
         }
     }
 
-    /// Keeps each lead horizon token (`+6 h 88`, `+12 h 86`, `+24 h 84`) atomic when wrapping at AX3–AX5.
-    private func nonBreakingLeadSummary(_ leads: String) -> String {
-        leads
-            .components(separatedBy: " · ")
-            .map { $0.replacingOccurrences(of: " ", with: "\u{00A0}") }
-            .joined(separator: " · ")
-    }
-
     private func triggerExport(_ format: AccuracyExportFormat) {
         if let exported = store.exportAccuracy(format: format) {
             exportURL = exported.url
@@ -664,12 +700,21 @@ private struct AccuracyTrendChartView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @ScaledMetric(relativeTo: .caption2) private var scaledAxisFontSize: CGFloat = 10.5
 
-    private static let tooltipPreferredWidth: CGFloat = 138
-    private static let plotLeadingInset: CGFloat = 34
-    private static let plotTrailingInset: CGFloat = 8
-    private static let plotTopInset: CGFloat = 8
-    private static let plotBottomInset: CGFloat = 20
+    private static let tooltipPreferredWidth: CGFloat = 142
+
+    private var axisFontSize: CGFloat {
+        min(max(scaledAxisFontSize, 10.5), 14.5)
+    }
+
+    private var plotLeadingInset: CGFloat {
+        ceil(axisFontSize * 3.1) + 6
+    }
+
+    private var plotTrailingInset: CGFloat { 8 }
+    private var plotTopInset: CGFloat { 8 }
+    private var plotBottomInset: CGFloat { ceil(axisFontSize * 1.9) + 6 }
 
     private static let utcDayFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -716,10 +761,10 @@ private struct AccuracyTrendChartView: View {
 
     private func plotRect(for size: CGSize) -> CGRect {
         CGRect(
-            x: Self.plotLeadingInset,
-            y: Self.plotTopInset,
-            width: max(size.width - Self.plotLeadingInset - Self.plotTrailingInset, 1),
-            height: max(size.height - Self.plotTopInset - Self.plotBottomInset, 1)
+            x: plotLeadingInset,
+            y: plotTopInset,
+            width: max(size.width - plotLeadingInset - plotTrailingInset, 1),
+            height: max(size.height - plotTopInset - plotBottomInset, 1)
         )
     }
 
@@ -783,11 +828,25 @@ private struct AccuracyTrendChartView: View {
         let bounds = domain
         let yTicks: [Double] = [bounds.min, (bounds.min + bounds.max) / 2, bounds.max]
         let startLabel = Self.dayLabel(firstDay)
+        let midDay = firstDay + spanDays / 2
+        let midLabel = Self.dayLabel(midDay)
         let endLabel = Self.dayLabel(lastDay)
         let activeIdx = activeDayIndex
         let activeDay = activeIdx.map { trend.days[$0] }
-        let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
+        let gridLineColor: Color = {
+            if contrast == .increased {
+                return scheme == .dark ? Color.white.opacity(0.46) : Color.black.opacity(0.38)
+            }
+            return scheme == .dark ? Color.white.opacity(0.18) : Color.black.opacity(0.13)
+        }()
+        let baselineColor: Color = {
+            if contrast == .increased {
+                return scheme == .dark ? Color.white.opacity(0.60) : Color.black.opacity(0.52)
+            }
+            return scheme == .dark ? Color.white.opacity(0.26) : Color.black.opacity(0.20)
+        }()
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let tickFontSize = axisFontSize
 
         let trendTitle = Text("Score Trend")
             .font(.footnote.weight(.semibold))
@@ -847,27 +906,39 @@ private struct AccuracyTrendChartView: View {
                         guard canvasSize.width > 44, canvasSize.height > 32 else { return }
                         let canvasPlot = plotRect(for: canvasSize)
 
-                        // Horizontal gridlines & clean Y ticks
-                        for tick in yTicks {
+                        // Horizontal gridlines (crisp solid baseline + sharp dashed upper rules) & Y ticks
+                        for (tickIdx, tick) in yTicks.enumerated() {
                             let y = yPosition(for: tick, bounds: bounds, in: canvasPlot)
                             var line = Path()
                             line.move(to: CGPoint(x: canvasPlot.minX, y: y))
                             line.addLine(to: CGPoint(x: canvasPlot.maxX, y: y))
-                            context.stroke(
-                                line,
-                                with: .color(ruleColor),
-                                style: StrokeStyle(lineWidth: contrast == .increased ? 0.75 : 0.5, dash: [2, 3])
-                            )
+                            if tickIdx == 0 {
+                                context.stroke(
+                                    line,
+                                    with: .color(baselineColor),
+                                    style: StrokeStyle(lineWidth: contrast == .increased ? 1.25 : 0.75)
+                                )
+                            } else {
+                                context.stroke(
+                                    line,
+                                    with: .color(gridLineColor),
+                                    style: StrokeStyle(
+                                        lineWidth: contrast == .increased ? 1.0 : 0.75,
+                                        dash: [3, 3]
+                                    )
+                                )
+                            }
 
                             let lbl = context.resolve(
                                 Text("\(Int(tick.rounded()))")
-                                    .font(.system(size: 10).monospacedDigit())
+                                    .font(.system(size: tickFontSize, weight: contrast == .increased ? .medium : .regular).monospacedDigit())
                                     .foregroundStyle(secondaryInk)
                             )
                             context.draw(lbl, at: CGPoint(x: canvasPlot.minX - 6, y: y), anchor: .trailing)
                         }
 
                         // Monotone cubic Hermite splines per ranked model
+                        let curveWidth: CGFloat = contrast == .increased ? 2.25 : 1.9
                         for series in trend.series where !series.points.isEmpty {
                             guard let model = WeatherModel.named(series.modelID) else { continue }
                             let color = model.color(scheme)
@@ -878,7 +949,7 @@ private struct AccuracyTrendChartView: View {
                                 guard !run.isEmpty else { return }
                                 if run.count == 1, let pt = run.first {
                                     context.fill(
-                                        Path(ellipseIn: CGRect(x: pt.x - 2.3, y: pt.y - 2.3, width: 4.6, height: 4.6)),
+                                        Path(ellipseIn: CGRect(x: pt.x - 2.4, y: pt.y - 2.4, width: 4.8, height: 4.8)),
                                         with: .color(color)
                                     )
                                     return
@@ -887,7 +958,7 @@ private struct AccuracyTrendChartView: View {
                                 context.stroke(
                                     path,
                                     with: .color(color),
-                                    style: StrokeStyle(lineWidth: 1.85, lineCap: .round, lineJoin: .round)
+                                    style: StrokeStyle(lineWidth: curveWidth, lineCap: .round, lineJoin: .round)
                                 )
                             }
 
@@ -906,7 +977,8 @@ private struct AccuracyTrendChartView: View {
                             flushRun()
 
                             if activeDay == nil, let end = lastPoint {
-                                let dot = CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)
+                                let r: CGFloat = contrast == .increased ? 2.7 : 2.3
+                                let dot = CGRect(x: end.x - r, y: end.y - r, width: r * 2, height: r * 2)
                                 context.fill(Path(ellipseIn: dot), with: .color(color))
                             }
                         }
@@ -917,7 +989,11 @@ private struct AccuracyTrendChartView: View {
                             var rule = Path()
                             rule.move(to: CGPoint(x: ruleX, y: canvasPlot.minY))
                             rule.addLine(to: CGPoint(x: ruleX, y: canvasPlot.maxY))
-                            context.stroke(rule, with: .color(.primary.opacity(0.48)), lineWidth: 1)
+                            context.stroke(
+                                rule,
+                                with: .color(.primary.opacity(contrast == .increased ? 0.85 : 0.56)),
+                                lineWidth: contrast == .increased ? 1.25 : 1.0
+                            )
 
                             let halo = IOSTheme.canvasHalo(scheme)
                             for series in trend.series {
@@ -933,19 +1009,28 @@ private struct AccuracyTrendChartView: View {
                             }
                         }
 
-                        // X-axis start & end dates
-                        let dateY = canvasPlot.maxY + 12
+                        // X-axis start, midpoint (when roomy), & end dates
+                        let dateY = canvasPlot.maxY + max(11, tickFontSize * 0.95)
+                        let xAxisFont = Font.system(size: tickFontSize, weight: contrast == .increased ? .medium : .regular).monospacedDigit()
                         let startResolved = context.resolve(
                             Text(startLabel)
-                                .font(.system(size: 10).monospacedDigit())
+                                .font(xAxisFont)
                                 .foregroundStyle(secondaryInk)
                         )
                         let endResolved = context.resolve(
                             Text(endLabel)
-                                .font(.system(size: 10).monospacedDigit())
+                                .font(xAxisFont)
                                 .foregroundStyle(secondaryInk)
                         )
                         context.draw(startResolved, at: CGPoint(x: canvasPlot.minX, y: dateY), anchor: .leading)
+                        if canvasPlot.width >= 210 && spanDays >= 4 && midLabel != startLabel && midLabel != endLabel {
+                            let midResolved = context.resolve(
+                                Text(midLabel)
+                                    .font(xAxisFont)
+                                    .foregroundStyle(secondaryInk)
+                            )
+                            context.draw(midResolved, at: CGPoint(x: canvasPlot.midX, y: dateY), anchor: .center)
+                        }
                         context.draw(endResolved, at: CGPoint(x: canvasPlot.maxX, y: dateY), anchor: .trailing)
                     }
 
@@ -1128,16 +1213,18 @@ private struct AccuracyTrendChartView: View {
         @Environment(\.effectiveContrast) private var contrast
 
         var body: some View {
+            let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
             VStack(alignment: .leading, spacing: rows.count > 5 ? 1.5 : 2.5) {
                 HStack(spacing: 4) {
                     Text(dateLabel)
                         .font(.system(size: 11, weight: .semibold))
+                        .monospacedDigit()
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text("pts")
                         .font(.system(size: 9.5, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                 }
                 .padding(.bottom, 1)
 
@@ -1148,7 +1235,7 @@ private struct AccuracyTrendChartView: View {
                             .frame(width: 6, height: 6)
                         Text(row.shortName)
                             .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                         Spacer(minLength: 4)
@@ -1165,7 +1252,9 @@ private struct AccuracyTrendChartView: View {
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(
-                        IOSTheme.hairline(scheme, contrast: contrast),
+                        contrast == .increased
+                            ? IOSTheme.controlBorder(scheme, contrast: contrast)
+                            : IOSTheme.hairline(scheme, contrast: contrast),
                         lineWidth: contrast == .increased ? 1 : 0.5
                     )
             )
@@ -1175,9 +1264,9 @@ private struct AccuracyTrendChartView: View {
 
         @ViewBuilder
         private var tooltipBackground: some View {
-            if reduceTransparency {
+            if reduceTransparency || contrast == .increased {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(IOSTheme.elevated(scheme))
+                    .fill(IOSTheme.elevated(scheme, contrast: contrast))
             } else {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(.regularMaterial)

@@ -9,8 +9,9 @@ struct DaysAheadAndRainView: View {
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .footnote) private var scaledDayLabelWidth: CGFloat = 76
-    @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 46
-    @ScaledMetric(relativeTo: .caption) private var scaledRainLabelWidth: CGFloat = 82
+    @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 42
+    @ScaledMetric(relativeTo: .caption) private var scaledRainLabelWidth: CGFloat = 80
+    @ScaledMetric(relativeTo: .caption) private var scaledRainBadgeWidth: CGFloat = 46
 
     @State private var containerWidth: CGFloat = 0
 
@@ -39,9 +40,10 @@ struct DaysAheadAndRainView: View {
 
     private func rainTimelineSection(_ rain: RainTimeline) -> some View {
         let modelColW = min(scaledRainLabelWidth, 108)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let titleView = Text("Next 24 Hours · Rain")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
@@ -49,7 +51,7 @@ struct DaysAheadAndRainView: View {
         let totalsView = Group {
             if let totals = rain.totals24h, totals.medianTotalMm >= 0.05 {
                 Text(precipTotalSummary(totals))
-                    .font(.caption.weight(.medium))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(IOSTheme.rain(scheme))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
@@ -57,18 +59,17 @@ struct DaysAheadAndRainView: View {
             }
         }
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     titleView
                         .fixedSize(horizontal: true, vertical: false)
                     Spacer(minLength: 8)
                     totalsView
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .frame(minHeight: 36)
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     titleView
                     totalsView
                 }
@@ -77,25 +78,40 @@ struct DaysAheadAndRainView: View {
             if let headline = rain.headline {
                 Text(headline.text(store.timeLabels))
                     .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             if !rain.isDry, let comparison = store.comparison {
                 let trackFill = IOSTheme.subtleFill(scheme, contrast: contrast)
-                VStack(spacing: 6) {
+                let trackStroke = contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear
+                let tickGuideColor = scheme == .dark
+                    ? Color.white.opacity(contrast == .increased ? 0.28 : 0.12)
+                    : Color.black.opacity(contrast == .increased ? 0.24 : 0.09)
+                VStack(spacing: stackRainRows ? 8 : 6) {
                     ForEach(rain.rows, id: \.modelID) { row in
                         if let model = WeatherModel.named(row.modelID) {
                             let modelDotColor = model.color(scheme)
                             let bar = Canvas { context, size in
                                 guard size.width > 2, size.height > 2 else { return }
-                                context.fill(
-                                    Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 3),
-                                    with: .color(trackFill)
-                                )
+                                let trackRect = CGRect(origin: .zero, size: size)
+                                let trackPath = Path(roundedRect: trackRect, cornerRadius: 3)
+                                context.fill(trackPath, with: .color(trackFill))
+
                                 let count = max(row.amounts.count, 1)
                                 let slotW = size.width / CGFloat(count)
                                 let barW = max(slotW - 1, 2)
+
+                                // Subtle 6h / 12h / 18h vertical reference guides matching footer ticks
+                                for tickHour in [6, 12, 18] where tickHour < count {
+                                    let x = CGFloat(tickHour) * slotW
+                                    var guide = Path()
+                                    guide.move(to: CGPoint(x: x, y: 1))
+                                    guide.addLine(to: CGPoint(x: x, y: size.height - 1))
+                                    context.stroke(guide, with: .color(tickGuideColor), lineWidth: 0.75)
+                                }
+
                                 for idx in 0..<row.amounts.count {
                                     if let mm = row.amounts[idx], mm.isFinite, ConsensusEngine.isRain(mm) {
                                         let barColor = IOSTheme.rainIntensityColor(mm: mm, scheme: scheme)
@@ -105,6 +121,14 @@ struct DaysAheadAndRainView: View {
                                             with: .color(barColor)
                                         )
                                     }
+                                }
+
+                                if contrast == .increased {
+                                    context.stroke(
+                                        Path(roundedRect: trackRect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 3),
+                                        with: .color(trackStroke),
+                                        lineWidth: 0.75
+                                    )
                                 }
                             }
                             .environment(\.layoutDirection, .leftToRight)
@@ -118,9 +142,10 @@ struct DaysAheadAndRainView: View {
                                     .accessibilityHidden(true)
                                 Text(model.shortName)
                                     .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(stackRainRows ? nil : 1)
+                                    .minimumScaleFactor(stackRainRows ? 1.0 : 0.85)
+                                    .fixedSize(horizontal: false, vertical: stackRainRows)
                             }
 
                             if stackRainRows {
@@ -184,9 +209,10 @@ struct DaysAheadAndRainView: View {
                         }
                         .font(.caption2)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .accessibilityHidden(true)
                     }
+                    .padding(.top, 1)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(rainTimelineAccessibilityLabel(rain))
@@ -221,9 +247,11 @@ struct DaysAheadAndRainView: View {
         let weekMax = store.days.compactMap { $0.high?.max ?? $0.high?.median }.filter(\.isFinite).max() ?? 30
         let span = max(weekMax - weekMin, 1)
 
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let headerTitle = Text("Days Ahead")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
@@ -234,14 +262,14 @@ struct DaysAheadAndRainView: View {
                     store.toggleDaySelection(at: store.selectedDayIndex ?? 0)
                 }
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(IOSTheme.accent(scheme))
+                .foregroundStyle(accent)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
                 .buttonStyle(.plain)
             }
         }
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     headerTitle
@@ -311,6 +339,8 @@ struct DaysAheadAndRainView: View {
         isExpanded: Bool,
         isChartFocused: Bool
     ) -> some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let lowMedian = day.low?.median
         let highMedian = day.high?.median
         let lowText = lowMedian.flatMap { $0.isFinite ? store.formatter.temperature($0) : nil } ?? "—"
@@ -355,6 +385,7 @@ struct DaysAheadAndRainView: View {
                 HStack(spacing: 3) {
                     Image(systemName: day.hasSnow ? "snowflake" : "drop.fill")
                         .font(.caption2)
+                        .accessibilityHidden(true)
                     Text("\(rain.rainyModels)/\(rain.totalModels)")
                         .font(.caption.weight(.medium))
                         .monospacedDigit()
@@ -367,7 +398,7 @@ struct DaysAheadAndRainView: View {
                     .font(.caption)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
             }
         }
 
@@ -375,15 +406,17 @@ struct DaysAheadAndRainView: View {
             let dayTitleGroup = HStack(spacing: 8) {
                 Text(dayLabel(index: index, date: day.start))
                     .font(.subheadline.weight(isChartFocused ? .semibold : .medium))
-                    .foregroundStyle(isChartFocused ? IOSTheme.accent(scheme) : .primary)
+                    .foregroundStyle(isChartFocused ? accent : .primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Circle()
-                    .fill(day.confidence.map { IOSTheme.color(for: $0, scheme: scheme) } ?? Color.secondary.opacity(0.4))
+                    .fill(day.confidence.map { IOSTheme.color(for: $0, scheme: scheme) } ?? secondaryInk.opacity(0.45))
                     .frame(width: 7, height: 7)
+                    .accessibilityHidden(true)
             }
             let chevronIcon = Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 6) {
                 ViewThatFits(in: .horizontal) {
@@ -410,7 +443,7 @@ struct DaysAheadAndRainView: View {
                         Text(lowText)
                             .font(.subheadline)
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .fixedSize(horizontal: true, vertical: false)
                         rangeBar
                             .frame(minWidth: 52)
@@ -426,7 +459,7 @@ struct DaysAheadAndRainView: View {
                             Text(lowText)
                                 .font(.subheadline)
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryInk)
                                 .fixedSize(horizontal: true, vertical: false)
                             Spacer(minLength: 8)
                             Text(highText)
@@ -440,27 +473,29 @@ struct DaysAheadAndRainView: View {
                 }
             }
         } else {
-            let tempW = min(scaledTempWidth, 64)
-            let dayW = min(scaledDayLabelWidth, 98)
-            HStack(spacing: 8) {
+            let tempW = min(max(scaledTempWidth, 40), 58)
+            let dayW = min(scaledDayLabelWidth, 94)
+            let rainColW = min(max(scaledRainBadgeWidth, 46), 60)
+            HStack(spacing: 7) {
                 Text(dayLabel(index: index, date: day.start))
                     .font(.subheadline.weight(isChartFocused ? .semibold : .medium))
-                    .foregroundStyle(isChartFocused ? IOSTheme.accent(scheme) : .primary)
+                    .foregroundStyle(isChartFocused ? accent : .primary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                     .frame(width: dayW, alignment: .leading)
 
                 Circle()
-                    .fill(day.confidence.map { IOSTheme.color(for: $0, scheme: scheme) } ?? Color.secondary.opacity(0.4))
+                    .fill(day.confidence.map { IOSTheme.color(for: $0, scheme: scheme) } ?? secondaryInk.opacity(0.45))
                     .frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
 
                 rainBadge
-                    .frame(minWidth: 46, alignment: .leading)
+                    .frame(width: rainColW, alignment: .leading)
 
                 Text(lowText)
                     .font(.subheadline)
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                     .frame(width: tempW, alignment: .trailing)
@@ -477,7 +512,8 @@ struct DaysAheadAndRainView: View {
 
                 Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
+                    .accessibilityHidden(true)
             }
         }
     }
@@ -503,103 +539,125 @@ struct DaysAheadAndRainView: View {
     }
 
     private func expandedDayDetail(_ day: DailyOutlook, index: Int, isChartFocused: Bool) -> some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let inspectButton = Button {
             store.toggleDaySelection(at: index)
         } label: {
             Text(isChartFocused ? "Unfocus chart" : "Inspect in chart")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(IOSTheme.accent(scheme))
+                .foregroundStyle(accent)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
 
+        var metaParts: [String] = []
+        if let precip = day.precipitation, precip >= 0.05 {
+            metaParts.append("Precip ~\(store.formatter.precipitation(precip))")
+        }
+        if let high = day.high, high.spread >= 1 {
+            metaParts.append("High spread ±\(store.formatter.delta(high.spread / 2, metric: .temperature))")
+        }
+        let metaLine = metaParts.joined(separator: " · ")
+
+        let singleColumnModels = dynamicTypeSize.isAccessibilitySize || (containerWidth > 0 && containerWidth < 310)
+        let modelGridColumns = Array(
+            repeating: GridItem(.flexible(minimum: 110), spacing: 18, alignment: .leading),
+            count: singleColumnModels ? 1 : 2
+        )
+
         return VStack(alignment: .leading, spacing: 10) {
             if day.sparkline.count >= 2 {
                 daySparklineCanvas(day.sparkline)
-                    .frame(height: 56)
+                    .frame(height: 54)
                     .accessibilityHidden(true)
             }
 
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let precip = day.precipitation, precip >= 0.05 {
-                        Text("Precip ~\(store.formatter.precipitation(precip))")
+                VStack(alignment: .leading, spacing: 4) {
+                    if !metaLine.isEmpty {
+                        Text(metaLine)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .monospacedDigit()
-                    }
-                    if let high = day.high, high.spread >= 1 {
-                        Text("High spread ±\(store.formatter.delta(high.spread / 2, metric: .temperature))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     inspectButton
                 }
             } else {
-                HStack {
-                    if let precip = day.precipitation, precip >= 0.05 {
-                        Text("Precip ~\(store.formatter.precipitation(precip))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: 8) {
+                        if !metaLine.isEmpty {
+                            Text(metaLine)
+                                .font(.caption)
+                                .foregroundStyle(secondaryInk)
+                                .monospacedDigit()
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        Spacer(minLength: 8)
+                        inspectButton
+                            .fixedSize(horizontal: true, vertical: false)
                     }
-                    if let high = day.high, high.spread >= 1 {
-                        Text("High spread ±\(store.formatter.delta(high.spread / 2, metric: .temperature))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        if !metaLine.isEmpty {
+                            Text(metaLine)
+                                .font(.caption)
+                                .foregroundStyle(secondaryInk)
+                                .monospacedDigit()
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        inspectButton
                     }
-                    Spacer()
-                    inspectButton
                 }
             }
 
             if !day.modelSummaries.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(day.modelSummaries, id: \.modelID) { item in
-                            if let model = WeatherModel.named(item.modelID) {
-                                HStack(spacing: 4) {
-                                    Circle()
-                                        .fill(model.color(scheme))
-                                        .frame(width: 6, height: 6)
-                                        .accessibilityHidden(true)
-                                    Text(model.shortName)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(.secondary)
+                HairlineDivider()
+                LazyVGrid(columns: modelGridColumns, alignment: .leading, spacing: 6) {
+                    ForEach(day.modelSummaries, id: \.modelID) { item in
+                        if let model = WeatherModel.named(item.modelID) {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(model.color(scheme))
+                                    .frame(width: 6, height: 6)
+                                    .accessibilityHidden(true)
+                                Text(model.shortName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(secondaryInk)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                Spacer(minLength: 6)
+                                if let lo = item.lowTempC, let hi = item.highTempC {
+                                    Text("\(store.formatter.temperature(lo)) / \(store.formatter.temperature(hi))")
+                                        .font(.caption.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
                                         .fixedSize(horizontal: true, vertical: false)
-                                    if let lo = item.lowTempC, let hi = item.highTempC {
-                                        Text("\(store.formatter.temperature(lo))/\(store.formatter.temperature(hi))")
-                                            .font(.caption2.weight(.semibold))
-                                            .monospacedDigit()
-                                            .fixedSize(horizontal: true, vertical: false)
-                                    }
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule().fill(IOSTheme.subtleFill(scheme, contrast: contrast))
-                                )
-                                .overlay(
-                                    Capsule().strokeBorder(IOSTheme.controlBorder(scheme, contrast: contrast), lineWidth: 1)
-                                )
-                                .accessibilityElement(children: .combine)
                             }
+                            .accessibilityElement(children: .combine)
                         }
                     }
                 }
             }
         }
-        .padding(12)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(IOSTheme.elevated(scheme, contrast: contrast))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(IOSTheme.controlBorder(scheme, contrast: contrast), lineWidth: 1)
+                .strokeBorder(
+                    contrast == .increased
+                        ? IOSTheme.controlBorder(scheme, contrast: contrast)
+                        : IOSTheme.hairline(scheme, contrast: contrast),
+                    lineWidth: IOSTheme.hairlineWidth(contrast)
+                )
         )
     }
 
@@ -609,18 +667,20 @@ struct DaysAheadAndRainView: View {
         let hi = (temps.max() ?? 20) + 1
         let span = max(hi - lo, 1)
         let rainColor = IOSTheme.rain(scheme)
-        let bandColor = (scheme == .dark ? Color.white : Color.black).opacity(contrast == .increased ? 0.16 : 0.10)
+        let bandColor = (scheme == .dark ? Color.white : Color.black).opacity(contrast == .increased ? 0.18 : 0.10)
         let lineColor: Color = scheme == .dark ? .white : .black
 
         return Canvas { context, size in
             guard size.width > 4, size.height > 12, !points.isEmpty else { return }
             let n = max(points.count - 1, 1)
+            let minY: CGFloat = 6
+            let maxY: CGFloat = size.height - 6
             func px(_ i: Int) -> CGFloat {
                 points.count == 1 ? size.width / 2 : CGFloat(i) / CGFloat(n) * size.width
             }
             func py(_ temp: Double) -> CGFloat {
                 let norm = min(max((temp - lo) / span, 0), 1)
-                return size.height - 6 - CGFloat(norm) * (size.height - 12)
+                return maxY - CGFloat(norm) * (maxY - minY)
             }
 
             // Rain bars
@@ -630,9 +690,9 @@ struct DaysAheadAndRainView: View {
                 context.fill(Path(roundedRect: rect, cornerRadius: 1), with: .color(rainColor.opacity(0.45)))
             }
 
-            // Segmented spread ribbon (breaks across missing interior hours)
-            var upperRun: [CGPoint] = []
-            var lowerRun: [CGPoint] = []
+            // Segmented smooth monotone spread ribbon (breaks across missing interior hours)
+            var upperRun: [SplinePoint] = []
+            var lowerRun: [SplinePoint] = []
             func flushBand() {
                 defer {
                     upperRun.removeAll(keepingCapacity: true)
@@ -651,26 +711,43 @@ struct DaysAheadAndRainView: View {
                     }
                     return
                 }
+                let upperSegs = MonotoneSpline.segments(for: upperRun)
+                let lowerSegs = MonotoneSpline.reversed(MonotoneSpline.segments(for: lowerRun))
                 var band = Path()
-                band.move(to: upperRun[0])
-                for p in upperRun.dropFirst() { band.addLine(to: p) }
-                for p in lowerRun.reversed() { band.addLine(to: p) }
+                band.move(to: CGPoint(x: upperRun[0].x, y: upperRun[0].y))
+                for s in upperSegs {
+                    band.addCurve(
+                        to: CGPoint(x: s.end.x, y: min(max(s.end.y, minY), maxY)),
+                        control1: CGPoint(x: s.control1.x, y: min(max(s.control1.y, minY), maxY)),
+                        control2: CGPoint(x: s.control2.x, y: min(max(s.control2.y, minY), maxY))
+                    )
+                }
+                if let lastLow = lowerRun.last {
+                    band.addLine(to: CGPoint(x: lastLow.x, y: lastLow.y))
+                }
+                for s in lowerSegs {
+                    band.addCurve(
+                        to: CGPoint(x: s.end.x, y: min(max(s.end.y, minY), maxY)),
+                        control1: CGPoint(x: s.control1.x, y: min(max(s.control1.y, minY), maxY)),
+                        control2: CGPoint(x: s.control2.x, y: min(max(s.control2.y, minY), maxY))
+                    )
+                }
                 band.closeSubpath()
                 context.fill(band, with: .color(bandColor))
             }
 
             for (i, pt) in points.enumerated() {
                 if let mx = pt.tempMax, let mn = pt.tempMin, mx.isFinite, mn.isFinite {
-                    upperRun.append(CGPoint(x: px(i), y: py(mx)))
-                    lowerRun.append(CGPoint(x: px(i), y: py(mn)))
+                    upperRun.append(SplinePoint(x: Double(px(i)), y: Double(py(mx))))
+                    lowerRun.append(SplinePoint(x: Double(px(i)), y: Double(py(mn))))
                 } else {
                     flushBand()
                 }
             }
             flushBand()
 
-            // Segmented median line (breaks across missing interior hours, renders dot for 1-point runs)
-            var medianRun: [CGPoint] = []
+            // Segmented smooth monotone median curve
+            var medianRun: [SplinePoint] = []
             func flushMedian() {
                 defer { medianRun.removeAll(keepingCapacity: true) }
                 guard !medianRun.isEmpty else { return }
@@ -681,15 +758,22 @@ struct DaysAheadAndRainView: View {
                     )
                     return
                 }
+                let segs = MonotoneSpline.segments(for: medianRun)
                 var line = Path()
-                line.move(to: medianRun[0])
-                for p in medianRun.dropFirst() { line.addLine(to: p) }
+                line.move(to: CGPoint(x: medianRun[0].x, y: medianRun[0].y))
+                for s in segs {
+                    line.addCurve(
+                        to: CGPoint(x: s.end.x, y: min(max(s.end.y, minY), maxY)),
+                        control1: CGPoint(x: s.control1.x, y: min(max(s.control1.y, minY), maxY)),
+                        control2: CGPoint(x: s.control2.x, y: min(max(s.control2.y, minY), maxY))
+                    )
+                }
                 context.stroke(line, with: .color(lineColor), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
             }
 
             for (i, pt) in points.enumerated() {
                 if let med = pt.tempMedian, med.isFinite {
-                    medianRun.append(CGPoint(x: px(i), y: py(med)))
+                    medianRun.append(SplinePoint(x: Double(px(i)), y: Double(py(med))))
                 } else {
                     flushMedian()
                 }

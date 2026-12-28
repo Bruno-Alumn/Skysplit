@@ -13,11 +13,13 @@ struct HourlyMatrixView: View {
     let timeZone: TimeZone
     let scrubber: IOSScrubber
 
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         let columns = comparison.columns(stepHours: stepHours, timeZone: timeZone)
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             matrixHeader
             HourlyMatrixGridView(
                 modelIDs: comparison.modelIDs,
@@ -32,9 +34,10 @@ struct HourlyMatrixView: View {
 
     @ViewBuilder
     private var matrixHeader: some View {
-        let titleView = Text("Hourly Comparison · \(formatter.unitLabel(for: metric))")
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let titleView = Text("Hourly Comparison ·\u{00A0}\(formatter.unitLabel(for: metric))")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
@@ -54,7 +57,6 @@ struct HourlyMatrixView: View {
                     stepToggle
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .frame(minHeight: 36)
 
                 VStack(alignment: .leading, spacing: 6) {
                     titleView
@@ -82,23 +84,30 @@ private struct HourlyMatrixGridView: View {
     @ScaledMetric(relativeTo: .caption) private var scaledRowHeight: CGFloat = 33
 
     private var modelLabelWidth: CGFloat {
-        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 172 : (dynamicTypeSize.isAccessibilitySize ? 156 : 136)
+        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 176 : (dynamicTypeSize.isAccessibilitySize ? 158 : 136)
         return max(86, min(scaledLabelWidth, cap))
     }
     private var cellWidth: CGFloat {
-        let cap: CGFloat = dynamicTypeSize.isAccessibilitySize ? 98 : 84
-        return max(44, min(scaledCellWidth, cap))
+        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 108 : (dynamicTypeSize.isAccessibilitySize ? 98 : 84)
+        return max(45, min(scaledCellWidth, cap))
     }
     private var headerHeight: CGFloat {
-        min(scaledHeaderHeight, dynamicTypeSize.isAccessibilitySize ? 48 : 36)
+        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 58 : (dynamicTypeSize.isAccessibilitySize ? 50 : 36)
+        return max(22, min(scaledHeaderHeight, cap))
     }
     private var rowHeight: CGFloat {
-        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 66 : (dynamicTypeSize.isAccessibilitySize ? 58 : 48)
+        let cap: CGFloat = dynamicTypeSize >= .accessibility3 ? 70 : (dynamicTypeSize.isAccessibilitySize ? 60 : 48)
         return max(32, min(scaledRowHeight, cap))
     }
     private var visualCellHeight: CGFloat { max(28, rowHeight - 4) }
+    private var consensusSeparatorHeight: CGFloat { 5 }
 
     var body: some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
+        let hairlineColor = IOSTheme.hairline(scheme, contrast: contrast)
+        let hairlineHeight = IOSTheme.hairlineWidth(contrast)
+
         HStack(alignment: .top, spacing: 6) {
             // Pinned left model names column with clean gutter so "• M-France" never touches data cells
             VStack(alignment: .leading, spacing: 2) {
@@ -109,8 +118,13 @@ private struct HourlyMatrixGridView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.72)
+                    .minimumScaleFactor(0.68)
                     .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)
+                Rectangle()
+                    .fill(hairlineColor)
+                    .frame(width: modelLabelWidth, height: hairlineHeight)
+                    .padding(.vertical, (consensusSeparatorHeight - hairlineHeight) / 2)
+                    .accessibilityHidden(true)
                 ForEach(modelIDs, id: \.self) { id in
                     if let model = WeatherModel.named(id) {
                         let isFocused = scrubber.focusedModelID == id
@@ -126,7 +140,7 @@ private struct HourlyMatrixGridView: View {
                                     .font(.caption.weight(isFocused ? .semibold : .regular))
                                     .foregroundStyle(isFocused ? Color.primary : Color.primary.opacity(0.9))
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.72)
+                                    .minimumScaleFactor(0.68)
                             }
                             .padding(.trailing, 4)
                             .frame(width: modelLabelWidth, height: rowHeight, alignment: .leading)
@@ -154,8 +168,8 @@ private struct HourlyMatrixGridView: View {
                                     .font(.caption2.weight(isSelected ? .bold : .medium))
                                     .monospacedDigit()
                                     .lineLimit(1)
-                                    .minimumScaleFactor(0.75)
-                                    .foregroundStyle(isSelected ? IOSTheme.accent(scheme) : .secondary)
+                                    .minimumScaleFactor(0.68)
+                                    .foregroundStyle(isSelected ? accent : secondaryInk)
                                     .frame(width: cellWidth, height: headerHeight)
 
                                 // Consensus cell
@@ -164,6 +178,12 @@ private struct HourlyMatrixGridView: View {
                                     isConsensus: true,
                                     isHighlighted: isSelected
                                 )
+
+                                Rectangle()
+                                    .fill(hairlineColor)
+                                    .frame(width: cellWidth, height: hairlineHeight)
+                                    .padding(.vertical, (consensusSeparatorHeight - hairlineHeight) / 2)
+                                    .accessibilityHidden(true)
 
                                 // Per-model cells
                                 ForEach(modelIDs, id: \.self) { id in
@@ -176,7 +196,10 @@ private struct HourlyMatrixGridView: View {
                             }
                             .background(
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(isSelected ? IOSTheme.accent(scheme) : Color.clear, lineWidth: 1)
+                                    .strokeBorder(
+                                        isSelected ? accent : Color.clear,
+                                        lineWidth: contrast == .increased ? 1.5 : 1
+                                    )
                             )
                             .contentShape(Rectangle())
                         }
@@ -253,8 +276,8 @@ private struct HourlyMatrixGridView: View {
                 .font(.caption.weight(isConsensus || isHighlighted ? .semibold : .regular))
                 .monospacedDigit()
                 .lineLimit(1)
-                .minimumScaleFactor(0.78)
-                .foregroundStyle(safeValue == nil ? .secondary : .primary)
+                .minimumScaleFactor(0.70)
+                .foregroundStyle(safeValue == nil ? IOSTheme.secondaryInk(scheme, contrast: contrast) : .primary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))

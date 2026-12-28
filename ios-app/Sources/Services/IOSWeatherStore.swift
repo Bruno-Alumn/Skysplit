@@ -184,6 +184,7 @@ final class IOSWeatherStore: ObservableObject {
     private let demoNoAEMETKey: Bool
     private(set) var isDemoOffline = false
     private let demoAccuracyEmpty: Bool
+    private let demoExpandDayIndex: Int?
 
     private let preferences: Preferences
     private let cache: ForecastCache
@@ -237,7 +238,8 @@ final class IOSWeatherStore: ObservableObject {
         demoNoAEMETKey: Bool = false,
         demoAccuracyScrubIndex: Int? = nil,
         demoOffline: Bool = false,
-        demoAccuracyEmpty: Bool = false
+        demoAccuracyEmpty: Bool = false,
+        demoExpandDayIndex: Int? = nil
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
@@ -245,6 +247,7 @@ final class IOSWeatherStore: ObservableObject {
         self.demoAccuracyScrubIndex = isDemo ? demoAccuracyScrubIndex : nil
         self.isDemoOffline = isDemo && demoOffline
         self.demoAccuracyEmpty = isDemo && demoAccuracyEmpty
+        self.demoExpandDayIndex = isDemo ? demoExpandDayIndex : nil
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
@@ -1360,6 +1363,94 @@ final class IOSWeatherStore: ObservableObject {
         )
     }
 
+    /// Demo-only stress-test `ShareCardSnapshot` exercising long multi-word Spanish city name,
+    /// negative-to-positive double-digit temperatures (`−14.2°` to `+14°`), all 7 models,
+    /// rain callout, and wide model-split footer through the real `ShareCardSnapshot.build(...)` pipeline.
+    func buildStressShareCardSnapshot() -> ShareCardSnapshot {
+        let now = Date()
+        let stressCity = City(
+            id: 3110044,
+            name: "San Sebastián de los Reyes",
+            region: "Madrid",
+            country: "Spain",
+            countryCode: "ES",
+            latitude: 40.5556,
+            longitude: -3.6273,
+            timeZoneID: "Europe/Madrid"
+        )
+        let tz = stressCity.timeZone
+        let grid = TimeGrid.starting(at: now, hours: Self.horizonHours)
+        let baseStart = grid.start
+
+        // Deterministic 7-model winter-thaw stress scenario:
+        // Hour 0 sits around −12°C (models spanning −14.2°C to −9.4°C),
+        // warming smoothly across 48h to +14°C with rain across 6/7 models and a ~5.8°C split.
+        let specs: [(model: WeatherModel, startOffset: Double, rampBias: Double, phase: Double, rainScale: Double)] = [
+            (.ecmwf, -0.1, 0.2, 0.0, 1.0),
+            (.gfs, 2.5, 2.4, 0.25, 1.35),
+            (.icon, -2.3, -1.6, -0.2, 0.9),
+            (.meteoFrance, -0.9, -0.5, 0.12, 1.15),
+            (.metNorway, 0.8, 0.9, -0.1, 0.85),
+            (.gem, -1.6, -2.6, 0.35, 0.0),
+            (.aemet, 0.4, 0.6, -0.05, 1.1),
+        ]
+
+        var stressForecasts: [ModelForecast] = []
+        for spec in specs {
+            var pts: [ForecastPoint] = []
+            pts.reserveCapacity(Self.horizonHours)
+            for h in 0..<Self.horizonHours {
+                let t = baseStart.addingTimeInterval(Double(h) * secondsPerHour)
+                let progress = Double(h) / Double(max(Self.horizonHours - 1, 1))
+                // Smooth climb from -11.9°C at h=0 up to +13.6°C around h=38..44 with realistic diurnal wave
+                let baseCurve = -11.9 + 22.8 * progress + sin((Double(h) - 6.0) / 24.0 * 2.0 * .pi + spec.phase) * 3.1
+                let divergenceWeight = exp(-pow((Double(h) - 22.0) / 10.0, 2.0))
+                let temp = baseCurve + spec.startOffset * (1.0 - progress * 0.45) + spec.rampBias * divergenceWeight * 1.45
+                let wind = max(1.5, 5.4 + sin(Double(h) / 12.0 + spec.phase) * 2.5)
+                let gust = wind * 1.55 + 1.8
+                let precip: Double = (h >= 4 && h <= 9 && spec.rainScale > 0)
+                    ? max(0, (1.0 - abs(Double(h - 6)) * 0.24) * 2.4 * spec.rainScale)
+                    : 0.0
+                let clouds: Double = precip > 0.1 ? 88.0 : 42.0
+                let code: Int = precip >= 1.5 ? 63 : (precip >= 0.2 ? 71 : 2)
+                pts.append(ForecastPoint(
+                    time: t,
+                    temperature: temp,
+                    apparentTemperature: temp - 2.2,
+                    dewPoint: temp - 3.5,
+                    humidity: precip > 0.1 ? 86.0 : 62.0,
+                    surfacePressure: 1011.0,
+                    uvIndex: 2.0,
+                    windSpeed: wind,
+                    windGusts: gust,
+                    windDirection: 280.0,
+                    precipitation: precip,
+                    precipitationProbability: precip > 0.1 ? 80.0 : 15.0,
+                    cloudCover: clouds,
+                    weatherCode: code
+                ))
+            }
+            stressForecasts.append(ModelForecast(modelID: spec.model.id, fetchedAt: now, points: pts))
+        }
+
+        let stressComparison = Comparison(forecasts: stressForecasts, grid: grid)
+        let stressSummary = ConsensusSummary(comparison: stressComparison, isDaylight: true)
+        let stressSplit = ConsensusEngine.biggestSplit(in: stressComparison, metric: .temperature)
+        let stressLabels = TimeLabels(timeZone: tz, clockFormat: .h24)
+
+        return ShareCardSnapshot.build(
+            city: stressCity,
+            comparison: stressComparison,
+            summary: stressSummary,
+            metric: .temperature,
+            formatter: UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa),
+            timeLabels: stressLabels,
+            selectedDayTitle: nil,
+            biggestSplit: stressSplit,
+            updatedAt: now
+        )
+    }
+
     func shareSummaryText() -> String {
         guard let city, let summary, let temp = summary.temperature else {
             return "Skysplit Multi-Model Weather"
@@ -1622,6 +1713,9 @@ final class IOSWeatherStore: ObservableObject {
         seedDemoAccuracy(now: now)
 
         rebuild()
+        if let expandIdx = demoExpandDayIndex, days.indices.contains(expandIdx) {
+            expandedDayIndex = expandIdx
+        }
     }
 
     private func seedDemoAccuracy(now: Date) {
@@ -1653,10 +1747,10 @@ final class IOSWeatherStore: ObservableObject {
 
     private static func makeDemoAccuracyHistory(now: Date) -> AccuracyHistory {
         let models: [(id: String, temperature: Double, warm: Double, misses: Int, alarms: Int, wind: Double, windy: Double)] = [
-            ("ecmwf_ifs025", 0.7, 0.1, 0, 1, 0.8, 0.2),
-            ("icon_seamless", 0.9, -0.7, 1, 0, 0.9, 0.1),
-            ("metno", 1.0, 0.0, 1, 1, 1.1, -0.2),
-            ("meteofrance_seamless", 1.1, 0.2, 1, 1, 1.0, 0.3),
+            ("ecmwf_ifs025", 0.55, 0.1, 0, 1, 0.65, 0.2),
+            ("icon_seamless", 0.95, -0.7, 1, 0, 0.95, 0.1),
+            ("metno", 1.05, 0.0, 1, 1, 1.1, -0.2),
+            ("meteofrance_seamless", 1.15, 0.2, 1, 1, 1.05, 0.3),
             ("gfs_seamless", 1.35, 0.9, 0, 3, 1.6, 1.3),
         ]
         let today = AccuracyEngine.day(of: now)

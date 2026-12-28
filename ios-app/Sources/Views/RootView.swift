@@ -16,6 +16,7 @@ struct RootView: View {
     var initialCityQuery: String = ""
     var initialDemoScrollTarget: String? = nil
     var initialDemoShareCard: Bool = false
+    var initialDemoShareStress: Bool = false
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -98,14 +99,19 @@ struct RootView: View {
     }
 
     /// Demo-only full-bleed preview of the rendered `@2x` (`1200×1400`) PNG Share Card `UIImage`.
+    /// Also writes the exact rendered PNG to `FileManager.default.temporaryDirectory/demo-share-card.png`
+    /// so Simulator verification scripts can inspect the raw exported `1200×1400` PNG pixels directly.
     private var demoShareCardPreview: some View {
         let backdrop = scheme == .dark ? Color(hex: 0x0B0D11) : Color(hex: 0xEDEFF3)
         let cardBorder = contrast == .increased
             ? IOSTheme.controlBorder(scheme, contrast: contrast)
             : (scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10))
+        let snapshot: ShareCardSnapshot? = initialDemoShareStress
+            ? store.buildStressShareCardSnapshot()
+            : store.buildShareCardSnapshot()
         return ZStack {
             backdrop.ignoresSafeArea()
-            if let snapshot = store.buildShareCardSnapshot() {
+            if let snapshot {
                 let image = IOSShareCardRenderer.renderImage(snapshot, isDark: scheme == .dark)
                 Image(uiImage: image)
                     .resizable()
@@ -120,6 +126,12 @@ struct RootView: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 16)
                     .accessibilityLabel("Skysplit forecast share card preview for \(snapshot.cityName)")
+                    .task(id: "\(scheme == .dark ? "dark" : "light")-\(initialDemoShareStress ? "stress" : "std")") {
+                        if let png = image.pngData() {
+                            let url = FileManager.default.temporaryDirectory.appendingPathComponent("demo-share-card.png")
+                            try? png.write(to: url, options: .atomic)
+                        }
+                    }
             } else {
                 ProgressView()
             }
