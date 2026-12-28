@@ -1117,6 +1117,44 @@ final class WeatherStore: ObservableObject {
         }
     }
 
+    /// Seeds a complete deterministic offline forecast & city-list fixture for `--hero-stress-demo` snapshots.
+    func seedDemoStressForecast(
+        city: City,
+        savedCities: [City],
+        located: City?,
+        glances: [Int: CityGlance],
+        forecasts demoForecasts: [ModelForecast],
+        now: Date
+    ) {
+        refreshTask?.cancel()
+        aemetTask?.cancel()
+        airQualityTask?.cancel()
+        warningsTask?.cancel()
+        accuracyTask?.cancel()
+        isRefreshing = false
+        isOffline = false
+        followsLocation = false
+        if let located {
+            preferences.locatedCity = located
+        }
+        cities = savedCities
+        preferences.cities = savedCities
+        self.city = city
+        preferences.selectedCityID = city.id
+        aemetAPIKey = "demo-aemet-key"
+        forecasts = [:]
+        statuses = [:]
+        for forecast in demoForecasts {
+            forecasts[forecast.modelID] = forecast
+            statuses[forecast.modelID] = .loaded(fetchedAt: forecast.fetchedAt, isStale: false)
+        }
+        lastUpdated = now
+        for (id, glance) in glances {
+            cityGlances[id] = glance
+        }
+        rebuild(now: now)
+    }
+
     func searchCities(_ query: String) async -> Result<[City], FetchFailure> {
         do {
             return .success(try await service.searchCities(query, language: Self.language))

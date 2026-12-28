@@ -49,6 +49,8 @@ struct SnapshotOptions {
     var isShareCard = false
     /// Renders a deterministic stress-test PNG share card (long city name, negative/double-digit temps, rain + model split).
     var isShareStress = false
+    /// Seeds a deterministic offline top-of-feed stress fixture (long city `2 of 7`, sub-zero temps, advisory, rain approaching, split & outdoor window).
+    var hasHeroStressDemo = false
     /// Taller than the popover, to show what would need scrolling.
     var height: CGFloat?
     var isDark = false
@@ -101,6 +103,7 @@ struct SnapshotOptions {
         searchQuery = value(of: "--search")
         isShareCard = arguments.contains("--share-card")
         isShareStress = arguments.contains("--share-stress")
+        hasHeroStressDemo = arguments.contains("--hero-stress-demo")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
         isImperial = arguments.contains("--imperial")
@@ -213,7 +216,9 @@ enum Snapshot {
 
         Task {
             var failure: String?
-            if let name = options.cityName {
+            if options.hasHeroStressDemo {
+                seedHeroStressDemo(into: store)
+            } else if let name = options.cityName {
                 if case let .success(cities) = await store.searchCities(name), let city = cities.first {
                     if demo != nil {
                         let key = AccuracyStore.key(latitude: city.latitude, longitude: city.longitude)
@@ -232,7 +237,7 @@ enum Snapshot {
                 store.start()
             }
 
-            if failure == nil, await !waitForForecasts(store) {
+            if failure == nil, !options.hasHeroStressDemo, await !waitForForecasts(store) {
                 failure = "No forecast after 40 seconds."
             }
             if failure == nil {
@@ -557,6 +562,9 @@ enum Snapshot {
             }
             switch options.tab ?? .models {
             case .models:
+                if options.showPressureChart || options.hasPressureFrontDemo {
+                    return [.solarArc, .pressureChart]
+                }
                 return [
                     options.hasCitiesDemo ? .cityPagerNext : .headerRefresh,
                     .tabModels,
@@ -594,6 +602,8 @@ enum Snapshot {
             return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle, .accuracyTrendChart]
         case "lower", "models-lower":
             return [.dailyRowFirst, .dailyFocusChart, .rainStrips, .matrixStep, .matrixModelFirst, .matrixGrid]
+        case "solar", "atmosphere":
+            return [.solarArc, .pressureChart]
         case "sync":
             return [
                 .syncEnableToggle,
@@ -880,6 +890,185 @@ enum Snapshot {
             ),
         ]
         store.seedDemoCities([london, tokyo, zurich, rouen, orleans], glances: glances, located: located)
+    }
+
+    /// Deterministic offline top-of-feed stress fixture: `"San Sebastián de los Reyes"` as city `2 of 7`,
+    /// sub-zero hour-0 consensus (`−12°`, `−14.2° to −9.2°`), active Severe Advisory (`+1`),
+    /// Rain Approaching chip, negative-bound Biggest Split, and crisp Best Outdoor window.
+    private static func seedHeroStressDemo(into store: WeatherStore) {
+        let now = Date(timeIntervalSince1970: 1_798_444_800) // Mon Dec 28, 2026 08:00 UTC (09:00 CET)
+        let sanSebastian = City(
+            id: 3110044,
+            name: "San Sebastián de los Reyes",
+            region: "Community of Madrid",
+            country: "Spain",
+            countryCode: "ES",
+            latitude: 40.5564,
+            longitude: -3.6273,
+            timeZoneID: "Europe/Madrid"
+        )
+        let located = City.located(
+            latitude: 38.722,
+            longitude: -9.139,
+            name: "Lisbon",
+            region: "Lisbon",
+            country: "Portugal",
+            countryCode: "PT",
+            timeZoneID: "Europe/Lisbon"
+        )
+        let london = City(
+            id: 2643743, name: "London", region: "England", country: "United Kingdom",
+            countryCode: "GB", latitude: 51.5085, longitude: -0.1257, timeZoneID: "Europe/London"
+        )
+        let tokyo = City(
+            id: 1850147, name: "Tokyo", region: "Tokyo", country: "Japan",
+            countryCode: "JP", latitude: 35.6895, longitude: 139.6917, timeZoneID: "Asia/Tokyo"
+        )
+        let zurich = City(
+            id: 2657896, name: "Zurich", region: "Zurich", country: "Switzerland",
+            countryCode: "CH", latitude: 47.3667, longitude: 8.55, timeZoneID: "Europe/Zurich"
+        )
+        let rouen = City(
+            id: 2982652, name: "Rouen", region: "Normandy", country: "France",
+            countryCode: "FR", latitude: 49.4431, longitude: 1.0993, timeZoneID: "Europe/Paris"
+        )
+        let orleans = City(
+            id: 2989317, name: "Orléans", region: "Centre-Val de Loire", country: "France",
+            countryCode: "FR", latitude: 47.9029, longitude: 1.9093, timeZoneID: "Europe/Paris"
+        )
+        // 1 located + 6 saved = 7 switchable cities; San Sebastián de los Reyes is #2 of 7.
+        let savedCities = [sanSebastian, london, tokyo, zurich, rouen, orleans]
+
+        let models = WeatherModel.catalog
+        let baseOffsets: [Double] = [-2.2, -1.6, -0.7, 0.0, 0.9, 1.8, 2.8]
+        var demoForecasts: [ModelForecast] = []
+        demoForecasts.reserveCapacity(models.count)
+
+        for (mIdx, model) in models.enumerated() {
+            var points: [ForecastPoint] = []
+            points.reserveCapacity(168)
+            for h in 0..<168 {
+                let time = now.addingTimeInterval(Double(h) * 3600)
+                let isOutdoorWindow = (27...31).contains(h) // Tue 12:00–16:00 CET: dry, calm, high agreement
+                let temp: Double = {
+                    if h == 0 {
+                        // Exact hour-0 range: −14.2° to −9.2°, median −12.0°
+                        return -12.0 + baseOffsets[mIdx % baseOffsets.count]
+                    }
+                    let t = Double(h)
+                    // Smooth diurnal wave warming naturally from −12° morning into a sunny +6° Day 2 afternoon
+                    let wave = 0.5 - 0.5 * cos(t * .pi / 12.0)
+                    let trend = min(0.32 * t, 14.0)
+                    let base = -12.0 + 7.5 * wave + trend
+                    // Wide frontal divergence around Mon 22:00 (h=13), tightening smoothly into Tue afternoon (h=27..31)
+                    let splitPeak = (h >= 9 && h <= 17)
+                        ? Double(mIdx - 3) * 1.45 * sin(Double(h - 8) * .pi / 10.0)
+                        : 0.0
+                    let spreadScale: Double = {
+                        if (26...32).contains(h) { return 0.22 }
+                        if h == 25 || h == 33 { return 0.45 }
+                        return 0.75
+                    }()
+                    return base + baseOffsets[mIdx % baseOffsets.count] * spreadScale + splitPeak
+                }()
+                let rain: Double = {
+                    if isOutdoorWindow { return 0.0 }
+                    if (2...7).contains(h), mIdx < 5 {
+                        return 1.6 + Double(mIdx) * 0.25
+                    }
+                    return 0.0
+                }()
+                let wind: Double = isOutdoorWindow ? 2.4 : (5.8 + Double(mIdx % 3) * 1.1)
+                let gusts: Double = isOutdoorWindow ? 4.2 : wind * 1.7
+                let clouds: Double = isOutdoorWindow ? 18.0 : ((2...8).contains(h) ? 88.0 : 52.0)
+                let pressure = 1018.0 - 11.0 * sin(Double(h) * 0.09)
+                points.append(ForecastPoint(
+                    time: time,
+                    temperature: temp,
+                    apparentTemperature: temp - (isOutdoorWindow ? 0.5 : 3.2),
+                    dewPoint: temp - 4.0,
+                    humidity: isOutdoorWindow ? 52.0 : 84.0,
+                    surfacePressure: pressure,
+                    uvIndex: isOutdoorWindow ? 2.8 : 0.6,
+                    windSpeed: wind,
+                    windGusts: gusts,
+                    windDirection: 315,
+                    precipitation: rain,
+                    precipitationHours: 1,
+                    precipitationProbability: rain > 0 ? 80 : 10,
+                    cloudCover: clouds,
+                    weatherCode: rain > 0 ? 73 : (isOutdoorWindow ? 1 : 3)
+                ))
+            }
+            demoForecasts.append(ModelForecast(modelID: model.id, fetchedAt: now, points: points))
+        }
+
+        let glances: [Int: CityGlance] = [
+            located.id: CityGlance(
+                temperature: Envelope(median: 14.2, min: 13.5, max: 14.9, count: 6),
+                confidence: .high,
+                rainOutlook: RainAgreement(rainyModels: 0, totalModels: 6),
+                rainStart: nil,
+                symbolName: "sun.max.fill",
+                fetchedAt: now
+            ),
+            london.id: CityGlance(
+                temperature: Envelope(median: 6.4, min: 5.5, max: 7.4, count: 6),
+                confidence: .medium,
+                rainOutlook: RainAgreement(rainyModels: 4, totalModels: 6),
+                rainStart: now.addingTimeInterval(2 * 3600),
+                symbolName: "cloud.rain.fill",
+                fetchedAt: now
+            ),
+        ]
+
+        store.seedDemoStressForecast(
+            city: sanSebastian,
+            savedCities: savedCities,
+            located: located,
+            glances: glances,
+            forecasts: demoForecasts,
+            now: now
+        )
+        store.demoRainNowcast = RainNowcast(
+            start: now.addingTimeInterval(35 * 60),
+            minutesUntilStart: 35,
+            peakRateMmH: 2.6,
+            intensityTier: .moderate,
+            rainyModels: 5,
+            totalModels: 7,
+            source: .radarAndModels
+        )
+        let formatter = store.formatter
+        let coldRange = formatter.temperatureRange(min: -14.2, max: -9.2, decimals: 1)
+        store.demoAdvisories = [
+            WeatherAdvisory(
+                id: "demo:aemet:cold",
+                kind: .official,
+                severity: .extreme,
+                title: "Extreme Cold & Wind Chill Warning",
+                summary: "Sub-zero air \(coldRange) across Madrid sierra · Until 21:00",
+                description: "Official AEMET warning for severe sub-zero temperatures and brisk northerly gusts across the sierra and metropolitan north.",
+                source: "AEMET",
+                onset: now,
+                expires: now.addingTimeInterval(12 * 3600),
+                peakHourIndex: 0,
+                isOfficial: true
+            ),
+            WeatherAdvisory(
+                id: "demo:consensus:wind",
+                kind: .windGusts,
+                severity: .severe,
+                title: "Strong wind gusts",
+                summary: "Gusts up to 78 km/h around 15:00 · 6/7 models",
+                description: "Multi-model consensus indicates strong northerly gusts this afternoon.",
+                source: "Consensus",
+                onset: now.addingTimeInterval(4 * 3600),
+                expires: now.addingTimeInterval(9 * 3600),
+                peakHourIndex: 6,
+                isOfficial: false
+            ),
+        ]
     }
 
     /// - Returns: what went wrong, if anything.

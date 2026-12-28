@@ -19,6 +19,10 @@ struct AtmosphereSolarSection: View {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
     }
 
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+    }
+
     var body: some View {
         let count = comparison.consensus.count
         if count > 0, let city = store.city {
@@ -47,13 +51,20 @@ struct AtmosphereSolarSection: View {
                 latitude: city.latitude,
                 longitude: city.longitude
             )
-            let trend = ConsensusEngine.pressureTrend(in: comparison, at: index)
             let pressureHistory = store.demoPressureHistory ?? store.pressureHistory48h ?? ConsensusEngine.pressureHistory48h(in: comparison)
+            let demoPressurePoint = store.demoPressureHistory?.points.first(where: { $0.hourIndex == index })
+            let trend: PressureTrend? = {
+                if let delta = demoPressurePoint?.delta3hHpa {
+                    let direction: PressureTrendDirection = delta >= 1.0 ? .rising : (delta <= -1.0 ? .falling : .steady)
+                    return PressureTrend(direction: direction, deltaHpa: delta)
+                }
+                return ConsensusEngine.pressureTrend(in: comparison, at: index)
+            }()
             let actualTemp = consensus[.temperature]?.median
             let feelsLike = consensus.apparentTemperature ?? actualTemp
             let dewPoint = consensus.dewPoint
             let humidity = consensus.humidity
-            let pressure = consensus.surfacePressure
+            let pressure = demoPressurePoint?.medianHpa ?? consensus.surfacePressure
             let modelUV = consensus.uvIndex.map { solarDay.isDaylight ? $0 : 0.0 }
             let resolvedUV = modelUV ?? Solar.estimateUVIndex(
                 elevation: solarDay.currentElevation,
@@ -79,9 +90,9 @@ struct AtmosphereSolarSection: View {
                     SectionEyebrow("Atmosphere & solar")
                     Spacer(minLength: 6)
                     Text(contextLabel(isInspecting: isInspecting, hourDate: hourDate, solarDay: solarDay))
-                        .font(.system(size: 10, weight: .medium))
+                        .font(.system(size: 10, weight: isInspecting ? .semibold : .medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isInspecting ? Color.primary : secondaryInk)
                 }
 
                 // Solar Daylight Arc Canvas + Sunrise / Daylight / Sunset + Golden/Blue Hour & Moon Phase
@@ -221,7 +232,7 @@ struct AtmosphereSolarSection: View {
                 .monospacedDigit()
             Text(subtitle)
                 .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
@@ -264,7 +275,7 @@ struct AtmosphereSolarSection: View {
             Text(subtitle)
                 .font(.system(size: 10.5))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
@@ -334,7 +345,7 @@ struct AtmosphereSolarSection: View {
             Text(subtitle)
                 .font(.system(size: 10.5))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
                 .lineLimit(1)
         }
 
@@ -407,7 +418,7 @@ struct AtmosphereSolarSection: View {
             Text(subtitle)
                 .font(.system(size: 10.5))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
                 .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
@@ -541,7 +552,7 @@ struct AtmosphereSolarSection: View {
             .textCase(.uppercase)
             .font(.system(size: 9, weight: .semibold))
             .tracking(0.6)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
     }
 }
 
@@ -768,6 +779,10 @@ private struct SolarDaylightArcView: View {
         scheme == .dark ? Color(hex: 0xE6ECF5) : Color(hex: 0x2D3748)
     }
 
+    private var secondaryInk: Color {
+        contrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+    }
+
     var body: some View {
         let sunriseText = solarDay.sunrise.map(labels.time)
             ?? (solarDay.isPolarDay ? "All day" : "–")
@@ -870,7 +885,7 @@ private struct SolarDaylightArcView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Sunrise")
                         .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                     Text(sunriseText)
                         .font(.system(size: 11.5, weight: .semibold))
                         .monospacedDigit()
@@ -883,13 +898,13 @@ private struct SolarDaylightArcView: View {
                     Text(daylightSub)
                         .font(.system(size: 9.5))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 1) {
                     Text("Sunset")
                         .font(.system(size: 9.5))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                     Text(sunsetText)
                         .font(.system(size: 11.5, weight: .semibold))
                         .monospacedDigit()
@@ -907,7 +922,7 @@ private struct SolarDaylightArcView: View {
                             Text("Golden \(goldenText)")
                                 .font(.system(size: 9.5, weight: solarDay.activeLightPhase == .goldenHour ? .semibold : .regular))
                                 .monospacedDigit()
-                                .foregroundStyle(solarDay.activeLightPhase == .goldenHour ? .primary : .secondary)
+                                .foregroundStyle(solarDay.activeLightPhase == .goldenHour ? Color.primary : secondaryInk)
                                 .lineLimit(1)
                         }
                     }
@@ -919,7 +934,7 @@ private struct SolarDaylightArcView: View {
                             Text("Blue \(blueText)")
                                 .font(.system(size: 9.5, weight: solarDay.activeLightPhase == .blueHour ? .semibold : .regular))
                                 .monospacedDigit()
-                                .foregroundStyle(solarDay.activeLightPhase == .blueHour ? .primary : .secondary)
+                                .foregroundStyle(solarDay.activeLightPhase == .blueHour ? Color.primary : secondaryInk)
                                 .lineLimit(1)
                         }
                     }
@@ -931,7 +946,7 @@ private struct SolarDaylightArcView: View {
                     MoonPhaseCanvas(
                         phaseFraction: moonPhase.phaseFraction,
                         litColor: moonLitColor,
-                        ringColor: .secondary
+                        ringColor: secondaryInk
                     )
                     .frame(width: 13.5, height: 13.5)
 
@@ -943,7 +958,7 @@ private struct SolarDaylightArcView: View {
                         Text("\(moonPhase.illuminationPct)% lit")
                             .font(.system(size: 9))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .lineLimit(1)
                     }
                 }
@@ -952,7 +967,12 @@ private struct SolarDaylightArcView: View {
         }
         .focusable(true)
         .focused($isArcFocused)
-        .keyboardFocusRing(cornerRadius: Theme.controlRadius, inset: -2, isFocusedOverride: isArcFocused)
+        .keyboardFocusRing(
+            cornerRadius: Theme.controlRadius + 1,
+            inset: -4,
+            isFocusedOverride: isArcFocused,
+            demoTarget: .solarArc
+        )
         .onMoveCommand { direction in
             switch direction {
             case .left:
@@ -1450,13 +1470,34 @@ private struct BarometricPressureChartView: View {
                 return parts.joined(separator: ". ")
             }()
 
+            let activeIdx: Int = {
+                if let h = scrubber.hour {
+                    if let exact = points.firstIndex(where: { $0.hourIndex == h }) {
+                        return exact
+                    }
+                    if let nearest = points.indices.min(by: {
+                        abs(points[$0].hourIndex - h) < abs(points[$1].hourIndex - h)
+                    }) {
+                        return nearest
+                    }
+                }
+                return 0
+            }()
+            let activePoint = points[min(max(activeIdx, 0), points.count - 1)]
+            let isInspecting = scrubber.hour != nil
+            let pressureA11yValue = "\(labels.dayTime(activePoint.time)), \(formatter.pressure(activePoint.medianHpa))"
+            let headerTrailingText = isInspecting
+                ? "\(labels.dayTime(activePoint.time)) · \(formatter.pressure(activePoint.medianHpa))"
+                : "\(rangeText) · \(netText)"
+            let mutedInk: Color = contrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 6) {
                     Text("48 h pressure")
                         .textCase(.uppercase)
                         .font(.system(size: 9, weight: .semibold))
                         .tracking(0.6)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(mutedInk)
                         .accessibilityAddTraits(.isHeader)
                     if history.hasRapidDrop && history.frontMarkers.isEmpty {
                         Text("Storm front")
@@ -1464,28 +1505,12 @@ private struct BarometricPressureChartView: View {
                             .foregroundStyle(Theme.color(for: .low, scheme: scheme))
                     }
                     Spacer(minLength: 4)
-                    Text("\(rangeText) · \(netText)")
-                        .font(.system(size: 9.5))
+                    Text(headerTrailingText)
+                        .font(.system(size: 9.5, weight: isInspecting ? .semibold : .regular))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(isInspecting ? Color.primary : mutedInk)
                         .lineLimit(1)
                 }
-
-                let activeIdx: Int = {
-                    if let h = scrubber.hour {
-                        if let exact = points.firstIndex(where: { $0.hourIndex == h }) {
-                            return exact
-                        }
-                        if let nearest = points.indices.min(by: {
-                            abs(points[$0].hourIndex - h) < abs(points[$1].hourIndex - h)
-                        }) {
-                            return nearest
-                        }
-                    }
-                    return 0
-                }()
-                let activePoint = points[min(max(activeIdx, 0), points.count - 1)]
-                let pressureA11yValue = "\(labels.dayTime(activePoint.time)), \(formatter.pressure(activePoint.medianHpa))"
 
                 GeometryReader { proxy in
                     let clampedAxisW = min(axisW, max(proxy.size.width * 0.28, 28))
@@ -1563,7 +1588,12 @@ private struct BarometricPressureChartView: View {
                 .frame(height: 80)
                 .focusable(true)
                 .focused($isPressureFocused)
-                .keyboardFocusRing(cornerRadius: Theme.controlRadius, inset: -2, isFocusedOverride: isPressureFocused)
+                .keyboardFocusRing(
+                    cornerRadius: Theme.controlRadius + 1,
+                    inset: -4,
+                    isFocusedOverride: isPressureFocused,
+                    demoTarget: .pressureChart
+                )
                 .onMoveCommand { direction in
                     switch direction {
                     case .left:

@@ -16,6 +16,10 @@ struct HeroCard: View {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
     }
 
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
+    }
+
     var body: some View {
         let hairline = Theme.border(scheme, contrast: effectiveContrast)
         let hairlineWidth: CGFloat = effectiveContrast == .increased ? 1 : 0.5
@@ -37,7 +41,7 @@ struct HeroCard: View {
                             Text(label)
                                 .font(.system(size: 10, weight: .medium))
                                 .monospacedDigit()
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryInk)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                                 .help("Accuracy-weighted consensus compared to standard equal-weight median")
@@ -55,7 +59,9 @@ struct HeroCard: View {
                         Text(range(of: temperature))
                             .font(.system(size: 11, weight: .medium))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -143,11 +149,11 @@ struct HeroCard: View {
         return scheme == .dark ? Color(hex: 0x9CA6B5) : Color(hex: 0x526074)
     }
 
-    /// "7 models · 0.9° to 8.4°"
+    /// "7 models · 0.9°–8.4°" or "7 models · −14.2° to −9.2°"
     private func range(of temperature: Envelope) -> String {
         let formatter = store.formatter
-        return "\(UnitFormatter.plural(temperature.count, "model")) · \(formatter.temperature(temperature.min, decimals: 1))"
-            + " to \(formatter.temperature(temperature.max, decimals: 1))"
+        let span = formatter.temperatureRange(min: temperature.min, max: temperature.max, decimals: 1)
+        return "\(UnitFormatter.plural(temperature.count, "model")) · \(span)"
     }
 
     private var heroAccessibilityLabel: String {
@@ -166,7 +172,7 @@ struct HeroCard: View {
     private var rainLine: some View {
         if let outlook = summary.rainOutlook {
             let expected = summary.isRainExpected
-            let tint = expected ? Theme.rain(scheme) : Color.secondary
+            let tint = expected ? Theme.rain(scheme) : secondaryInk
             HStack(spacing: 4) {
                 Image(systemName: expected ? "drop.fill" : "drop")
                     .font(.system(size: 9.5, weight: .semibold))
@@ -175,7 +181,7 @@ struct HeroCard: View {
                 Text(rainText(outlook))
                     .font(.system(size: 11, weight: expected ? .medium : .regular))
                     .monospacedDigit()
-                    .foregroundStyle(expected ? tint : .secondary)
+                    .foregroundStyle(expected ? tint : secondaryInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.82)
             }
@@ -311,7 +317,17 @@ private struct InsightCell<HeaderAccessory: View>: View {
     @ViewBuilder var headerAccessory: HeaderAccessory
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -320,7 +336,7 @@ private struct InsightCell<HeaderAccessory: View>: View {
                     .textCase(.uppercase)
                     .font(.system(size: 9.5, weight: .semibold))
                     .tracking(0.6)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 headerAccessory
@@ -355,7 +371,7 @@ private struct InsightCell<HeaderAccessory: View>: View {
             Text(detail)
                 .font(.system(size: 10.5))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
         }
         .lineLimit(1)
         .minimumScaleFactor(0.8)
@@ -463,6 +479,10 @@ private struct RainApproachingChip: View {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
     }
 
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
+    }
+
     var body: some View {
         let rainTint = Theme.rain(scheme)
         let countdown = ConsensusEngine.formatNowcastCountdown(
@@ -484,9 +504,10 @@ private struct RainApproachingChip: View {
                     Text(detail)
                         .font(.system(size: 10))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
                 }
                 .lineLimit(1)
+                .truncationMode(.tail)
                 Spacer(minLength: 4)
                 HStack(spacing: 2) {
                     Text("Radar")
@@ -554,6 +575,10 @@ private struct CustomOutdoorThresholdsPanel: View {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
     }
 
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
+    }
+
     private static let windLimitsKmh: [Double] = [15, 20, 25, 35, 50]
     private static let cloudLimitsPct: [Double] = [20, 40, 60, 80, 100]
     private static let tempBands: [(min: Double, max: Double)] = [
@@ -603,7 +628,7 @@ private struct CustomOutdoorThresholdsPanel: View {
                 ForEach(Array(Self.tempBands.enumerated()), id: \.offset) { idx, band in
                     let label = (band.min <= -14 && band.max >= 39)
                         ? "Any"
-                        : "\(tempLimit(band.min))–\(tempLimit(band.max))"
+                        : store.formatter.temperatureRange(min: band.min, max: band.max)
                     let spoken = (band.min <= -14 && band.max >= 39)
                         ? "Temperature range Any"
                         : "Temperature range \(tempLimit(band.min)) to \(tempLimit(band.max)) \(store.temperatureUnit.spokenName)"

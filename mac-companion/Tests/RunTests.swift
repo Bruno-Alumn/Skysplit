@@ -1634,6 +1634,38 @@ enum RunTests {
             expectEqual(fahrenheit.delta(5, metric: .temperature), "9.0°")
         }
 
+        test("temperatureRange avoids dash collisions whenever either bound is negative") {
+            let celsius = UnitFormatter(temperature: .celsius, wind: .kmh)
+            let fahrenheit = UnitFormatter(temperature: .fahrenheit, wind: .mph)
+
+            // Both positive -> compact en-dash
+            expectEqual(celsius.temperatureRange(min: 0.9, max: 8.4, decimals: 1), "0.9°–8.4°")
+            expectEqual(celsius.temperatureRange(min: 5, max: 25), "5°–25°")
+            expectEqual(celsius.temperatureRange(min: 0, max: 12), "0°–12°")
+
+            // Both negative -> " to " with real minus signs (no –− or −− collision)
+            expectEqual(celsius.temperatureRange(min: -14.2, max: -9.2, decimals: 1), "−14.2° to −9.2°")
+            expectEqual(celsius.temperatureRange(min: -15, max: -5), "−15° to −5°")
+
+            // Crossing zero or either bound negative -> " to "
+            expectEqual(celsius.temperatureRange(min: -4, max: 6), "−4° to 6°")
+            expectEqual(celsius.temperatureRange(min: -4.0, max: 6.0, decimals: 1), "−4.0° to 6.0°")
+            expectEqual(celsius.temperatureRange(min: 2, max: -4), "2° to −4°")
+
+            // Rounding to zero avoids spurious negative phrasing
+            expectEqual(celsius.temperatureRange(min: -0.04, max: 5.0, decimals: 1), "0.0°–5.0°")
+            expectEqual(celsius.temperatureRange(min: -0.06, max: 5.0, decimals: 1), "−0.1° to 5.0°")
+
+            // Fahrenheit conversion determines negativity in the displayed unit
+            expectEqual(fahrenheit.temperatureRange(min: -5, max: 15), "23°–59°")
+            expectEqual(fahrenheit.temperatureRange(min: -20, max: -10), "−4° to 14°")
+            expectEqual(fahrenheit.temperatureRange(min: -30, max: -20), "−22° to −4°")
+
+            // Non-finite inputs fail safely
+            expectEqual(celsius.temperatureRange(min: .nan, max: 5), "–")
+            expectEqual(celsius.temperatureRange(min: -5, max: .infinity), "–")
+        }
+
         test("matrix cells are bare numbers") {
             let formatter = UnitFormatter(temperature: .fahrenheit, wind: .kmh)
             expectEqual(formatter.compact(-5, metric: .temperature), "23")

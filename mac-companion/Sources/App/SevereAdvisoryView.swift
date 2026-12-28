@@ -24,6 +24,10 @@ struct SevereAdvisoryStrip: View {
         displayAccessibility?.reduceTransparency ?? reduceTransparency
     }
 
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+    }
+
     var body: some View {
         if let primary = advisories.first {
             let accent = accentColor(for: primary.severity)
@@ -51,17 +55,20 @@ struct SevereAdvisoryStrip: View {
                                     .font(.system(size: 11.5, weight: .semibold))
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
+                                    .truncationMode(.tail)
 
                                 sourceTag(
                                     primary.isOfficial ? primary.source : "Consensus",
                                     accent: accent
                                 )
+                                .fixedSize()
 
                                 if extraCount > 0 {
                                     Text("+\(extraCount)")
                                         .font(.system(size: 10, weight: .semibold))
                                         .monospacedDigit()
                                         .foregroundStyle(accent)
+                                        .fixedSize()
                                 }
                             }
                             let split = splitSummaryAndExpiry(primary)
@@ -69,17 +76,17 @@ struct SevereAdvisoryStrip: View {
                                 Text(split.body)
                                     .font(.system(size: 10.5))
                                     .monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(secondaryInk)
                                     .lineLimit(isExpanded ? 3 : 1)
                                     .truncationMode(.tail)
                                 if let expiryToken = split.expiry, !isExpanded {
                                     Text("·")
                                         .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(secondaryInk)
                                     Text(expiryToken)
                                         .font(.system(size: 10.5, weight: .medium))
                                         .monospacedDigit()
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(secondaryInk)
                                         .fixedSize(horizontal: true, vertical: false)
                                         .layoutPriority(1)
                                 }
@@ -148,18 +155,20 @@ struct SevereAdvisoryStrip: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.primary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     sourceTag(advisory.isOfficial ? advisory.source : "Consensus", accent: accent)
+                        .fixedSize()
                 }
                 Text(advisory.summary)
                     .font(.system(size: 10))
                     .monospacedDigit()
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let desc = advisory.description, !desc.isEmpty {
                 Text(desc)
                     .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -168,7 +177,7 @@ struct SevereAdvisoryStrip: View {
                     Text("Until \(timeLabels.dayTime(expires))")
                         .font(.system(size: 10))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .accessibilityLabel("\(advisory.severity.label), until \(timeLabels.dayTime(expires))")
                 }
                 Spacer(minLength: 4)

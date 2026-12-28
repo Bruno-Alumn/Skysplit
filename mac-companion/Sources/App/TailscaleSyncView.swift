@@ -169,10 +169,10 @@ struct TailscaleSyncView: View {
                     HStack(spacing: 6) {
                         Text("Home Assistant & Mesh")
                             .font(.system(size: 12, weight: .medium))
-                        if service.isEnabled {
+                        if let meshStatus = meshStatusText {
                             Text("·")
                                 .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.6) : Color.secondary.opacity(0.75))
-                            Text(meshStatusText)
+                            Text(meshStatus)
                                 .font(.system(size: 11.5))
                                 .monospacedDigit()
                                 .foregroundStyle(secondaryTint)
@@ -251,13 +251,9 @@ struct TailscaleSyncView: View {
         }
     }
 
-    private var meshStatusText: String {
-        guard service.isEnabled else { return "Off" }
-        if service.accuracyMeshCityCount > 0 {
-            let count = service.accuracyMeshCityCount
-            return count == 1 ? "1 city" : "\(count) cities"
-        }
-        return "Active"
+    private var meshStatusText: String? {
+        guard service.isEnabled, service.accuracyMeshCityCount > 0 else { return nil }
+        return UnitFormatter.plural(service.accuracyMeshCityCount, "city", "cities")
     }
 
     private var homeAssistantStatus: some View {
@@ -297,16 +293,16 @@ struct TailscaleSyncView: View {
 
     private func homeAssistantCaption(now: Date) -> String {
         if !service.isEnabled {
-            return "Turn on sync to merge accuracy and enable the local API"
+            return "Turn on sync to merge accuracy and start the local API"
         }
         if case let .failed(reason) = service.homeAssistantListener {
-            return "Home Assistant API error: \(reason)"
+            return reason
         }
         if let lastMesh = service.lastAccuracyMeshSync {
             let age = TailscaleSyncService.relativeAge(lastMesh, now: now)
-            return "Accuracy mesh merged \(age) · Read-only local GET API"
+            return "Accuracy merged \(age) · Read-only GET, no secrets"
         }
-        return "Read-only local GET API · Accuracy history merges automatically"
+        return "Read-only GET, no secrets · Merges accuracy with peers"
     }
 
     // MARK: - Section 2: Security & API Keys
@@ -389,7 +385,7 @@ struct TailscaleSyncView: View {
 
                     HStack(spacing: 6) {
                         secretField(
-                            "Paste AEMET API key for Spain 1 h model",
+                            "Paste AEMET OpenData key for Spain 1 h model",
                             accessibilityLabel: "AEMET API key",
                             targetName: "AEMET API key",
                             text: $keyDraft,
@@ -459,8 +455,8 @@ struct TailscaleSyncView: View {
             return "Save to clear passphrase — remove it on other devices too"
         }
         return service.passphrase.isEmpty && !hasUnsavedPassphrase
-            ? "Optional on Tailscale · only needed over local Wi-Fi"
-            : "Use the same passphrase in Skysplit on every device"
+            ? "Only needed on local Wi-Fi — tailnet traffic uses WireGuard"
+            : "Enter the same passphrase on your other devices"
     }
 
     private func copyPassphrase() {
@@ -494,15 +490,15 @@ struct TailscaleSyncView: View {
 
     private var keysNote: String {
         if !service.syncsAPIKeys {
-            return "Used locally on this Mac only"
+            return "Stored on this Mac only"
         }
         if !service.passphrase.isEmpty {
-            return "Encrypted with your passphrase across synced devices"
+            return "Encrypted with your passphrase across peers"
         }
         if service.localAddress != nil {
-            return "Protected by Tailscale WireGuard for verified peers"
+            return "Shared over Tailscale WireGuard with verified peers"
         }
-        return "Connect Tailscale or set a passphrase to share keys"
+        return "Connect Tailscale or set a passphrase to share"
     }
 
     // MARK: - Section 3: Devices

@@ -866,7 +866,11 @@ struct ChartScrubLayer: View {
         var rule = Path()
         rule.move(to: CGPoint(x: x, y: geometry.plot.minY))
         rule.addLine(to: CGPoint(x: x, y: geometry.plot.maxY))
-        context.stroke(rule, with: .color(.primary.opacity(0.5)), lineWidth: 1)
+        context.stroke(
+            rule,
+            with: .color(.primary.opacity(data.contrast == .increased ? 0.72 : 0.50)),
+            lineWidth: data.contrast == .increased ? 1.25 : 1.0
+        )
 
         let halo = Theme.canvasHalo(data.scheme)
         if let focusedID = data.focusedModelID,
@@ -959,11 +963,12 @@ private struct ChartTooltip: View {
                 let deltaText = ConsensusEngine.modelDelta(
                     in: data.comparison, modelID: model.id, metric: data.metric, at: hour
                 ).map { data.formatter.signedDelta($0, metric: data.metric) }
+                let mutedTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : .secondary
                 row(
                     model.shortName,
                     value(of: model),
                     delta: data.models.count >= 2 ? deltaText : nil,
-                    deltaTint: isFocused ? model.color(data.scheme) : .secondary,
+                    deltaTint: isFocused ? model.color(data.scheme) : mutedTint,
                     isStrong: isFocused
                 ) {
                     Circle().fill(model.color(data.scheme))
@@ -1065,9 +1070,10 @@ private struct ChartTooltip: View {
         isStrong: Bool = false,
         @ViewBuilder marker: () -> Marker
     ) -> some View {
-        HStack(spacing: 4) {
+        let mutedInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : .secondary
+        return HStack(spacing: 4) {
             marker().frame(width: 7, height: 7)
-            Text(name).foregroundStyle(isStrong ? .primary : .secondary)
+            Text(name).foregroundStyle(isStrong ? .primary : mutedInk)
             Spacer(minLength: 4)
             Text(value ?? "–").fontWeight(isStrong ? .semibold : .regular)
             if let delta {

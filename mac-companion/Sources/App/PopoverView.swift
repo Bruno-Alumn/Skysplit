@@ -346,6 +346,7 @@ private struct HeaderBar: View {
                         Image(systemName: store.city?.isCurrentLocation == true ? "location.fill" : "mappin.and.ellipse")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.85) : Color.secondary)
+                            .fixedSize()
                         Text(store.city?.name ?? "")
                             .font(.system(size: 14, weight: .semibold))
                             .lineLimit(1)
@@ -353,6 +354,8 @@ private struct HeaderBar: View {
                     }
                 }
                 .menuStyle(.borderlessButton)
+                .frame(minWidth: 0, alignment: .leading)
+                .layoutPriority(0)
                 .keyboardFocusRing(cornerRadius: Theme.controlRadius, inset: -2, demoTarget: .headerCityMenu)
                 .help("Choose a city (⌘K, ⌘0–⌘9, ⌘[ / ⌘] or [ / ])")
                 .accessibilityLabel(cityMenuAccessibilityLabel(switchable: switchable, activeIndex: activeIdx))
@@ -366,9 +369,10 @@ private struct HeaderBar: View {
                         onNext: { store.stepCity(by: 1) }
                     )
                     .fixedSize()
+                    .layoutPriority(1)
                 }
             }
-            .frame(maxWidth: 238, alignment: .leading)
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
 
             Spacer(minLength: 4)
 

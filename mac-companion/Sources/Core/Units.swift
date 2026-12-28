@@ -210,6 +210,18 @@ struct UnitFormatter: Equatable, Sendable {
         return Self.fixed(temperature.convert(celsius), decimals) + "°"
     }
 
+    /// Formatted temperature range (`"0.9°–8.4°"`, `"−14.2° to −9.2°"`, `"−4° to 6°"`).
+    /// Uses `" to "` whenever either formatted bound is negative so a range dash never collides with a minus sign.
+    func temperatureRange(min: Double, max: Double, decimals: Int = 0) -> String {
+        guard min.isFinite, max.isFinite else { return "–" }
+        let lo = temperature(min, decimals: decimals)
+        let hi = temperature(max, decimals: decimals)
+        if lo.hasPrefix("−") || hi.hasPrefix("−") {
+            return "\(lo) to \(hi)"
+        }
+        return "\(lo)–\(hi)"
+    }
+
     /// "±0.8°": half the gap between the coldest and the warmest model.
     func halfSpread(_ envelope: Envelope) -> String {
         guard envelope.spread.isFinite else { return "±–" }

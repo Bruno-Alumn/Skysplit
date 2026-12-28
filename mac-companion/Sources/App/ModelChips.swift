@@ -9,8 +9,18 @@ struct ModelChips: View {
     var openSync: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var focusedModelID: String?
     @State private var isAEMETNoticeHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+    }
 
     init(store: WeatherStore, openSync: @escaping () -> Void = {}) {
         self.store = store
@@ -76,9 +86,9 @@ struct ModelChips: View {
     /// Calm, borderless single-line instrument row matching iOS & Android Spain AEMET inline CTA.
     private func aemetNoticeRow(isInvalidKey: Bool) -> some View {
         let leadText = Text(isInvalidKey ? "AEMET key rejected " : "AEMET 1 h Spain model ")
-            .foregroundColor(.secondary)
+            .foregroundColor(secondaryInk)
         let sepText = Text("· ")
-            .foregroundColor(Color.secondary.opacity(0.6))
+            .foregroundColor(effectiveContrast == .increased ? Color.primary.opacity(0.65) : Color.secondary.opacity(0.6))
         let actionText = Text(isInvalidKey ? "Fix key…" : "Set key…")
             .fontWeight(.semibold)
             .foregroundColor(Theme.accent(scheme))
@@ -88,7 +98,7 @@ struct ModelChips: View {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Image(systemName: isInvalidKey ? "exclamationmark.triangle.fill" : "key.fill")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(isInvalidKey ? Theme.warning(scheme) : Color.secondary)
+                    .foregroundStyle(isInvalidKey ? Theme.warning(scheme) : secondaryInk)
                     .accessibilityHidden(true)
                 (leadText + sepText + actionText)
                     .font(.system(size: 11))
@@ -219,7 +229,17 @@ private struct ModelLegendItem: View {
     let onAction: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
+
+    private var secondaryInk: Color {
+        effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+    }
 
     var body: some View {
         Button(action: onAction) {
@@ -231,7 +251,7 @@ private struct ModelLegendItem: View {
                     .accessibilityHidden(true)
                 Text(model.shortName)
                     .font(.system(size: 11, weight: isFocused ? .semibold : .medium))
-                    .foregroundStyle(isOn ? .primary : .secondary)
+                    .foregroundStyle(isOn ? .primary : secondaryInk)
                 trailing
             }
             .lineLimit(1)
@@ -241,7 +261,7 @@ private struct ModelLegendItem: View {
                 RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                     .fill(itemFill)
             )
-            .opacity(isOn ? 1 : 0.62)
+            .opacity(isOn ? 1 : (effectiveContrast == .increased ? 0.78 : 0.62))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -299,7 +319,7 @@ private struct ModelLegendItem: View {
         case .needsKey:
             Image(systemName: "key.fill")
                 .font(.system(size: 9))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 9.5))
@@ -314,7 +334,7 @@ private struct ModelLegendItem: View {
                         .font(.system(size: 11))
                         .monospacedDigit()
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
             }
         }
     }
