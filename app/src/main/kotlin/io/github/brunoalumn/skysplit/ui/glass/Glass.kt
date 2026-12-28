@@ -60,6 +60,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -244,10 +245,95 @@ fun GlassPill(
 }
 
 private val BarPadding = 5.dp
-private val BaseBarHeight = 58.dp
 private val BaseRailWidth = 62.dp
 private val LensSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 420f)
 private val PressSpring = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f)
+
+internal data class GlassNavBarContainerMetrics(
+    val horizontalPaddingDp: Float,
+    val maxWidthDp: Float,
+)
+
+internal data class GlassNavBarMetrics(
+    val barHeightDp: Float,
+    val barPaddingDp: Float,
+    val tabHorizontalPaddingDp: Float,
+    val useBoundedFontSize: Boolean,
+    val boundedFontSizeSp: Float,
+    val boundedLineHeightSp: Float,
+    val useCompactFallbackStyle: Boolean,
+)
+
+/**
+ * Resolves outer horizontal padding and max capsule width for [GlassNavBar].
+ * Preserves exact 1.0x proportions while giving narrow phones and foldables extra horizontal
+ * breathing room at >= 1.5x accessibility font scales.
+ */
+internal fun resolveGlassNavBarContainerMetrics(
+    windowWidthDp: Float,
+    fontScale: Float,
+): GlassNavBarContainerMetrics {
+    val safeWidth = windowWidthDp.coerceAtLeast(240f)
+    val safeScale = fontScale.coerceAtLeast(1f)
+    if (safeScale < 1.5f) {
+        return GlassNavBarContainerMetrics(
+            horizontalPaddingDp = if (safeWidth < 340f) 12f else 24f,
+            maxWidthDp = 360f,
+        )
+    }
+    return GlassNavBarContainerMetrics(
+        horizontalPaddingDp = if (safeWidth < 380f) 8f else 12f,
+        maxWidthDp = 420f,
+    )
+}
+
+/**
+ * Resolves height, padding, and bounded label typography for [GlassNavBar].
+ * Keeps 1.0x–1.25x untouched and gently bounds the rendered label size at >= 1.25x–2.0x
+ * proportionally to each tab's width so "Models", "Radar", and "Accuracy" never clip or crowd
+ * the floating capsule on narrow phones while maintaining >= 48dp touch targets.
+ */
+internal fun resolveGlassNavBarMetrics(
+    barWidthDp: Float,
+    fontScale: Float,
+    tabCount: Int = 3,
+): GlassNavBarMetrics {
+    val safeScale = fontScale.coerceAtLeast(1f)
+    val safeTabs = tabCount.coerceAtLeast(1)
+    val barPaddingDp = 5f
+    val innerWidthDp = (barWidthDp - barPaddingDp * 2f).coerceAtLeast(1f)
+    val tabWidthDp = innerWidthDp / safeTabs
+
+    if (safeScale <= 1.25f) {
+        val compact = tabWidthDp < 104f
+        return GlassNavBarMetrics(
+            barHeightDp = (58f * safeScale).coerceAtLeast(58f),
+            barPaddingDp = barPaddingDp,
+            tabHorizontalPaddingDp = if (compact) 4f else 6f,
+            useBoundedFontSize = false,
+            boundedFontSizeSp = 14f,
+            boundedLineHeightSp = 20f,
+            useCompactFallbackStyle = compact,
+        )
+    }
+
+    val desiredEffectiveDp = 14f * safeScale
+    val maxEffectiveForTabDp = ((tabWidthDp - 28f) / 4.85f).coerceIn(13.5f, 18.5f)
+    val effectiveLabelDp = desiredEffectiveDp.coerceAtMost(maxEffectiveForTabDp)
+    val boundedSp = effectiveLabelDp / safeScale
+    val boundedLineHeightSp = (effectiveLabelDp * 1.25f) / safeScale
+    val barHeightDp = (58f + (effectiveLabelDp - 14f).coerceAtLeast(0f) * 3.0f).coerceIn(58f, 74f)
+
+    return GlassNavBarMetrics(
+        barHeightDp = barHeightDp,
+        barPaddingDp = barPaddingDp,
+        tabHorizontalPaddingDp = 8f,
+        useBoundedFontSize = true,
+        boundedFontSizeSp = boundedSp,
+        boundedLineHeightSp = boundedLineHeightSp,
+        useCompactFallbackStyle = false,
+    )
+}
 
 /**
  * Signature floating Liquid Glass 3-tab navigation bar (Models / Radar / Accuracy).
@@ -302,13 +388,18 @@ fun GlassNavBar(
         }
     }
 
-    val scaledHeight = BaseBarHeight * density.fontScale.coerceIn(1f, 1.55f)
     val edge = glassEdgeColor(colors, useLens)
 
     BoxWithConstraints(
-        modifier = modifier.height(scaledHeight),
+        modifier = modifier,
     ) {
-        val innerWidth = (maxWidth - BarPadding * 2).coerceAtLeast(1.dp)
+        val metrics = resolveGlassNavBarMetrics(
+            barWidthDp = maxWidth.value,
+            fontScale = density.fontScale,
+            tabCount = tabs.size,
+        )
+        val barPadding = metrics.barPaddingDp.dp
+        val innerWidth = (maxWidth - barPadding * 2).coerceAtLeast(1.dp)
         val tabWidth = innerWidth / tabs.size
         val tabWidthPx = with(density) { tabWidth.toPx() }
         val currentTabWidthPx by rememberUpdatedState(tabWidthPx)
@@ -323,7 +414,8 @@ fun GlassNavBar(
         }
 
         val interactiveModifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
+            .height(metrics.barHeightDp.dp)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -365,18 +457,20 @@ fun GlassNavBar(
         Box(modifier = interactiveModifier) {
             val activeLabelIndex = if (isDragging) nearestIndex else selectedIndex
 
-            val isCompactLabels = density.fontScale >= 1.5f || tabWidth < 104.dp
-            val tabTextStyle = if (isCompactLabels) {
-                MaterialTheme.typography.labelMedium
-            } else {
-                MaterialTheme.typography.titleSmall
+            val tabTextStyle = when {
+                metrics.useBoundedFontSize -> MaterialTheme.typography.titleSmall.copy(
+                    fontSize = metrics.boundedFontSizeSp.sp,
+                    lineHeight = metrics.boundedLineHeightSp.sp,
+                )
+                metrics.useCompactFallbackStyle -> MaterialTheme.typography.labelMedium
+                else -> MaterialTheme.typography.titleSmall
             }
-            val tabHorizontalPad = if (isCompactLabels) 2.dp else 6.dp
+            val tabHorizontalPad = metrics.tabHorizontalPaddingDp.dp
 
             val tabRow: @Composable (Modifier) -> Unit = { rowMod ->
                 Row(
                     modifier = rowMod
-                        .padding(BarPadding)
+                        .padding(barPadding)
                         .selectableGroup(),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -441,7 +535,7 @@ fun GlassNavBar(
                     )
                     Box(
                         modifier = Modifier
-                            .padding(BarPadding)
+                            .padding(barPadding)
                             .width(tabWidth)
                             .fillMaxHeight()
                             .graphicsLayer {
@@ -485,7 +579,7 @@ fun GlassNavBar(
                     // idle AGSL refraction/highlight ghost ring.
                     Box(
                         modifier = Modifier
-                            .padding(BarPadding)
+                            .padding(barPadding)
                             .width(tabWidth)
                             .fillMaxHeight()
                             .graphicsLayer {

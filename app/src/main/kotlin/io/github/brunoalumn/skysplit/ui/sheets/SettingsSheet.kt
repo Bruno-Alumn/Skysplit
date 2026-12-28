@@ -46,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
@@ -56,7 +57,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import io.github.brunoalumn.skysplit.BuildConfig
@@ -129,7 +132,7 @@ fun SettingsSheet(
 ) {
     val colors = LocalSkysplitColors.current
     val context = LocalContext.current
-    val useStackedFields = LocalDensity.current.fontScale >= 1.5f
+    val useStackedFields = shouldStackSheetAccessory(LocalDensity.current.fontScale)
     val settings = state.settings
     val syncState = state.syncState
     val updateState = state.updateState
@@ -495,23 +498,45 @@ fun SettingsSheet(
                                 )
                             }
                         }
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            HourStepperPill(
-                                label = "From",
-                                hour = settings.quietHoursStartHour,
-                                use24Hour = use24HourClock,
-                                onStep = onStepQuietStart,
-                            )
-                            HourStepperPill(
-                                label = "Until",
-                                hour = settings.quietHoursEndHour,
-                                use24Hour = use24HourClock,
-                                onStep = onStepQuietEnd,
-                            )
+                        if (useStackedFields) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HourStepperPill(
+                                    label = "From",
+                                    hour = settings.quietHoursStartHour,
+                                    use24Hour = use24HourClock,
+                                    onStep = onStepQuietStart,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                HourStepperPill(
+                                    label = "Until",
+                                    hour = settings.quietHoursEndHour,
+                                    use24Hour = use24HourClock,
+                                    onStep = onStepQuietEnd,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                HourStepperPill(
+                                    label = "From",
+                                    hour = settings.quietHoursStartHour,
+                                    use24Hour = use24HourClock,
+                                    onStep = onStepQuietStart,
+                                )
+                                HourStepperPill(
+                                    label = "Until",
+                                    hour = settings.quietHoursEndHour,
+                                    use24Hour = use24HourClock,
+                                    onStep = onStepQuietEnd,
+                                )
+                            }
                         }
                     }
                 }
@@ -606,31 +631,50 @@ fun SettingsSheet(
                                 color = colors.softInk,
                             )
                         } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = lastSyncSummary ?: "Ready to pair with your other devices",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.softInk,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 8.dp),
-                                )
-                                InlineActionTextButton(
-                                    label = if (copiedAddressNotice) "Copied IP" else "Copy IP",
-                                    onClick = {
-                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        if (clipboard != null) {
-                                            clipboard.setPrimaryClip(
-                                                ClipData.newPlainText("Skysplit Tailscale IP", localAddr),
-                                            )
-                                            copiedAddressNotice = true
-                                        }
-                                    },
-                                )
+                            val onCopyIp = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                if (clipboard != null) {
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText("Skysplit Tailscale IP", localAddr),
+                                    )
+                                    copiedAddressNotice = true
+                                }
+                            }
+                            if (useStackedFields) {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = lastSyncSummary ?: "Ready to pair with your other devices",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.softInk,
+                                    )
+                                    InlineActionTextButton(
+                                        label = if (copiedAddressNotice) "Copied IP" else "Copy IP",
+                                        onClick = onCopyIp,
+                                        horizontalPadding = 0.dp,
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = lastSyncSummary ?: "Ready to pair with your other devices",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.softInk,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(end = 8.dp),
+                                    )
+                                    InlineActionTextButton(
+                                        label = if (copiedAddressNotice) "Copied IP" else "Copy IP",
+                                        onClick = onCopyIp,
+                                    )
+                                }
                             }
                         }
                         if (syncState.isAccuracyMeshActive) {
@@ -716,18 +760,12 @@ fun SettingsSheet(
                                     if (idx > 0) {
                                         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                                     }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .sizeIn(minHeight = 52.dp)
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
+                                    if (useStackedFields) {
                                         Column(
                                             modifier = Modifier
-                                                .weight(1f)
-                                                .padding(end = 8.dp),
+                                                .fillMaxWidth()
+                                                .padding(vertical = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
                                         ) {
                                             Text(
                                                 text = peer.deviceName.ifBlank { peer.host },
@@ -741,13 +779,50 @@ fun SettingsSheet(
                                                     text = peer.host,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = colors.softInk,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
+                                            InlineActionTextButton(
+                                                label = "Add",
+                                                onClick = { actions.addSyncPeer(peer.host) },
+                                                horizontalPadding = 0.dp,
+                                            )
                                         }
-                                        InlineActionTextButton(
-                                            label = "Add",
-                                            onClick = { actions.addSyncPeer(peer.host) },
-                                        )
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .sizeIn(minHeight = 52.dp)
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 8.dp),
+                                            ) {
+                                                Text(
+                                                    text = peer.deviceName.ifBlank { peer.host },
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                    color = colors.ink,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                if (peer.deviceName.isNotBlank()) {
+                                                    Text(
+                                                        text = peer.host,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = colors.softInk,
+                                                    )
+                                                }
+                                            }
+                                            InlineActionTextButton(
+                                                label = "Add",
+                                                onClick = { actions.addSyncPeer(peer.host) },
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -773,6 +848,7 @@ fun SettingsSheet(
                                     SyncPeerRow(
                                         peer = peer,
                                         nowMillis = syncNowMillis,
+                                        useStackedActions = useStackedFields,
                                         onPing = onPingPeer,
                                         onRemove = onRemovePeer,
                                     )
@@ -993,35 +1069,55 @@ fun SettingsSheet(
                             )
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = if (tailscaleHost != null) {
-                                    "Add in Home Assistant's Skysplit integration"
-                                } else {
-                                    "Connect Tailscale for tailnet access (loopback active)"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.softInk,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(end = 8.dp),
-                            )
-                            InlineActionTextButton(
-                                label = if (copiedHaUrlNotice) "Copied URL" else "Copy URL",
-                                onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                    if (clipboard != null) {
-                                        clipboard.setPrimaryClip(
-                                            ClipData.newPlainText("Skysplit Home Assistant URL", haUrl),
-                                        )
-                                        copiedHaUrlNotice = true
-                                    }
-                                },
-                            )
+                        val onCopyHaUrl = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (clipboard != null) {
+                                clipboard.setPrimaryClip(
+                                    ClipData.newPlainText("Skysplit Home Assistant URL", haUrl),
+                                )
+                                copiedHaUrlNotice = true
+                            }
+                        }
+                        val haCaption = if (tailscaleHost != null) {
+                            "Add in Home Assistant's Skysplit integration"
+                        } else {
+                            "Connect Tailscale for tailnet access (loopback active)"
+                        }
+                        if (useStackedFields) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = haCaption,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.softInk,
+                                )
+                                InlineActionTextButton(
+                                    label = if (copiedHaUrlNotice) "Copied URL" else "Copy URL",
+                                    onClick = onCopyHaUrl,
+                                    horizontalPadding = 0.dp,
+                                )
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = haCaption,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.softInk,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                )
+                                InlineActionTextButton(
+                                    label = if (copiedHaUrlNotice) "Copied URL" else "Copy URL",
+                                    onClick = onCopyHaUrl,
+                                )
+                            }
                         }
                     }
                 }
@@ -1100,35 +1196,58 @@ fun SettingsSheet(
                                 fontWeight = if (syncState.hasAemetKey) FontWeight.Medium else FontWeight.Normal,
                             ),
                             color = statusTint,
-                            maxLines = 1,
+                            maxLines = if (useStackedFields) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
 
                 if (syncState.hasAemetKey && syncState.aemetApiKeyPreview.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = syncState.aemetApiKeyPreview,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.softInk,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
-                        )
-                        MinimalOutlineButton(
-                            label = "Clear",
-                            onClick = {
-                                actions.setAemetApiKey("")
-                                aemetFeedback = "Key cleared"
-                            },
-                        )
+                    if (useStackedFields) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = syncState.aemetApiKeyPreview,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.softInk,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            MinimalOutlineButton(
+                                label = "Clear key",
+                                onClick = {
+                                    actions.setAemetApiKey("")
+                                    aemetFeedback = "Key cleared"
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = syncState.aemetApiKeyPreview,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.softInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp),
+                            )
+                            MinimalOutlineButton(
+                                label = "Clear",
+                                onClick = {
+                                    actions.setAemetApiKey("")
+                                    aemetFeedback = "Key cleared"
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -1503,6 +1622,7 @@ private fun ModelFreshnessRow(
     nowMillis: Long,
 ) {
     val colors = LocalSkysplitColors.current
+    val isLargeFont = shouldStackSheetAccessory(LocalDensity.current.fontScale)
     val modelColor = colors.modelColor(entry.model)
     val statusColor = when (entry.status) {
         ModelFreshnessStatus.FRESH -> colors.positive
@@ -1559,7 +1679,7 @@ private fun ModelFreshnessRow(
             text = statusText,
             style = MaterialTheme.typography.labelSmall,
             color = statusColor,
-            maxLines = 2,
+            maxLines = if (isLargeFont) 3 else 2,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -1628,14 +1748,16 @@ private fun HourStepperPill(
     hour: Int,
     use24Hour: Boolean,
     onStep: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
-    val useStacked = LocalDensity.current.fontScale >= 1.5f
+    val useStacked = shouldStackSheetAccessory(LocalDensity.current.fontScale)
     val formattedHour = formatHourLabel(hour, use24Hour)
-    val controls: @Composable () -> Unit = {
+    val controls: @Composable (Boolean) -> Unit = { fillWidth ->
         Row(
+            modifier = if (fillWidth) Modifier.fillMaxWidth() else Modifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = if (fillWidth) Arrangement.SpaceBetween else Arrangement.spacedBy(4.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -1684,11 +1806,11 @@ private fun HourStepperPill(
 
     if (useStacked) {
         Column(
-            modifier = Modifier
+            modifier = modifier
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.wash)
                 .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -1697,11 +1819,11 @@ private fun HourStepperPill(
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.softInk,
             )
-            controls()
+            controls(true)
         }
     } else {
         Row(
-            modifier = Modifier
+            modifier = modifier
                 .clip(RoundedCornerShape(14.dp))
                 .background(colors.wash)
                 .border(1.dp, colors.hairline, RoundedCornerShape(14.dp))
@@ -1715,7 +1837,7 @@ private fun HourStepperPill(
                 color = colors.softInk,
                 modifier = Modifier.padding(start = 6.dp, end = 2.dp),
             )
-            controls()
+            controls(false)
         }
     }
 }
@@ -1799,21 +1921,24 @@ private fun InlineActionTextButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    contentColor: Color = LocalSkysplitColors.current.ink,
+    horizontalPadding: Dp = 8.dp,
 ) {
-    val colors = LocalSkysplitColors.current
     Box(
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = horizontalPadding),
+        contentAlignment = if (horizontalPadding == 0.dp) Alignment.CenterStart else Alignment.Center,
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = colors.ink,
+            color = contentColor,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = if (horizontalPadding == 0.dp) TextAlign.Start else TextAlign.Center,
         )
     }
 }
@@ -1823,6 +1948,7 @@ private fun InlineActionTextButton(
 private fun SyncPeerRow(
     peer: SyncPeer,
     nowMillis: Long,
+    useStackedActions: Boolean,
     onPing: () -> Unit,
     onRemove: () -> Unit,
 ) {
@@ -1841,15 +1967,10 @@ private fun SyncPeerRow(
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        if (useStackedActions) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 8.dp)
+                    .fillMaxWidth()
                     .semantics(mergeDescendants = true) {
                         contentDescription = status.contentDescription
                     },
@@ -1878,32 +1999,76 @@ private fun SyncPeerRow(
                         text = peer.host,
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.softInk,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                InlineActionTextButton(
-                    label = "Ping",
-                    onClick = onPing,
-                    modifier = Modifier.semantics {
-                        contentDescription = "Ping $peerDisplayName"
-                    },
-                )
-                Box(
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onRemove)
-                        .semantics { contentDescription = "Remove peer $peerDisplayName" },
-                    contentAlignment = Alignment.Center,
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = status.contentDescription
+                        },
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    CloseGlyph(
-                        color = colors.softInk,
-                        size = 16.dp,
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(statusColor),
+                        )
+                        Text(
+                            text = peerDisplayName,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = colors.ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (peer.deviceName.isNotBlank()) {
+                        Text(
+                            text = peer.host,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.softInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    InlineActionTextButton(
+                        label = "Ping",
+                        onClick = onPing,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Ping $peerDisplayName"
+                        },
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onRemove)
+                            .semantics { contentDescription = "Remove peer $peerDisplayName" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CloseGlyph(
+                            color = colors.softInk,
+                            size = 16.dp,
+                        )
+                    }
                 }
             }
         }
@@ -1933,6 +2098,32 @@ private fun SyncPeerRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.danger,
             )
+        }
+
+        if (useStackedActions) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                InlineActionTextButton(
+                    label = "Ping",
+                    onClick = onPing,
+                    horizontalPadding = 0.dp,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Ping $peerDisplayName"
+                    },
+                )
+                InlineActionTextButton(
+                    label = "Remove",
+                    onClick = onRemove,
+                    contentColor = colors.softInk,
+                    horizontalPadding = 0.dp,
+                    modifier = Modifier.semantics {
+                        contentDescription = "Remove peer $peerDisplayName"
+                    },
+                )
+            }
         }
     }
 }

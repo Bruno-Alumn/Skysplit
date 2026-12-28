@@ -330,10 +330,68 @@ internal fun MinimalSwitch(
     }
 }
 
+internal enum class SegmentedStripLayoutMode {
+    SINGLE_ROW,
+    TWO_COLUMN_GRID,
+    SINGLE_COLUMN_STACK,
+}
+
+/**
+ * Pure responsive layout resolver for [MinimalSegmentedStrip] that prevents mid-word wrapping
+ * and cramped cells across 320–701dp widths and 1.0x–2.0x font scales while preserving exact
+ * single-row geometry at 1.0x.
+ */
+internal fun resolveSegmentedStripLayout(
+    optionLabels: List<String>,
+    maxWidthDp: Float,
+    fontScale: Float,
+): SegmentedStripLayoutMode {
+    if (optionLabels.size <= 1) return SegmentedStripLayoutMode.SINGLE_ROW
+    val safeScale = fontScale.coerceIn(1f, 2.5f)
+    val safeWidth = maxWidthDp.coerceAtLeast(120f)
+    val maxChars = optionLabels.maxOfOrNull { it.length } ?: 1
+    val estimatedLongestLabelDp = (maxChars * 8.2f * safeScale) + 20f
+    val minPerOptionDp = maxOf(68f * safeScale, estimatedLongestLabelDp)
+
+    val perRowCellWidth = safeWidth / optionLabels.size
+    if (perRowCellWidth >= minPerOptionDp) {
+        return SegmentedStripLayoutMode.SINGLE_ROW
+    }
+    if (optionLabels.size == 2) {
+        val halfWidth = (safeWidth - 9f) / 2f
+        return if (halfWidth < estimatedLongestLabelDp * 0.92f) {
+            SegmentedStripLayoutMode.SINGLE_COLUMN_STACK
+        } else {
+            SegmentedStripLayoutMode.SINGLE_ROW
+        }
+    }
+    val twoColCellWidth = (safeWidth - 9f) / 2f
+    val pairedMaxChars = optionLabels.chunked(2)
+        .filter { it.size == 2 }
+        .flatten()
+        .maxOfOrNull { it.length } ?: maxChars
+    val pairedEstimatedDp = (pairedMaxChars * 8.2f * safeScale) + 20f
+    return if (twoColCellWidth < pairedEstimatedDp * 0.88f) {
+        SegmentedStripLayoutMode.SINGLE_COLUMN_STACK
+    } else {
+        SegmentedStripLayoutMode.TWO_COLUMN_GRID
+    }
+}
+
+/**
+ * Returns true when modal sheet accessory controls (e.g. Copy IP, Copy URL, Ping/Remove, Clear)
+ * should stack vertically beneath their text column to prevent squished copy or clipped hostnames.
+ */
+internal fun shouldStackSheetAccessory(
+    fontScale: Float,
+    availableWidthDp: Float = 411f,
+): Boolean = fontScale >= 1.5f || availableWidthDp < 340f
+
 /**
  * Calm minimalist segmented word strip with a 38dp visual track inside a >= 48dp touch row.
  * Uses a crisp elevated paper/strongWash thumb instead of heavy solid-black blocks.
- * Automatically wraps 3+ options into a clean 2-column grid on narrow screens or large font scales.
+ * Automatically wraps 3+ options into a clean 2-column grid (or single-column stack on extreme
+ * narrow widths + large font scales) so labels never wrap mid-word.
  */
 @Composable
 internal fun <T> MinimalSegmentedStrip(
@@ -349,10 +407,16 @@ internal fun <T> MinimalSegmentedStrip(
     val activeThumbBorder = if (colors.isDark) colors.strongLine else colors.hairline
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val minPerOption = 68.dp * density.fontScale.coerceIn(1f, 2f)
-        val useWrappedGrid = options.size >= 3 && (maxWidth / options.size) < minPerOption
+        val layoutMode = resolveSegmentedStripLayout(
+            optionLabels = options.map { it.second },
+            maxWidthDp = maxWidth.value,
+            fontScale = density.fontScale,
+        )
 
-        if (useWrappedGrid) {
+        if (layoutMode == SegmentedStripLayoutMode.TWO_COLUMN_GRID ||
+            layoutMode == SegmentedStripLayoutMode.SINGLE_COLUMN_STACK
+        ) {
+            val chunkSize = if (layoutMode == SegmentedStripLayoutMode.SINGLE_COLUMN_STACK) 1 else 2
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -364,7 +428,7 @@ internal fun <T> MinimalSegmentedStrip(
                     .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                options.chunked(2).forEach { rowItems ->
+                options.chunked(chunkSize).forEach { rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -592,12 +656,13 @@ internal fun MinimalOutlineButton(
     enabled: Boolean = true,
 ) {
     val colors = LocalSkysplitColors.current
+    val buttonShape = RoundedCornerShape(24.dp)
     Box(
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .clip(CircleShape)
-            .border(1.dp, colors.strongLine, CircleShape)
+            .clip(buttonShape)
+            .border(1.dp, colors.strongLine, buttonShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         contentAlignment = Alignment.Center,
@@ -606,6 +671,7 @@ internal fun MinimalOutlineButton(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = colors.ink,
+            textAlign = TextAlign.Center,
         )
     }
 }
@@ -618,11 +684,12 @@ internal fun MinimalPrimaryButton(
     enabled: Boolean = true,
 ) {
     val colors = LocalSkysplitColors.current
+    val buttonShape = RoundedCornerShape(24.dp)
     Box(
         modifier = modifier
             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
             .alpha(if (enabled) 1f else 0.45f)
-            .clip(CircleShape)
+            .clip(buttonShape)
             .background(colors.ink)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 20.dp, vertical = 12.dp),
@@ -632,6 +699,7 @@ internal fun MinimalPrimaryButton(
             text = label,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             color = colors.paper,
+            textAlign = TextAlign.Center,
         )
     }
 }

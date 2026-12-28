@@ -33,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,6 +47,27 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.models.KeyGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 
+/**
+ * Formats model provider and resolution caption cleanly across font scales.
+ * Preserves the single-line `Provider · Resolution` rhythm at < 1.5x and splits into two clean
+ * lines at >= 1.5x so a middot never dangles at the end of a wrapped provider line.
+ */
+internal fun formatModelMetadataLines(
+    provider: String,
+    resolutionLabel: String,
+    fontScale: Float,
+): List<String> {
+    val cleanProvider = provider.trim()
+    val cleanRes = resolutionLabel.trim()
+    if (cleanProvider.isEmpty()) return listOfNotNull(cleanRes.takeIf { it.isNotEmpty() })
+    if (cleanRes.isEmpty()) return listOf(cleanProvider)
+    return if (fontScale >= 1.5f) {
+        listOf(cleanProvider, cleanRes)
+    } else {
+        listOf("$cleanProvider · $cleanRes")
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelsSheet(
@@ -54,6 +76,8 @@ fun ModelsSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
+    val isLargeFont = shouldStackSheetAccessory(fontScale)
     val enabledModels = state.settings.enabledModels
     var showMinimumNotice by rememberSaveable { mutableStateOf(false) }
 
@@ -139,6 +163,7 @@ fun ModelsSheet(
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        itemVerticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
                                             text = model.displayName,
@@ -156,11 +181,24 @@ fun ModelsSheet(
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = "${model.provider} · ${model.resolutionLabel}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.softInk,
-                                    )
+                                    val metadataLines = remember(model.provider, model.resolutionLabel, fontScale) {
+                                        formatModelMetadataLines(
+                                            provider = model.provider,
+                                            resolutionLabel = model.resolutionLabel,
+                                            fontScale = fontScale,
+                                        )
+                                    }
+                                    metadataLines.forEachIndexed { lineIdx, line ->
+                                        Text(
+                                            text = line,
+                                            style = if (isLargeFont && lineIdx > 0) {
+                                                MaterialTheme.typography.labelSmall
+                                            } else {
+                                                MaterialTheme.typography.bodySmall
+                                            },
+                                            color = colors.softInk,
+                                        )
+                                    }
                                     if (aemetStatus != null) {
                                         val statusColor = when (aemetStatus.tone) {
                                             AemetRowTone.ACTIVE -> colors.positive
@@ -191,7 +229,7 @@ fun ModelsSheet(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 22.dp, bottom = 4.dp)
+                                        .padding(start = 22.dp, top = 2.dp, bottom = 6.dp)
                                         .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                         .clickable(role = Role.Button) {
                                             actions.openAemetSettings()
@@ -200,9 +238,12 @@ fun ModelsSheet(
                                             contentDescription = "Set AEMET API key in Settings"
                                         },
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 8.dp else 6.dp),
                                 ) {
-                                    KeyGlyph(color = colors.softInk, size = 13.dp)
+                                    KeyGlyph(
+                                        color = colors.softInk,
+                                        size = if (isLargeFont) 17.dp else 13.dp,
+                                    )
                                     Text(
                                         text = "Set AEMET key in Settings…",
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),

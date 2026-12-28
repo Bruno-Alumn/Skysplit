@@ -81,6 +81,7 @@ import io.github.brunoalumn.skysplit.ui.glass.GlassRail
 import io.github.brunoalumn.skysplit.ui.glass.LocalGlassBackdrop
 import io.github.brunoalumn.skysplit.ui.glass.captureGlassBackdrop
 import io.github.brunoalumn.skysplit.ui.glass.rememberOptionalGlassBackdrop
+import io.github.brunoalumn.skysplit.ui.glass.resolveGlassNavBarContainerMetrics
 import io.github.brunoalumn.skysplit.ui.models.ChevronDownGlyph
 import io.github.brunoalumn.skysplit.ui.models.LocationPinGlyph
 import io.github.brunoalumn.skysplit.ui.models.ModelsTab
@@ -231,7 +232,10 @@ fun SkysplitApp(
                         .padding(start = 10.dp),
                 )
             } else {
-                val navHorizontalPad = if (maxWidth < 340.dp || LocalDensity.current.fontScale >= 1.5f) 12.dp else 24.dp
+                val navContainer = resolveGlassNavBarContainerMetrics(
+                    windowWidthDp = maxWidth.value,
+                    fontScale = LocalDensity.current.fontScale,
+                )
                 GlassNavBar(
                     selectedTab = state.activeTab,
                     onSelectTab = onSelectTab,
@@ -239,8 +243,8 @@ fun SkysplitApp(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(horizontal = navHorizontalPad, vertical = 12.dp)
-                        .widthIn(max = 360.dp)
+                        .padding(horizontal = navContainer.horizontalPaddingDp.dp, vertical = 12.dp)
+                        .widthIn(max = navContainer.maxWidthDp.dp)
                         .fillMaxWidth(),
                 )
             }
