@@ -4,6 +4,16 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.14.0
+
+**Android, Mac, iOS/iPadOS & Home Assistant — Unified Tailscale Accuracy Mesh, Home Assistant Integration, Native iOS/iPadOS App & Craft Overhaul**
+- **Unified Tailscale Accuracy Mesh (Android ↔ macOS ↔ iOS/iPadOS):** pools 30-day verified model accuracy snapshots across every Skysplit device on your Tailscale tailnet using bounded CRDT merges (`SyncAccuracy` over `SKS1:`), improving local accuracy-weighted consensus automatically across all devices
+- **Home Assistant Integration (`:47836` local/tailnet API + HACS custom component):** serves live multi-model consensus, spread, advisories, rain nowcast, and per-city accuracy leaderboards over a hardened local/tailnet HTTP API with a dedicated `home-assistant/custom_components/skysplit` HACS integration
+- **Native iOS & iPadOS App (`ios-app/`):** full SwiftUI companion sharing `mac-companion/Sources/Core`, featuring iPad Split View, Models/Radar/Accuracy tabs, monotone cubic Hermite charts, Share Card PNG export, Tailscale Sync, and Home Assistant setup
+- **Bidirectional Linked Scrubbing across Main Chart, Solar Arc & 48 h Pressure Chart:** scrubbing any of the three charts updates all three in lockstep with live model readouts and a single unobtrusive reset control across Android, macOS, and iOS/iPadOS
+- **Cross-Platform UI, Accessibility & Reliability Craft:** unified 7-model & agreement design tokens across all 3 platforms, monotone cubic Hermite Accuracy trend scrubbing, 3-platform Share Cards with unit-aware `0°C`/`32°F` freezing hairlines, multi-vector Radar range-ring de-collision & borderless frosted attribution veils, narrow-screen `AX3–AX5`/`2.0×` adaptive `2×2` metric grids, scroll-aware 4-stop matrix/tab fades, Imperial `12h` stress polish, and broad weather/AEMET/widget/sync resilience hardening
+
+
 # Skysplit 2.13.0
 
 **Android & Mac app — Native AEMET Weather Model & Effortless Tailnet Sync**
