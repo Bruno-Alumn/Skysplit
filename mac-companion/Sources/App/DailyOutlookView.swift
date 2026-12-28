@@ -40,6 +40,8 @@ struct DailyOutlookSection: View {
                                 scale: scale,
                                 isExpanded: isExpanded,
                                 isChartFocused: isChartFocused,
+                                contrast: effectiveContrast,
+                                demoFocusTarget: index == 0 ? .dailyRowFirst : nil,
                                 formatter: store.formatter,
                                 labels: store.timeLabels
                             ) {
@@ -100,12 +102,17 @@ private struct DayRow: View {
     let scale: ClosedRange<Double>?
     let isExpanded: Bool
     let isChartFocused: Bool
+    let contrast: ColorSchemeContrast
+    var demoFocusTarget: FocusDemoTarget? = nil
     let formatter: UnitFormatter
     let labels: TimeLabels
     let onTap: () -> Void
 
     @Environment(\.colorScheme) private var scheme
     @State private var isHovered = false
+
+    private var isIncreasedContrast: Bool { contrast == .increased }
+    private var mutedInk: Color { isIncreasedContrast ? Color.primary.opacity(0.80) : Color.secondary }
 
     var body: some View {
         Button(action: onTap) {
@@ -114,20 +121,20 @@ private struct DayRow: View {
                 dot
                 rain.frame(width: 38, alignment: .leading)
                 Text(day.low.map { formatter.temperature($0.median) } ?? "–")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(mutedInk)
                     .minimumScaleFactor(0.85)
-                    .frame(width: 36, alignment: .trailing)
+                    .frame(width: 34, alignment: .trailing)
                 bar
                 Text(day.high.map { formatter.temperature($0.median) } ?? "–")
                     .fontWeight(.semibold)
                     .minimumScaleFactor(0.85)
-                    .frame(width: 36, alignment: .leading)
+                    .frame(width: 34, alignment: .trailing)
                 Image(systemName: isExpanded ? "chevron.up" : (isChartFocused ? "checkmark.circle.fill" : "chevron.down"))
                     .font(.system(size: isChartFocused && !isExpanded ? 11 : 9, weight: .semibold))
                     .foregroundStyle(
                         isChartFocused
                             ? Theme.accent(scheme)
-                            : .secondary.opacity(isExpanded || isHovered ? 0.85 : 0.45)
+                            : mutedInk.opacity(isExpanded || isHovered ? 0.95 : (isIncreasedContrast ? 0.78 : 0.50))
                     )
                     .frame(width: 12)
             }
@@ -147,12 +154,12 @@ private struct DayRow: View {
             )
             .overlay(
                 RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                    .strokeBorder(Theme.accent(scheme).opacity(isChartFocused ? 0.9 : 0), lineWidth: 1)
+                    .strokeBorder(Theme.accent(scheme).opacity(isChartFocused ? 0.9 : 0), lineWidth: isIncreasedContrast ? 1.25 : 1)
             )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+        .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: demoFocusTarget)
         .onHover { isHovered = $0 }
         .help(([dayName] + details + [isExpanded ? "Click to collapse" : "Click to expand multi-model sparkline"]).joined(separator: "\n"))
         .accessibilityLabel(([dayName] + details).joined(separator: ", "))
@@ -174,7 +181,7 @@ private struct DayRow: View {
             if isCut {
                 Text("to \(labels.time(day.end))")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(mutedInk)
                     .minimumScaleFactor(0.8)
             }
         }
@@ -186,7 +193,7 @@ private struct DayRow: View {
             if let confidence = day.confidence {
                 Circle().fill(Theme.color(for: confidence, scheme: scheme))
             } else {
-                Circle().strokeBorder(Color.secondary, lineWidth: 1)
+                Circle().strokeBorder(mutedInk, lineWidth: isIncreasedContrast ? 1.25 : 1)
             }
         }
         .frame(width: 8, height: 8)
@@ -198,12 +205,14 @@ private struct DayRow: View {
             HStack(spacing: 3) {
                 Image(systemName: rain.rainyModels > 0 ? "drop.fill" : "drop")
                     .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(rain.rainyModels > 0 ? Theme.rain(scheme) : .secondary)
-                Text("\(rain.rainyModels)/\(rain.totalModels)").font(.system(size: 11))
+                    .foregroundStyle(rain.rainyModels > 0 ? Theme.rain(scheme) : mutedInk)
+                Text("\(rain.rainyModels)/\(rain.totalModels)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(rain.rainyModels > 0 ? Color.primary : mutedInk)
             }
-            .opacity(rain.rainyModels > 0 ? 1 : 0.55)
+            .opacity(rain.rainyModels > 0 ? 1 : (isIncreasedContrast ? 0.85 : 0.60))
         } else {
-            Text("–").foregroundStyle(.secondary)
+            Text("–").foregroundStyle(mutedInk)
         }
     }
 
@@ -212,7 +221,10 @@ private struct DayRow: View {
             if let low = day.low, let high = day.high, let scale {
                 let width = proxy.size.width
                 let accent = Theme.accent(scheme)
-                segment(low.min, high.max, scale, width).fill(accent.opacity(scheme == .dark ? 0.28 : 0.20))
+                Capsule()
+                    .fill(Color.primary.opacity(isIncreasedContrast ? 0.16 : 0.06))
+                segment(low.min, high.max, scale, width)
+                    .fill(accent.opacity(isIncreasedContrast ? (scheme == .dark ? 0.42 : 0.34) : (scheme == .dark ? 0.28 : 0.20)))
                 segment(low.median, high.median, scale, width).fill(accent)
             }
         }
@@ -280,8 +292,8 @@ private struct DayExpandedEnvelopePanel: View {
             ? "\(UnitFormatter.fixed(formatter.temperature.convertDelta(maxSpreadC), 1))° spread"
             : nil
 
-        VStack(alignment: .leading, spacing: 8) {
-            // Header strip: Agreement + spread + Focus chart button
+        VStack(alignment: .leading, spacing: 7) {
+            // Header strip: Agreement + spread (without duplicating the day name above) + Focus chart button
             HStack(spacing: 6) {
                 if let conf = day.confidence {
                     Circle()
@@ -290,10 +302,10 @@ private struct DayExpandedEnvelopePanel: View {
                         .accessibilityHidden(true)
                 }
                 let headerText: String = {
-                    var parts = [fullTitle]
+                    var parts: [String] = []
                     if let conf = day.confidence { parts.append("\(conf.label) agreement") }
                     if let spreadText { parts.append(spreadText) }
-                    return parts.joined(separator: " · ")
+                    return parts.isEmpty ? "Multi-model breakdown" : parts.joined(separator: " · ")
                 }()
                 Text(headerText)
                     .font(.system(size: 10.5, weight: .medium))
@@ -306,7 +318,11 @@ private struct DayExpandedEnvelopePanel: View {
                 Button(action: onToggleFocusChart) {
                     Text(isChartFocused ? "Back to 48 h" : "Focus chart")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(isChartFocused ? Theme.accent(scheme) : .secondary)
+                        .foregroundStyle(
+                            isChartFocused
+                                ? Theme.accent(scheme)
+                                : (contrast == .increased ? Color.primary.opacity(0.86) : Color.secondary)
+                        )
                         .padding(.horizontal, 7)
                         .padding(.vertical, 2.5)
                         .background(
@@ -321,14 +337,14 @@ private struct DayExpandedEnvelopePanel: View {
                             RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                                 .strokeBorder(
                                     isChartFocused
-                                        ? Theme.accent(scheme).opacity(0.45)
+                                        ? Theme.accent(scheme).opacity(contrast == .increased ? 0.75 : 0.45)
                                         : Theme.border(scheme, contrast: contrast),
                                     lineWidth: contrast == .increased ? 1 : 0.5
                                 )
                         )
                 }
                 .buttonStyle(.plain)
-                .keyboardFocusRing(cornerRadius: Theme.controlRadius)
+                .keyboardFocusRing(cornerRadius: Theme.controlRadius, demoTarget: .dailyFocusChart)
                 .help(isChartFocused ? "Return main chart to next 48 hours" : "Focus main chart and hourly table on this day")
                 .accessibilityLabel(isChartFocused ? "Return main chart to next 48 hours" : "Focus main chart on \(fullTitle)")
             }
@@ -339,11 +355,12 @@ private struct DayExpandedEnvelopePanel: View {
                     formatter: formatter,
                     labels: labels,
                     dayTitle: fullTitle,
-                    scheme: scheme
+                    scheme: scheme,
+                    contrast: contrast
                 )
             }
 
-            DayPrecipitationSplitView(day: day, formatter: formatter, scheme: scheme)
+            DayPrecipitationSplitView(day: day, formatter: formatter, scheme: scheme, contrast: contrast)
 
             if !day.modelSummaries.isEmpty {
                 DayModelSummaryGrid(
@@ -365,12 +382,15 @@ private struct DailyEnvelopeSparklineCanvas: View {
     let labels: TimeLabels
     let dayTitle: String
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
 
     private var snowColor: Color {
         scheme == .dark ? Color(hex: 0x9ACCF8) : Color(hex: 0x5D92C2)
     }
 
     var body: some View {
+        let increased = contrast == .increased
+        let axisInk: Color = increased ? Color.primary.opacity(0.82) : Color.secondary
         let minT = sparkline.compactMap { pt -> Double? in
             let v = pt.tempMin ?? pt.tempMedian
             return v.flatMap { $0.isFinite ? $0 : nil }
@@ -392,8 +412,8 @@ private struct DailyEnvelopeSparklineCanvas: View {
             Canvas { context, size in
                 guard size.width > 24, size.height > 24 else { return }
 
-                let hiLabel = context.resolve(Text(formatter.temperature(safeHi)).font(.system(size: 9)).monospacedDigit().styled(.secondary))
-                let loLabel = context.resolve(Text(formatter.temperature(lo)).font(.system(size: 9)).monospacedDigit().styled(.secondary))
+                let hiLabel = context.resolve(Text(formatter.temperature(safeHi)).font(.system(size: 9, weight: .medium)).monospacedDigit().styled(axisInk))
+                let loLabel = context.resolve(Text(formatter.temperature(lo)).font(.system(size: 9, weight: .medium)).monospacedDigit().styled(axisInk))
                 let maxAxisW = max(
                     hiLabel.measure(in: CGSize(width: 80, height: 20)).width,
                     loLabel.measure(in: CGSize(width: 80, height: 20)).width
@@ -424,7 +444,10 @@ private struct DailyEnvelopeSparklineCanvas: View {
                 for (i, pt) in sparkline.enumerated() {
                     let color = pt.confidence.map { Theme.color(for: $0, scheme: scheme) } ?? Color.secondary
                     let rect = CGRect(x: plotLeft + CGFloat(i) * segW + 0.5, y: 0.5, width: max(segW - 1, 1), height: agreementH - 0.5)
-                    context.fill(Path(roundedRect: rect, cornerRadius: 1.5), with: .color(color.opacity(scheme == .dark ? 0.72 : 0.62)))
+                    context.fill(
+                        Path(roundedRect: rect, cornerRadius: 1.5),
+                        with: .color(color.opacity(increased ? 0.90 : (scheme == .dark ? 0.72 : 0.62)))
+                    )
                 }
 
                 // Top & bottom subtle hairlines
@@ -433,7 +456,11 @@ private struct DailyEnvelopeSparklineCanvas: View {
                 grid.addLine(to: CGPoint(x: size.width - padRight, y: padTop))
                 grid.move(to: CGPoint(x: plotLeft, y: plotBottom))
                 grid.addLine(to: CGPoint(x: size.width - padRight, y: plotBottom))
-                context.stroke(grid, with: .color(.primary.opacity(0.10)), lineWidth: 0.5)
+                context.stroke(
+                    grid,
+                    with: .color(increased ? Theme.border(scheme, contrast: .increased) : .primary.opacity(0.10)),
+                    lineWidth: increased ? 1.0 : 0.5
+                )
 
                 // 0°C freezing line when crossed
                 if lo + 0.2 < 0, safeHi - 0.2 > 0 {
@@ -441,7 +468,7 @@ private struct DailyEnvelopeSparklineCanvas: View {
                     var zeroLine = Path()
                     zeroLine.move(to: CGPoint(x: plotLeft, y: zy))
                     zeroLine.addLine(to: CGPoint(x: size.width - padRight, y: zy))
-                    context.stroke(zeroLine, with: .color(snowColor.opacity(0.55)), style: StrokeStyle(lineWidth: 0.8, dash: [3.5, 3.5]))
+                    context.stroke(zeroLine, with: .color(snowColor.opacity(increased ? 0.80 : 0.55)), style: StrokeStyle(lineWidth: increased ? 1.0 : 0.8, dash: [3.5, 3.5]))
                 }
 
                 // Baseline rain / snow micro-bars
@@ -456,7 +483,7 @@ private struct DailyEnvelopeSparklineCanvas: View {
                         let snowFrac = pt.snowFraction.isFinite ? pt.snowFraction : 0
                         let col = snowFrac >= 0.5 ? snowColor : Theme.rain(scheme)
                         let rect = CGRect(x: bx, y: plotBottom - bh, width: barW, height: bh)
-                        context.fill(Path(roundedRect: rect, cornerRadius: barW / 2), with: .color(col.opacity(scheme == .dark ? 0.58 : 0.48)))
+                        context.fill(Path(roundedRect: rect, cornerRadius: barW / 2), with: .color(col.opacity(increased ? 0.78 : (scheme == .dark ? 0.58 : 0.48))))
                     }
                 }
 
@@ -474,7 +501,10 @@ private struct DailyEnvelopeSparklineCanvas: View {
                         band.addLine(to: CGPoint(x: xFor(item.idx), y: yFor(item.lo)))
                     }
                     band.closeSubpath()
-                    context.fill(band, with: .color(.primary.opacity(scheme == .dark ? 0.14 : 0.09)))
+                    let bandOpacity: Double = increased
+                        ? (scheme == .dark ? 0.24 : 0.16)
+                        : (scheme == .dark ? 0.14 : 0.09)
+                    context.fill(band, with: .color(.primary.opacity(bandOpacity)))
                 }
                 for (i, pt) in sparkline.enumerated() {
                     if let hiVal = pt.tempMax ?? pt.tempMedian,
@@ -522,7 +552,7 @@ private struct DailyEnvelopeSparklineCanvas: View {
                 context.stroke(
                     line,
                     with: gradient,
-                    style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: increased ? 2.1 : 1.8, lineCap: .round, lineJoin: .round)
                 )
                 for dot in lonelyDots {
                     context.fill(Path(ellipseIn: CGRect(x: dot.x - 1.8, y: dot.y - 1.8, width: 3.6, height: 3.6)), with: gradient)
@@ -546,9 +576,9 @@ private struct DailyEnvelopeSparklineCanvas: View {
                 for idx in tickIndices {
                     let text = context.resolve(
                         Text(labels.hour(sparkline[idx].time))
-                            .font(.system(size: 9))
+                            .font(.system(size: 9, weight: .medium))
                             .monospacedDigit()
-                            .styled(.secondary)
+                            .styled(axisInk)
                     )
                     let anchor: UnitPoint = idx == 0 ? .topLeading : (idx == last ? .topTrailing : .top)
                     let x = idx == 0 ? plotLeft : (idx == last ? size.width - padRight : xFor(idx))
@@ -575,6 +605,10 @@ private struct DayPrecipitationSplitView: View {
     let day: DailyOutlook
     let formatter: UnitFormatter
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
+
+    private var isIncreasedContrast: Bool { contrast == .increased }
+    private var mutedInk: Color { isIncreasedContrast ? Color.primary.opacity(0.80) : Color.secondary }
 
     private var snowColor: Color {
         scheme == .dark ? Color(hex: 0x9ACCF8) : Color(hex: 0x5D92C2)
@@ -592,11 +626,11 @@ private struct DayPrecipitationSplitView: View {
             HStack(spacing: 4) {
                 Image(systemName: "drop")
                     .font(.system(size: 9))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(mutedInk)
                     .accessibilityHidden(true)
                 Text(totalCount == 1 ? "1 model dry" : (totalCount > 1 ? "All \(totalCount) models dry" : "Dry"))
                     .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(mutedInk)
             }
         } else {
             let env = day.precipitationEnvelope
@@ -614,7 +648,8 @@ private struct DayPrecipitationSplitView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
                     Text("Precipitation (\(UnitFormatter.modelRatio(rainyCount, of: totalCount)))")
                         .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .foregroundStyle(mutedInk)
                     Spacer(minLength: 4)
                     Text(rangeText.map { "\(totalText) \($0)" } ?? totalText)
                         .font(.system(size: 10, weight: .semibold))
@@ -626,7 +661,10 @@ private struct DayPrecipitationSplitView: View {
                 if medianMm.isFinite && medianMm >= 0.05 {
                     Canvas { context, size in
                         let fullRect = CGRect(origin: .zero, size: size)
-                        context.fill(Path(roundedRect: fullRect, cornerRadius: size.height / 2), with: .color(Color.primary.opacity(0.08)))
+                        context.fill(
+                            Path(roundedRect: fullRect, cornerRadius: size.height / 2),
+                            with: .color(Color.primary.opacity(isIncreasedContrast ? 0.18 : 0.08))
+                        )
                         let gap: CGFloat = (day.hasRain && day.hasSnow) ? 2 : 0
                         let usable = max(size.width - gap, 0)
                         let safeRain = day.rainShare.isFinite ? min(max(day.rainShare, 0), 1) : 0
@@ -678,7 +716,7 @@ private struct DayPrecipitationSplitView: View {
                 }
                 .font(.system(size: 9.5))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(mutedInk)
                 .lineLimit(1)
             }
             .accessibilityElement(children: .combine)
@@ -697,10 +735,15 @@ private struct DayModelSummaryGrid: View {
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
 
+    private var hasAnyRain: Bool {
+        summaries.contains { ($0.totalPrecipMm ?? 0) >= 0.1 }
+    }
+
     var body: some View {
         let hairline = Theme.border(scheme, contrast: contrast)
         let hairlineHeight: CGFloat = contrast == .increased ? 1 : 0.5
         let rowCount = (summaries.count + 1) / 2
+        let reserveRainSlot = hasAnyRain
 
         VStack(spacing: 0) {
             Rectangle()
@@ -711,15 +754,15 @@ private struct DayModelSummaryGrid: View {
             ForEach(0..<rowCount, id: \.self) { row in
                 if row > 0 {
                     Rectangle()
-                        .fill(hairline.opacity(0.6))
+                        .fill(hairline.opacity(contrast == .increased ? 0.85 : 0.6))
                         .frame(height: hairlineHeight)
                 }
-                HStack(spacing: 16) {
+                HStack(spacing: 14) {
                     let leftIdx = row * 2
                     let rightIdx = leftIdx + 1
-                    modelCell(summaries[leftIdx])
+                    modelCell(summaries[leftIdx], reserveRainSlot: reserveRainSlot)
                     if rightIdx < summaries.count {
-                        modelCell(summaries[rightIdx])
+                        modelCell(summaries[rightIdx], reserveRainSlot: reserveRainSlot)
                     } else {
                         Color.clear.frame(maxWidth: .infinity, minHeight: 1)
                     }
@@ -729,13 +772,14 @@ private struct DayModelSummaryGrid: View {
         }
     }
 
-    private func modelCell(_ item: DailyModelSummary) -> some View {
+    private func modelCell(_ item: DailyModelSummary, reserveRainSlot: Bool) -> some View {
         let model = WeatherModel.named(item.modelID)
         let lo = item.lowTempC.map { formatter.temperature($0) } ?? "–"
         let hi = item.highTempC.map { formatter.temperature($0) } ?? "–"
         let rain: String? = item.totalPrecipMm.flatMap { mm in
             mm >= 0.1 ? formatter.precipitation(mm) : nil
         }
+        let mutedInk: Color = contrast == .increased ? Color.primary.opacity(0.82) : Color.secondary
 
         return HStack(spacing: 5) {
             Circle()
@@ -750,14 +794,15 @@ private struct DayModelSummaryGrid: View {
             Text("\(lo)/\(hi)")
                 .font(.system(size: 10.5))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(mutedInk)
                 .lineLimit(1)
-            if let rain {
-                Text(rain)
-                    .font(.system(size: 9.5, weight: .medium))
+            if reserveRainSlot {
+                Text(rain ?? "–")
+                    .font(.system(size: 9.5, weight: rain != nil ? .medium : .regular))
                     .monospacedDigit()
-                    .foregroundStyle(Theme.rain(scheme))
+                    .foregroundStyle(rain != nil ? Theme.rain(scheme) : mutedInk.opacity(0.55))
                     .lineLimit(1)
+                    .frame(width: 38, alignment: .trailing)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

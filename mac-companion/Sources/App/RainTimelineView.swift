@@ -6,6 +6,12 @@ struct RainTimelineSection: View {
     @ObservedObject var store: WeatherStore
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         let heroAlreadyShowsDry = store.summary?.rainOutlook != nil
@@ -18,7 +24,8 @@ struct RainTimelineSection: View {
                         scrubber: store.scrubber,
                         timeline: timeline,
                         grid: store.comparison?.grid,
-                        labels: store.timeLabels
+                        labels: store.timeLabels,
+                        contrast: effectiveContrast
                     )
                 }
                 .lineLimit(1)
@@ -30,12 +37,23 @@ struct RainTimelineSection: View {
                     // Strips without any rain would not tell more than the line above.
                     if !timeline.isDry, let grid = store.comparison?.grid {
                         RainStrips(
-                            data: RainStripsData(timeline: timeline, grid: grid, labels: store.timeLabels, scheme: scheme),
+                            data: RainStripsData(
+                                timeline: timeline,
+                                grid: grid,
+                                labels: store.timeLabels,
+                                scheme: scheme,
+                                contrast: effectiveContrast
+                            ),
                             scrubber: store.scrubber
                         )
                     }
                     if !timeline.isDry, let totals = timeline.totals24h {
-                        PrecipitationTotalsBar(totals: totals, formatter: store.formatter, scheme: scheme)
+                        PrecipitationTotalsBar(
+                            totals: totals,
+                            formatter: store.formatter,
+                            scheme: scheme,
+                            contrast: effectiveContrast
+                        )
                     }
                     if !timeline.isDry {
                         legend(hasGaps: timeline.rows.contains { $0.amounts.contains { $0 == nil } })
@@ -55,15 +73,21 @@ struct RainTimelineSection: View {
             item("Heavy", amount: 6)
             if hasGaps { item("No data", amount: nil) }
         }
-        .font(.system(size: 10))
-        .foregroundStyle(.secondary)
+        .font(.system(size: 10, weight: effectiveContrast == .increased ? .medium : .regular))
+        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary)
         .accessibilityHidden(true)
     }
 
     private func item(_ name: String, amount: Double?) -> some View {
         HStack(spacing: 5) {
             Canvas { context, size in
-                RainStrip.drawCell(&context, amount: amount, rect: CGRect(origin: .zero, size: size), scheme: scheme)
+                RainStrip.drawCell(
+                    &context,
+                    amount: amount,
+                    rect: CGRect(origin: .zero, size: size),
+                    scheme: scheme,
+                    contrast: effectiveContrast
+                )
             }
             .frame(width: 10, height: 10)
             Text(name)
@@ -77,13 +101,14 @@ private struct RainHourLabel: View {
     let timeline: RainTimeline
     let grid: TimeGrid?
     let labels: TimeLabels
+    let contrast: ColorSchemeContrast
 
     var body: some View {
         if let hour = scrubber.hour, timeline.hours.contains(hour), let grid {
             Text("\(labels.dayTime(grid.time(at: hour))) · \(models(at: hour))")
-                .font(.system(size: 11))
+                .font(.system(size: 11, weight: contrast == .increased ? .medium : .regular))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(contrast == .increased ? Color.primary.opacity(0.82) : Color.secondary)
         }
     }
 
@@ -97,6 +122,7 @@ private struct RainStripsData: Equatable {
     let grid: TimeGrid
     let labels: TimeLabels
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
 
     static let labelWidth: CGFloat = 70
     static let rowHeight: CGFloat = 18
@@ -124,13 +150,15 @@ private struct RainStrips: View {
     let data: RainStripsData
     let scrubber: Scrubber
 
+    @FocusState private var isFocused: Bool
+
     var body: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 3) {
             VStack(spacing: 0) {
                 ForEach(data.timeline.rows, id: \.modelID) { row in
                     HStack(spacing: 0) {
                         name(of: row.modelID).frame(width: RainStripsData.labelWidth, alignment: .leading)
-                        RainStrip(amounts: row.amounts, scheme: data.scheme).equatable()
+                        RainStrip(amounts: row.amounts, scheme: data.scheme, contrast: data.contrast).equatable()
                     }
                     .frame(height: RainStripsData.rowHeight)
                     .accessibilityElement(children: .ignore)
@@ -149,6 +177,31 @@ private struct RainStrips: View {
                 .padding(.leading, RainStripsData.labelWidth)
                 .accessibilityHidden(true)
         }
+        .focusable(true)
+        .focused($isFocused)
+        .keyboardFocusRing(
+            cornerRadius: Theme.controlRadius,
+            inset: -3,
+            isFocusedOverride: isFocused,
+            demoTarget: .rainStrips
+        )
+        .onMoveCommand { direction in
+            switch direction {
+            case .left: stepHour(by: -1)
+            case .right: stepHour(by: 1)
+            default: break
+            }
+        }
+        .onExitCommand {
+            scrubber.pinned = nil
+        }
+    }
+
+    private func stepHour(by delta: Int) {
+        let count = data.timeline.hours.count
+        guard count > 0 else { return }
+        let current = scrubber.hour ?? (delta > 0 ? -1 : count)
+        scrubber.pinned = min(max(current + delta, 0), count - 1)
     }
 
     private func name(of modelID: String) -> some View {
@@ -158,8 +211,8 @@ private struct RainStrips: View {
                 .fill(model?.color(data.scheme) ?? .secondary)
                 .frame(width: 8, height: 8)
             Text(model?.shortName ?? modelID)
-                .font(.system(size: 10.5))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10.5, weight: data.contrast == .increased ? .medium : .regular))
+                .foregroundStyle(data.contrast == .increased ? Color.primary.opacity(0.84) : Color.secondary)
                 .lineLimit(1)
         }
         .help(model?.name ?? modelID)
@@ -170,29 +223,53 @@ private struct RainStrips: View {
 private struct RainStrip: View, Equatable {
     let amounts: [Double?]
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
 
     var body: some View {
         Canvas { context, size in
             let width = size.width / CGFloat(max(amounts.count, 1))
             for (hour, amount) in amounts.enumerated() {
                 let rect = CGRect(x: CGFloat(hour) * width, y: 0, width: width, height: size.height)
-                Self.drawCell(&context, amount: amount, rect: rect.insetBy(dx: 0.75, dy: 2), scheme: scheme)
+                Self.drawCell(&context, amount: amount, rect: rect.insetBy(dx: 0.75, dy: 2), scheme: scheme, contrast: contrast)
             }
         }
     }
 
     /// Dry hours are gray, and hours without data are empty with an outline, so that a gap is not mistaken for dry
     /// weather.
-    static func drawCell(_ context: inout GraphicsContext, amount: Double?, rect: CGRect, scheme: ColorScheme) {
+    static func drawCell(
+        _ context: inout GraphicsContext,
+        amount: Double?,
+        rect: CGRect,
+        scheme: ColorScheme,
+        contrast: ColorSchemeContrast = .standard
+    ) {
+        let increased = contrast == .increased
         guard let amount, amount.isFinite else {
             let outline = Path(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), cornerRadius: 2)
-            context.stroke(outline, with: .color(.secondary.opacity(0.6)), style: StrokeStyle(lineWidth: 0.75, dash: [2, 1.5]))
+            context.stroke(
+                outline,
+                with: .color(increased ? Color.primary.opacity(0.65) : .secondary.opacity(0.6)),
+                style: StrokeStyle(lineWidth: increased ? 1.0 : 0.75, dash: [2, 1.5])
+            )
             return
         }
-        let color = ConsensusEngine.isRain(amount)
-            ? Theme.rain(scheme).opacity(min(0.35 + 0.65 * (max(amount, 0) / 6).squareRoot(), 1))
-            : Color.primary.opacity(0.09)
-        context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(color))
+        if ConsensusEngine.isRain(amount) {
+            let floorOpacity = increased ? 0.48 : 0.35
+            let opacity = min(floorOpacity + (1 - floorOpacity) * (max(amount, 0) / 6).squareRoot(), 1)
+            context.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Theme.rain(scheme).opacity(opacity)))
+        } else {
+            let dryOpacity = increased ? (scheme == .dark ? 0.16 : 0.13) : 0.09
+            let path = Path(roundedRect: rect, cornerRadius: 2)
+            context.fill(path, with: .color(Color.primary.opacity(dryOpacity)))
+            if increased {
+                context.stroke(
+                    Path(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), cornerRadius: 2),
+                    with: .color(Theme.border(scheme, contrast: .increased).opacity(0.65)),
+                    lineWidth: 0.5
+                )
+            }
+        }
     }
 }
 
@@ -241,9 +318,9 @@ private struct RainAxis: View, Equatable {
 
     private func text(_ string: String) -> Text {
         Text(string)
-            .font(.system(size: 9.5))
+            .font(.system(size: 9.5, weight: data.contrast == .increased ? .medium : .regular))
             .monospacedDigit()
-            .styled(.secondary)
+            .styled(data.contrast == .increased ? Color.primary.opacity(0.82) : Color.secondary)
     }
 }
 
@@ -287,6 +364,10 @@ private struct PrecipitationTotalsBar: View {
     let totals: PrecipitationTotals24h
     let formatter: UnitFormatter
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
+
+    private var isIncreasedContrast: Bool { contrast == .increased }
+    private var mutedInk: Color { isIncreasedContrast ? Color.primary.opacity(0.80) : Color.secondary }
 
     private var snowColor: Color {
         scheme == .dark ? Color(hex: 0x9ACCF8) : Color(hex: 0x5D92C2)
@@ -307,12 +388,15 @@ private struct PrecipitationTotalsBar: View {
             : nil
 
         VStack(alignment: .leading, spacing: 5) {
-            Divider().opacity(0.45)
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: contrast))
+                .frame(height: isIncreasedContrast ? 1 : 0.5)
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("24 h accumulation")
                     .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .foregroundStyle(mutedInk)
                 Spacer(minLength: 4)
                 Text(rangeText.map { "\(totalText) \($0)" } ?? totalText)
                     .font(.system(size: 10.5, weight: .semibold))
@@ -324,7 +408,10 @@ private struct PrecipitationTotalsBar: View {
             if totals.medianTotalMm.isFinite && totals.medianTotalMm >= 0.05 {
                 Canvas { context, size in
                     let fullRect = CGRect(origin: .zero, size: size)
-                    context.fill(Path(roundedRect: fullRect, cornerRadius: size.height / 2), with: .color(Color.primary.opacity(0.08)))
+                    context.fill(
+                        Path(roundedRect: fullRect, cornerRadius: size.height / 2),
+                        with: .color(Color.primary.opacity(isIncreasedContrast ? 0.18 : 0.08))
+                    )
 
                     let gap: CGFloat = (totals.hasRain && totals.hasSnow) ? 2 : 0
                     let usable = max(size.width - gap, 0)
@@ -381,7 +468,7 @@ private struct PrecipitationTotalsBar: View {
             }
             .font(.system(size: 10))
             .monospacedDigit()
-            .foregroundStyle(.secondary)
+            .foregroundStyle(mutedInk)
             .lineLimit(1)
         }
         .accessibilityElement(children: .combine)

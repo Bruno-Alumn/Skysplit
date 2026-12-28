@@ -47,6 +47,8 @@ struct SnapshotOptions {
     var searchQuery: String?
     /// Renders the minimalist PNG forecast share card instead of the popover (for visual QA).
     var isShareCard = false
+    /// Renders a deterministic stress-test PNG share card (long city name, negative/double-digit temps, rain + model split).
+    var isShareStress = false
     /// Taller than the popover, to show what would need scrolling.
     var height: CGFloat?
     var isDark = false
@@ -98,6 +100,7 @@ struct SnapshotOptions {
         }
         searchQuery = value(of: "--search")
         isShareCard = arguments.contains("--share-card")
+        isShareStress = arguments.contains("--share-stress")
         height = value(of: "--height").flatMap { Double($0) }.map { CGFloat($0) }
         isDark = arguments.contains("--dark")
         isImperial = arguments.contains("--imperial")
@@ -150,6 +153,26 @@ enum Snapshot {
             store.precipitationUnit = .inches
             store.pressureUnit = .inHg
             store.clockFormat = .h12
+        }
+
+        if options.isShareStress {
+            let snapshot = makeShareStressSnapshot(
+                metric: options.metric ?? .temperature,
+                isImperial: options.isImperial
+            )
+            if let png = ShareCardRenderer.renderPNGData(snapshot, isDark: options.isDark) {
+                do {
+                    try png.write(to: options.output)
+                    print("Wrote \(options.output.path)")
+                    exit(0)
+                } catch {
+                    FileHandle.standardError.write(Data("Couldn't write \(options.output.path): \(error.localizedDescription)\n".utf8))
+                    exit(1)
+                }
+            } else {
+                FileHandle.standardError.write(Data("Couldn't render stress share card.\n".utf8))
+                exit(1)
+            }
         }
 
         if let syncDemo = options.syncDemo {
@@ -569,6 +592,8 @@ enum Snapshot {
             return [.radarWindToggle, .radarZoomIn, .radarPlay, .radarScrubber, .radarSpeed]
         case "accuracy":
             return [.accuracySegment, .accuracyExport, .accuracyWeightedToggle, .accuracyTrendChart]
+        case "lower", "models-lower":
+            return [.dailyRowFirst, .dailyFocusChart, .rainStrips, .matrixStep, .matrixModelFirst, .matrixGrid]
         case "sync":
             return [
                 .syncEnableToggle,
@@ -584,6 +609,84 @@ enum Snapshot {
             let parsed = Set(tokens.compactMap(FocusDemoTarget.init(rawValue:)))
             return parsed.isEmpty ? [.tabModels] : parsed
         }
+    }
+
+    /// Deterministic 7-model stress fixture exercising long multi-word city titles, negative & double-digit
+    /// temperatures (−14.2° to +14°), active rain agreement, and wide model divergence callouts.
+    private static func makeShareStressSnapshot(metric: Metric, isImperial: Bool) -> ShareCardSnapshot {
+        let start = Date(timeIntervalSince1970: 1_798_444_800) // Mon Dec 28, 2026 08:00 UTC
+        let city = City(
+            id: 3110044,
+            name: "San Sebastián de los Reyes",
+            region: "Community of Madrid",
+            country: "Spain",
+            countryCode: "ES",
+            latitude: 40.5564,
+            longitude: -3.6273,
+            timeZoneID: "Europe/Madrid"
+        )
+        let models = WeatherModel.catalog
+        let grid = TimeGrid(start: start, size: 48)
+        let baseOffsets: [Double] = [-2.2, -1.6, -0.7, 0.0, 0.8, 1.5, 2.4]
+        var samples: [String: [HourlySample?]] = [:]
+        for (mIdx, model) in models.enumerated() {
+            var rows: [HourlySample?] = []
+            rows.reserveCapacity(48)
+            for h in 0..<48 {
+                let t = Double(h)
+                // Cold sub-zero morning (−12°, models down to −14.2°) warming to +14° on day 2 with a major frontal split
+                let wave = 0.5 - 0.5 * cos(t * .pi / 12.0) // 0 at 0h/24h, 1 at 12h/36h
+                let trend = 0.32 * t
+                let diurnal = -12.0 + 11.5 * wave + trend
+                let frontSplit = (h >= 24 && h <= 38)
+                    ? Double(mIdx - 3) * 1.45 * sin(Double(h - 24) * .pi / 14.0)
+                    : 0.0
+                let temp = diurnal + baseOffsets[mIdx % baseOffsets.count] + frontSplit
+                let rain: Double = {
+                    guard mIdx < 5 else { return 0.0 } // 5/7 models see rain in next 12 h
+                    if (4...11).contains(h) {
+                        return max(0, 2.6 * sin(Double(h - 3) * .pi / 9.0) + Double(mIdx) * 0.35)
+                    }
+                    if (26...33).contains(h) {
+                        return max(0, 3.8 * sin(Double(h - 25) * .pi / 9.0) + Double(mIdx % 3) * 0.6)
+                    }
+                    return 0.0
+                }()
+                let wind = max(1.0, 5.5 + 4.8 * sin(t * 0.22) + Double(mIdx) * 0.65)
+                let gusts = wind * 1.75
+                let clouds = min(100, max(5, 65.0 + 25.0 * sin(t * 0.19)))
+                rows.append(HourlySample(
+                    temperature: temp,
+                    windSpeed: wind,
+                    windGusts: gusts,
+                    windDirection: 245,
+                    precipitation: rain,
+                    precipitationProbability: rain > 0 ? 80 : 15,
+                    cloudCover: clouds
+                ))
+            }
+            samples[model.id] = rows
+        }
+        let comparison = Comparison(grid: grid, modelIDs: models.map(\.id), samples: samples)
+        let formatter = isImperial
+            ? UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+            : UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+        let labels = TimeLabels(
+            timeZone: TimeZone(identifier: "Europe/Madrid") ?? .current,
+            clockFormat: isImperial ? .h12 : .h24
+        )
+        let summary = ConsensusSummary(comparison: comparison, isDaylight: true)
+        let biggestSplit = ConsensusEngine.biggestSplit(in: comparison, metric: metric)
+        return ShareCardSnapshot.build(
+            city: city,
+            comparison: comparison,
+            summary: summary,
+            metric: metric,
+            formatter: formatter,
+            timeLabels: labels,
+            biggestSplit: biggestSplit,
+            updatedAt: start
+        )
     }
 
     private static func seedDemoAEMETIfNeeded(into store: WeatherStore) {

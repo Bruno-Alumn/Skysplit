@@ -75,6 +75,12 @@ enum FocusDemoTarget: String, Hashable, Sendable {
     case tabAccuracy
     case metricSegment
     case modelLegendFirst
+    case dailyRowFirst
+    case dailyFocusChart
+    case rainStrips
+    case matrixStep
+    case matrixModelFirst
+    case matrixGrid
     case diagnosticsToggle
     case diagnosticsClearCache
     case diagnosticsRefresh

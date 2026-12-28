@@ -7,17 +7,29 @@ struct MatrixSection: View {
     let comparison: Comparison
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         VStack(spacing: 6) {
             HStack(alignment: .center, spacing: 6) {
                 SectionEyebrow("Hourly")
                 Text(subtitle)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 10.5, weight: effectiveContrast == .increased ? .medium : .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                SegmentedBar(items: [1, 3], selection: $store.stepHours, compact: true) { "\($0) h" }
+                SegmentedBar(
+                    items: [1, 3],
+                    selection: $store.stepHours,
+                    compact: true,
+                    focusTarget: { $0 == 1 ? .matrixStep : nil }
+                ) { "\($0) h" }
                     .fixedSize()
                     .help("Group hours by three. Rain is added up, other values are those at the start.")
             }
@@ -32,6 +44,7 @@ struct MatrixSection: View {
                 daylight: store.activeDaylight,
                 labels: store.timeLabels,
                 scheme: scheme,
+                contrast: effectiveContrast,
                 scrubber: store.scrubber
             )
             .equatable()
@@ -39,7 +52,7 @@ struct MatrixSection: View {
     }
 
     private var subtitle: String {
-        let base = "\(store.metric.name), \(store.formatter.unitLabel(for: store.metric))"
+        let base = store.metric.name
         guard let day = store.selectedDay else { return base }
         let label = day.hours.lowerBound == 0 ? "next 24 h" : store.timeLabels.weekday(day.start)
         return "\(base) · \(label)"
@@ -58,6 +71,7 @@ private struct MatrixCard: View, Equatable {
     let daylight: [Bool]
     let labels: TimeLabels
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
     let scrubber: Scrubber
 
     static func == (lhs: MatrixCard, rhs: MatrixCard) -> Bool {
@@ -70,6 +84,7 @@ private struct MatrixCard: View, Equatable {
             && lhs.daylight == rhs.daylight
             && lhs.labels == rhs.labels
             && lhs.scheme == rhs.scheme
+            && lhs.contrast == rhs.contrast
     }
 
     var body: some View {
@@ -81,7 +96,8 @@ private struct MatrixCard: View, Equatable {
                 formatter: formatter,
                 daylight: daylight,
                 labels: labels,
-                scheme: scheme
+                scheme: scheme,
+                contrast: contrast
             ),
             scrubber: scrubber
         )
@@ -101,8 +117,9 @@ struct MatrixData: Equatable {
     let daylight: [Bool]
     let labels: TimeLabels
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
 
-    static let labelWidth: CGFloat = 76
+    static let labelWidth: CGFloat = 82
     /// Wide enough for extreme 4-char readings (`−40`, `122`, `150`, `7.87`) without clipping.
     static let cellWidth: CGFloat = 36
     static let headerHeight: CGFloat = 30
@@ -136,6 +153,7 @@ struct MatrixView: View {
     let data: MatrixData
     let scrubber: Scrubber
 
+    @FocusState private var isGridFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
@@ -143,7 +161,7 @@ struct MatrixView: View {
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         HStack(alignment: .top, spacing: 0) {
-            labels
+            MatrixModelLabels(data: data, scrubber: scrubber, contrast: effectiveContrast)
             Rectangle()
                 .fill(Theme.border(scheme, contrast: effectiveContrast))
                 .frame(width: effectiveContrast == .increased ? 1 : 0.5, height: data.height)
@@ -157,7 +175,7 @@ struct MatrixView: View {
                                 Color.clear.frame(width: MatrixData.cellWidth, height: 1).id(index)
                             }
                         }
-                        MatrixHighlight(scrubber: scrubber, data: data, proxy: proxy)
+                        MatrixHighlight(scrubber: scrubber, data: data, proxy: proxy, contrast: effectiveContrast)
                     }
                     .environment(\.layoutDirection, .leftToRight)
                     .frame(width: data.width, height: data.height)
@@ -189,19 +207,41 @@ struct MatrixView: View {
                         .frame(width: 12)
                     }
                 )
+                .focusable(true)
+                .focused($isGridFocused)
+                .keyboardFocusRing(
+                    cornerRadius: Theme.controlRadius,
+                    inset: 2,
+                    isFocusedOverride: isGridFocused,
+                    demoTarget: .matrixGrid
+                )
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left: stepColumn(by: -1)
+                    case .right: stepColumn(by: 1)
+                    default: break
+                    }
+                }
+                .onExitCommand {
+                    scrubber.pinned = nil
+                }
             }
         }
-        .accessibilityElement(children: .ignore)
+        .accessibilityElement(children: .contain)
         .accessibilityLabel("Hourly \(data.metric.name.lowercased()) table in \(data.formatter.unitLabel(for: data.metric)) across \(UnitFormatter.plural(data.models.count, "model"))")
         .accessibilityValue(selectedColumnSummary)
-        .accessibilityHint("Adjust value to step through hours")
+        .accessibilityHint("Use Left and Right arrows to step through hours")
         .accessibilityAdjustableAction { direction in
-            guard !data.columns.isEmpty else { return }
-            let currentCol = scrubber.hour.flatMap(data.columnIndex(containing:)) ?? 0
-            let nextCol = min(max(currentCol + (direction == .increment ? 1 : -1), 0), data.columns.count - 1)
-            scrubber.isHoveringMatrix = false
-            scrubber.pinned = data.columns[nextCol].hours.lowerBound
+            stepColumn(by: direction == .increment ? 1 : -1)
         }
+    }
+
+    private func stepColumn(by delta: Int) {
+        guard !data.columns.isEmpty else { return }
+        let currentCol = scrubber.hour.flatMap(data.columnIndex(containing:)) ?? (delta > 0 ? -1 : data.columns.count)
+        let nextCol = min(max(currentCol + delta, 0), data.columns.count - 1)
+        scrubber.isHoveringMatrix = false
+        scrubber.pinned = data.columns[nextCol].hours.lowerBound
     }
 
     private var selectedColumnSummary: String {
@@ -216,34 +256,78 @@ struct MatrixView: View {
     private func hover(_ hour: Int?) {
         if scrubber.hovered != hour { scrubber.hovered = hour }
     }
+}
 
-    /// The column that doesn't scroll.
-    private var labels: some View {
+/// Interactive model-label column on the left side of the hourly matrix. Clicking or activating a
+/// model row focuses that model against consensus on the chart (with clean keyboard focus rings).
+private struct MatrixModelLabels: View {
+    let data: MatrixData
+    @ObservedObject var scrubber: Scrubber
+    let contrast: ColorSchemeContrast
+
+    @State private var hoveredModelID: String?
+
+    var body: some View {
+        let increased = contrast == .increased
+        let mutedInk: Color = increased ? Color.primary.opacity(0.84) : Color.secondary
         VStack(alignment: .leading, spacing: 0) {
             Text(data.formatter.unitLabel(for: data.metric))
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 10, weight: increased ? .semibold : .medium))
+                .foregroundStyle(mutedInk)
+                .padding(.horizontal, 3)
                 .padding(.bottom, 3)
                 .frame(height: MatrixData.headerHeight, alignment: .bottomLeading)
             HStack(spacing: 5) {
                 Circle()
                     .strokeBorder(Color.primary, lineWidth: 1.5)
                     .frame(width: 8, height: 8)
-                Text("Consensus").font(.system(size: 10.5, weight: .semibold))
+                Text("Consensus")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.primary)
             }
+            .padding(.horizontal, 3)
             .frame(height: data.rowHeight)
             .padding(.bottom, MatrixData.consensusGap)
-            ForEach(data.models) { model in
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(model.color(data.scheme))
-                        .frame(width: 8, height: 8)
-                    Text(model.shortName)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
+            ForEach(Array(data.models.enumerated()), id: \.element.id) { index, model in
+                let isFocused = scrubber.pinnedModelID == model.id
+                let isHovered = hoveredModelID == model.id
+                let modelColor = model.color(data.scheme)
+                Button {
+                    scrubber.toggleModelFocus(model.id)
+                } label: {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(modelColor)
+                            .frame(width: 8, height: 8)
+                        Text(model.shortName)
+                            .font(.system(size: 10.5, weight: isFocused ? .semibold : (increased ? .medium : .regular)))
+                            .foregroundStyle(isFocused ? .primary : mutedInk)
+                    }
+                    .padding(.horizontal, 3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: data.rowHeight)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(
+                                isFocused
+                                    ? modelColor.opacity(data.scheme == .dark ? 0.22 : 0.14)
+                                    : (isHovered ? Theme.innerWash(data.scheme, isHovered: true) : Color.clear)
+                            )
+                    )
+                    .contentShape(Rectangle())
                 }
-                .frame(height: data.rowHeight)
-                .help(model.name)
+                .buttonStyle(.plain)
+                .keyboardFocusRing(cornerRadius: 4, demoTarget: index == 0 ? .matrixModelFirst : nil)
+                .onHover { hovering in
+                    hoveredModelID = hovering ? model.id : (hoveredModelID == model.id ? nil : hoveredModelID)
+                    if scrubber.pinnedModelID == nil {
+                        scrubber.hoveredModelID = hovering ? model.id : (scrubber.hoveredModelID == model.id ? nil : scrubber.hoveredModelID)
+                    }
+                }
+                .padding(.trailing, 3)
+                .help(isFocused ? "Click to clear \(model.name) focus" : "Click to focus \(model.name) on chart")
+                .accessibilityLabel(model.name)
+                .accessibilityAddTraits(isFocused ? .isSelected : [])
             }
         }
         .lineLimit(1)
@@ -256,6 +340,7 @@ private struct MatrixHighlight: View {
     @ObservedObject var scrubber: Scrubber
     let data: MatrixData
     let proxy: ScrollViewProxy
+    let contrast: ColorSchemeContrast
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -266,9 +351,10 @@ private struct MatrixHighlight: View {
             Color.clear
             if let index {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(accent, lineWidth: 1.5)
+                    .strokeBorder(accent, lineWidth: contrast == .increased ? 2.0 : 1.5)
                     .background(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).fill(accent.opacity(0.10))
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(accent.opacity(contrast == .increased ? 0.16 : 0.10))
                     )
                     .frame(width: MatrixData.cellWidth, height: data.height)
                     .offset(x: CGFloat(index) * MatrixData.cellWidth)
@@ -322,6 +408,7 @@ struct MatrixCanvas: View, Equatable {
     }
 
     private func drawHeader(_ context: inout GraphicsContext, column: Comparison.Column, index: Int, x: CGFloat) {
+        let increased = data.contrast == .increased
         let startsDay = index == 0 || !data.labels.isSameDay(data.columns[index - 1].time, column.time)
         // Avoid colliding two weekday labels when column 0 is a single late-evening hour right before midnight.
         let nextStartsDay = index + 1 < data.columns.count
@@ -331,7 +418,11 @@ struct MatrixCanvas: View, Equatable {
                 var line = Path()
                 line.move(to: CGPoint(x: x, y: 2))
                 line.addLine(to: CGPoint(x: x, y: data.height))
-                context.stroke(line, with: .color(.primary.opacity(0.18)), lineWidth: 0.5)
+                context.stroke(
+                    line,
+                    with: .color(increased ? Theme.border(data.scheme, contrast: .increased) : .primary.opacity(0.18)),
+                    lineWidth: increased ? 1.0 : 0.5
+                )
             }
             if !(index == 0 && nextStartsDay) {
                 let day = Text(data.labels.weekday(column.time))
@@ -342,10 +433,13 @@ struct MatrixCanvas: View, Equatable {
         }
 
         let isDay = data.daylight.indices.contains(column.hours.lowerBound) ? data.daylight[column.hours.lowerBound] : true
+        let hourInk: Color = isDay
+            ? (increased ? .primary : .primary.opacity(0.88))
+            : (increased ? .primary.opacity(0.76) : .secondary.opacity(0.82))
         let hour = Text(data.labels.hour(column.time))
             .font(.system(size: 10, weight: isDay ? .medium : .regular))
             .monospacedDigit()
-            .styled(isDay ? .primary.opacity(0.85) : .secondary.opacity(0.75))
+            .styled(hourInk)
         context.draw(hour, at: CGPoint(x: x + MatrixData.cellWidth / 2, y: 21), anchor: .center)
     }
 
@@ -359,6 +453,7 @@ struct MatrixCanvas: View, Equatable {
         origin: CGPoint,
         isConsensus: Bool
     ) {
+        let increased = data.contrast == .increased
         let rect = CGRect(
             x: origin.x + 1.5,
             y: origin.y + 1.5,
@@ -366,15 +461,25 @@ struct MatrixCanvas: View, Equatable {
             height: data.rowHeight - 3
         )
         guard let value, value.isFinite else {
-            let missing = Text("·").font(.system(size: 11)).styled(.secondary.opacity(0.6))
+            let missing = Text("·")
+                .font(.system(size: 11))
+                .styled(increased ? Color.primary.opacity(0.68) : .secondary.opacity(0.6))
             context.draw(missing, at: CGPoint(x: rect.midX, y: rect.midY), anchor: .center)
             return
         }
 
+        let cellPath = Path(roundedRect: rect, cornerRadius: 5, style: .continuous)
         context.fill(
-            Path(roundedRect: rect, cornerRadius: 5, style: .continuous),
+            cellPath,
             with: .color(Theme.cellColor(metric: data.metric, value: value, scheme: data.scheme))
         )
+        if increased {
+            context.stroke(
+                Path(roundedRect: rect.insetBy(dx: 0.25, dy: 0.25), cornerRadius: 5, style: .continuous),
+                with: .color(Theme.border(data.scheme, contrast: .increased).opacity(0.45)),
+                lineWidth: 0.5
+            )
+        }
 
         let validDirection = direction.flatMap { $0.isFinite ? $0 : nil }
         let showsArrow = data.metric == .wind && validDirection != nil
@@ -384,16 +489,19 @@ struct MatrixCanvas: View, Equatable {
             let converted = data.formatter.precipitation.convert(max(value, 0))
             return data.formatter.precipitation == .inches ? converted < 0.005 : converted < 0.05
         }()
+        let textInk: Color = isFaint
+            ? (increased ? Color.primary.opacity(0.68) : .secondary.opacity(0.55))
+            : .primary
         let text = Text(data.formatter.compact(value, metric: data.metric))
             .font(.system(size: showsArrow ? 9.5 : 10.5, weight: isConsensus ? .semibold : .regular))
             .monospacedDigit()
-            .styled(isFaint ? .secondary.opacity(0.55) : .primary)
+            .styled(textInk)
         context.draw(text, at: CGPoint(x: rect.midX, y: showsArrow ? rect.maxY - 8 : rect.midY), anchor: .center)
 
         if showsArrow, let validDirection {
             context.fill(
                 Self.arrow(from: validDirection, center: CGPoint(x: rect.midX, y: rect.minY + 7.5)),
-                with: .color(.primary.opacity(isConsensus ? 0.95 : 0.72))
+                with: .color(.primary.opacity(isConsensus ? 1.0 : (increased ? 0.88 : 0.72)))
             )
         }
     }

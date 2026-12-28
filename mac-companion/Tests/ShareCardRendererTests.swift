@@ -140,6 +140,65 @@ private func makeMadridSnapshot(metric: Metric = .temperature, injectGap: Bool =
     )
 }
 
+private func makeStressSnapshot(metric: Metric = .temperature) -> ShareCardSnapshot {
+    let start = Date(timeIntervalSince1970: 1_798_444_800)
+    let city = City(
+        id: 3110044,
+        name: "San Sebastián de los Reyes",
+        region: "Community of Madrid",
+        country: "Spain",
+        countryCode: "ES",
+        latitude: 40.5564,
+        longitude: -3.6273,
+        timeZoneID: "Europe/Madrid"
+    )
+    let models = WeatherModel.catalog
+    let grid = TimeGrid(start: start, size: 48)
+    let baseOffsets: [Double] = [-2.2, -1.6, -0.7, 0.0, 0.8, 1.5, 2.4]
+    var samples: [String: [HourlySample?]] = [:]
+    for (mIdx, model) in models.enumerated() {
+        var rows: [HourlySample?] = []
+        for h in 0..<48 {
+            let t = Double(h)
+            let wave = 0.5 - 0.5 * cos(t * .pi / 12.0)
+            let diurnal = -12.0 + 11.5 * wave + 0.32 * t
+            let frontSplit = (h >= 24 && h <= 38)
+                ? Double(mIdx - 3) * 1.45 * sin(Double(h - 24) * .pi / 14.0)
+                : 0.0
+            let temp = diurnal + baseOffsets[mIdx % baseOffsets.count] + frontSplit
+            let rain: Double = (mIdx < 5 && (4...11).contains(h))
+                ? max(0, 2.6 * sin(Double(h - 3) * .pi / 9.0) + Double(mIdx) * 0.35)
+                : 0.0
+            let wind = max(1.0, 5.5 + 4.8 * sin(t * 0.22) + Double(mIdx) * 0.65)
+            rows.append(HourlySample(
+                temperature: temp,
+                windSpeed: wind,
+                windGusts: wind * 1.75,
+                windDirection: 245,
+                precipitation: rain,
+                precipitationProbability: rain > 0 ? 80 : 15,
+                cloudCover: 70
+            ))
+        }
+        samples[model.id] = rows
+    }
+    let comparison = Comparison(grid: grid, modelIDs: models.map(\.id), samples: samples)
+    let formatter = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+    let labels = TimeLabels(timeZone: TimeZone(identifier: "Europe/Madrid")!, clockFormat: .h24)
+    let summary = ConsensusSummary(comparison: comparison, isDaylight: true)
+    let biggestSplit = ConsensusEngine.biggestSplit(in: comparison, metric: metric)
+    return ShareCardSnapshot.build(
+        city: city,
+        comparison: comparison,
+        summary: summary,
+        metric: metric,
+        formatter: formatter,
+        timeLabels: labels,
+        biggestSplit: biggestSplit,
+        updatedAt: start
+    )
+}
+
 @main
 struct ShareCardRendererTestRunner {
     @MainActor
@@ -253,6 +312,55 @@ struct ShareCardRendererTestRunner {
                         expect(legendInk > 250, "\(metric) isDark=\(isDark) legend should render, got \(legendInk)")
                     }
                 }
+            }
+        }
+
+        test("ShareCardRenderer: Stress card (long city, negative/double-digit temps, rain + split callout) renders cleanly without collisions in Light & Dark") {
+            let snapshot = makeStressSnapshot(metric: .temperature)
+            expectEqual(snapshot.cityName, "San Sebastián de los Reyes")
+            expect(snapshot.heroTempText.hasPrefix("−12"), "Expected negative double-digit hero temp, got \(snapshot.heroTempText)")
+            expect(snapshot.modelRows.contains { $0.valueText.contains("−14.2") }, "Expected −14.2° model value in stress fixture")
+            expect(snapshot.footerText.contains("see rain (12 h)"), "Footer should include rain callout: \(snapshot.footerText)")
+            expect(snapshot.footerText.contains("Biggest split"), "Footer should include model-split callout: \(snapshot.footerText)")
+            expect(snapshot.scale.lower <= -10 && snapshot.scale.upper >= 10, "Scale should span negative to double-digit positive temps")
+
+            for isDark in [false, true] {
+                let png = ShareCardRenderer.renderPNGData(snapshot, isDark: isDark)
+                expect(png != nil, "Stress card isDark=\(isDark) should render")
+                guard let png, let img = decodeRGBA(png) else { continue }
+                expectEqual(img.width, 1080)
+                expectEqual(img.height, 1350)
+
+                let bg: (r: UInt8, g: UInt8, b: UInt8) = isDark ? (0, 0, 0) : (255, 255, 255)
+                let corner = pixelRGB(img, x: 8, y: 8)
+                expectEqual(corner.r, bg.r)
+                expectEqual(corner.g, bg.g)
+                expectEqual(corner.b, bg.b)
+
+                // City title draws ink on left, SKYSPLIT draws ink on right, and a guaranteed clear gutter
+                // separates them (x: 808..838 sits strictly between maxCityWidth and SKYSPLIT).
+                let cityInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 72, y: 66, width: 520, height: 64), bg: bg)
+                let gutterInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 812, y: 66, width: 26, height: 64), bg: bg)
+                let brandInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 854, y: 74, width: 156, height: 42), bg: bg)
+                expect(cityInk > 400, "Stress city title should render ink (isDark=\(isDark)), got \(cityInk)")
+                expectEqual(gutterInk, 0)
+                expect(brandInk > 120, "SKYSPLIT wordmark should render ink (isDark=\(isDark)), got \(brandInk)")
+
+                // Left margin outside pad (0..64) must remain completely clean even with negative double-digit Y ticks
+                let leftMarginInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 0, y: 400, width: 64, height: 470), bg: bg)
+                expectEqual(leftMarginInk, 0)
+
+                // Center gutter between 2 columns of MODELS COMPARED must remain completely clean (zero overflow)
+                let colGutterInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 512, y: 968, width: 56, height: 224), bg: bg)
+                expectEqual(colGutterInk, 0)
+
+                // Inline legend and rain+split footer both render crisp ink with clean margins
+                let legendInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 700, y: 922, width: 312, height: 36), bg: bg)
+                let footerInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 72, y: 1236, width: 936, height: 44), bg: bg)
+                let bottomMarginInk = countNonBackgroundPixels(in: img, rect: CGRect(x: 0, y: 1296, width: 1080, height: 54), bg: bg)
+                expect(legendInk > 250, "Stress inline legend should render ink (isDark=\(isDark)), got \(legendInk)")
+                expect(footerInk > 300, "Stress rain+split footer should render ink (isDark=\(isDark)), got \(footerInk)")
+                expectEqual(bottomMarginInk, 0)
             }
         }
 

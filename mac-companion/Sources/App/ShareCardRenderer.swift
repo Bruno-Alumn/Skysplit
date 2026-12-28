@@ -190,24 +190,36 @@ enum ShareCardRenderer {
         cg.fill(CGRect(x: 0, y: 0, width: width, height: height))
 
         // Header: City + SKYSPLIT wordmark + metric/window subtitle
+        let brandFont = NSFont.systemFont(ofSize: 26, weight: .semibold)
+        let brandWidth = ceil(measureText("SKYSPLIT", font: brandFont, tracking: 2.0).width)
+        let headerGap: CGFloat = 44
+        let maxCityWidth = max(240, width - pad * 2 - brandWidth - headerGap)
+        let baseCityFont = NSFont.systemFont(ofSize: 52, weight: .bold)
+        let cityFont = fittingFont(
+            for: snapshot.cityName,
+            maxWidth: maxCityWidth,
+            sizes: [52, 46, 42, 38, 34],
+            weight: .bold
+        )
+        let cityY = 66 + (baseCityFont.ascender - cityFont.ascender)
         drawText(
             snapshot.cityName,
-            at: CGPoint(x: pad, y: 66),
-            font: .systemFont(ofSize: 52, weight: .bold),
+            at: CGPoint(x: pad, y: cityY),
+            font: cityFont,
             color: palette.ink,
-            maxWidth: width - pad * 2 - 190
+            maxWidth: maxCityWidth
         )
         drawText(
             "SKYSPLIT",
             at: CGPoint(x: width - pad, y: 78),
-            font: .systemFont(ofSize: 26, weight: .semibold),
+            font: brandFont,
             color: palette.softInk,
             alignment: .right,
             tracking: 2.0
         )
         drawText(
             snapshot.subtitle,
-            at: CGPoint(x: pad, y: 132),
+            at: CGPoint(x: pad, y: 134),
             font: .monospacedDigitSystemFont(ofSize: 26, weight: .regular),
             color: palette.softInk,
             maxWidth: width - pad * 2
@@ -216,21 +228,26 @@ enum ShareCardRenderer {
         drawHairline(in: cg, y: 196, left: pad, right: width - pad, color: palette.hairline)
 
         // Hero consensus temperature + agreement / spread readout
+        let heroFont = NSFont.monospacedDigitSystemFont(ofSize: 132, weight: .semibold)
+        let heroWidth = ceil(measureText(snapshot.heroTempText, font: heroFont).width)
+        let rightColumnMaxWidth = max(260, (width - pad) - (pad + heroWidth + 32))
         drawText(
             snapshot.heroTempText,
             at: CGPoint(x: pad, y: 214),
-            font: .monospacedDigitSystemFont(ofSize: 132, weight: .semibold),
+            font: heroFont,
             color: palette.ink
         )
 
         if let agreementLabel = snapshot.agreementLabel, let confidence = snapshot.confidence {
             let rightEdge = width - pad
             let agrFont = NSFont.systemFont(ofSize: 31, weight: .semibold)
-            let agrSize = measureText(agreementLabel, font: agrFont)
             let dotRadius: CGFloat = 8.5
             let dotGap: CGFloat = 13
-            let dotCenterX = rightEdge - agrSize.width - dotGap - dotRadius
-            let dotCenterY: CGFloat = 271
+            let agrMaxWidth = max(140, rightColumnMaxWidth - dotRadius * 2 - dotGap)
+            let agrWidth = min(ceil(measureText(agreementLabel, font: agrFont).width), agrMaxWidth)
+            let dotCenterX = rightEdge - agrWidth - dotGap - dotRadius
+            let agrY: CGFloat = 252
+            let dotCenterY = round((agrY + agrFont.ascender - agrFont.xHeight * 0.55) * 2.0) / 2.0
 
             cg.setFillColor(palette.agreementColor(confidence, isDark: isDark).cgColor)
             cg.fillEllipse(in: CGRect(
@@ -241,21 +258,30 @@ enum ShareCardRenderer {
             ))
             drawText(
                 agreementLabel,
-                at: CGPoint(x: rightEdge, y: 252),
+                at: CGPoint(x: rightEdge, y: agrY),
                 font: agrFont,
                 color: palette.ink,
-                alignment: .right
+                alignment: .right,
+                maxWidth: agrMaxWidth
             )
         }
 
         if let spreadDetail = snapshot.spreadDetailText {
+            let spreadMaxWidth = min(520, rightColumnMaxWidth)
+            let spreadFont = fittingFont(
+                for: spreadDetail,
+                maxWidth: spreadMaxWidth,
+                sizes: [27, 25, 23],
+                weight: .regular,
+                monospacedDigits: true
+            )
             drawText(
                 spreadDetail,
                 at: CGPoint(x: width - pad, y: 304),
-                font: .monospacedDigitSystemFont(ofSize: 27, weight: .regular),
+                font: spreadFont,
                 color: palette.softInk,
                 alignment: .right,
-                maxWidth: 520
+                maxWidth: spreadMaxWidth
             )
         }
 
@@ -290,8 +316,10 @@ enum ShareCardRenderer {
         let startY: CGFloat = compactGrid ? 972 : 982
         let rowStep: CGFloat = compactGrid ? 56 : 68
         let labelFontSize: CGFloat = compactGrid ? 25 : 28
+        let labelFont = NSFont.systemFont(ofSize: labelFontSize, weight: .regular)
+        let valueFont = NSFont.monospacedDigitSystemFont(ofSize: labelFontSize, weight: .semibold)
         let dotSize: CGFloat = compactGrid ? 16 : 18
-        let dotYOffset: CGFloat = compactGrid ? 7.5 : 8.5
+        let dotYOffset = round((labelFont.ascender - labelFont.xHeight * 0.55 - dotSize / 2.0) * 2.0) / 2.0
         let labelXOffset: CGFloat = compactGrid ? 30 : 34
         for (idx, row) in snapshot.modelRows.enumerated() {
             let col = idx % 2
@@ -302,18 +330,20 @@ enum ShareCardRenderer {
             cg.setFillColor(palette.modelColor(row.model, isDark: isDark).cgColor)
             cg.fillEllipse(in: CGRect(x: x + 1, y: y + dotYOffset, width: dotSize, height: dotSize))
 
+            let valueWidth = ceil(measureText(row.valueText, font: valueFont).width)
+            let labelMaxWidth = max(80, colWidth - labelXOffset - valueWidth - 20)
             let labelName = row.model == .meteoFrance ? "Météo-France" : row.model.name
             drawText(
                 labelName,
                 at: CGPoint(x: x + labelXOffset, y: y),
-                font: .systemFont(ofSize: labelFontSize, weight: .regular),
+                font: labelFont,
                 color: palette.ink,
-                maxWidth: colWidth - 140
+                maxWidth: labelMaxWidth
             )
             drawText(
                 row.valueText,
                 at: CGPoint(x: x + colWidth, y: y),
-                font: .monospacedDigitSystemFont(ofSize: labelFontSize, weight: .semibold),
+                font: valueFont,
                 color: palette.ink,
                 alignment: .right
             )
@@ -321,12 +351,22 @@ enum ShareCardRenderer {
 
         // Footer
         drawHairline(in: cg, y: 1212, left: pad, right: width - pad, color: palette.hairline)
+        let footerMaxWidth = width - pad * 2
+        let baseFooterFont = NSFont.monospacedDigitSystemFont(ofSize: 25, weight: .regular)
+        let footerFont = fittingFont(
+            for: snapshot.footerText,
+            maxWidth: footerMaxWidth,
+            sizes: [25, 23, 21],
+            weight: .regular,
+            monospacedDigits: true
+        )
+        let footerY = 1244 + (baseFooterFont.ascender - footerFont.ascender)
         drawText(
             snapshot.footerText,
-            at: CGPoint(x: pad, y: 1244),
-            font: .monospacedDigitSystemFont(ofSize: 25, weight: .regular),
+            at: CGPoint(x: pad, y: footerY),
+            font: footerFont,
             color: palette.softInk,
-            maxWidth: width - pad * 2
+            maxWidth: footerMaxWidth
         )
     }
 
@@ -400,7 +440,7 @@ enum ShareCardRenderer {
         let maxTickWidth = snapshot.scale.ticks
             .map { measureText(UnitFormatter.fixed($0, snapshot.scale.decimals), font: tickFont).width }
             .max() ?? 48
-        let yAxisWidth: CGFloat = max(76, ceil(maxTickWidth) + 24)
+        let yAxisWidth: CGFloat = max(76, ceil(maxTickWidth) + 22)
         let bottomAxisHeight: CGFloat = 46
         let topPad: CGFloat = 18
         let plot = CGRect(
@@ -427,20 +467,40 @@ enum ShareCardRenderer {
         }
 
         // Gridlines first (before NSAttributedString.draw changes graphics state), then Y-axis labels
+        let drawsZeroLine = snapshot.metric == .temperature && lower < -0.1 && upper > 0.1
         cg.setStrokeColor(palette.hairline.cgColor)
         cg.setLineWidth(2)
         for tick in snapshot.scale.ticks {
+            if drawsZeroLine && abs(tick) < 1e-6 { continue }
             let y = yFor(tick)
             cg.move(to: CGPoint(x: plot.minX, y: y))
             cg.addLine(to: CGPoint(x: plot.maxX, y: y))
         }
         cg.strokePath()
+
+        // Subtle dashed freezing reference hairline when temperature spans across 0°
+        if drawsZeroLine {
+            let zeroY = yFor(0)
+            cg.saveGState()
+            let zeroColor = isDark
+                ? Palette.color(0x52A8FF, alpha: 0.44)
+                : Palette.color(0x1C64D1, alpha: 0.34)
+            cg.setStrokeColor(zeroColor.cgColor)
+            cg.setLineWidth(2)
+            cg.setLineDash(phase: 0, lengths: [8, 7])
+            cg.move(to: CGPoint(x: plot.minX, y: zeroY))
+            cg.addLine(to: CGPoint(x: plot.maxX, y: zeroY))
+            cg.strokePath()
+            cg.restoreGState()
+        }
+
+        let tickVerticalOffset = tickFont.ascender - tickFont.capHeight * 0.5
         for tick in snapshot.scale.ticks {
             let y = yFor(tick)
             let label = UnitFormatter.fixed(tick, snapshot.scale.decimals)
             drawText(
                 label,
-                at: CGPoint(x: plot.minX - 16, y: y - 13),
+                at: CGPoint(x: plot.minX - 16, y: y - tickVerticalOffset),
                 font: tickFont,
                 color: palette.softInk,
                 alignment: .right
@@ -656,9 +716,33 @@ enum ShareCardRenderer {
         cg.strokePath()
     }
 
-    private static func measureText(_ text: String, font: NSFont) -> CGSize {
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+    private static func measureText(_ text: String, font: NSFont, tracking: CGFloat = 0) -> CGSize {
+        var attrs: [NSAttributedString.Key: Any] = [.font: font]
+        if tracking != 0 {
+            attrs[.kern] = tracking
+        }
         return (text as NSString).size(withAttributes: attrs)
+    }
+
+    private static func fittingFont(
+        for text: String,
+        maxWidth: CGFloat,
+        sizes: [CGFloat],
+        weight: NSFont.Weight,
+        monospacedDigits: Bool = false
+    ) -> NSFont {
+        func makeFont(_ size: CGFloat) -> NSFont {
+            monospacedDigits
+                ? .monospacedDigitSystemFont(ofSize: size, weight: weight)
+                : .systemFont(ofSize: size, weight: weight)
+        }
+        for size in sizes {
+            let candidate = makeFont(size)
+            if ceil(measureText(text, font: candidate).width) <= maxWidth {
+                return candidate
+            }
+        }
+        return makeFont(sizes.last ?? 24)
     }
 
     private static func drawText(

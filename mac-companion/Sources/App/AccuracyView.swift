@@ -237,7 +237,14 @@ private struct LearningCard: View {
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.primary.opacity(effectiveContrast == .increased ? 0.18 : 0.09))
+                            .fill(Color.primary.opacity(effectiveContrast == .increased ? 0.22 : 0.09))
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(
+                                        effectiveContrast == .increased ? Theme.border(scheme, contrast: .increased) : Color.clear,
+                                        lineWidth: 0.5
+                                    )
+                            )
                         if checks > 0 {
                             Capsule()
                                 .fill(Theme.accent(scheme))
@@ -245,7 +252,7 @@ private struct LearningCard: View {
                         }
                     }
                 }
-                .frame(height: 4)
+                .frame(height: 4.5)
                 .accessibilityHidden(true)
                 Text(detail)
                     .font(.system(size: 11))
@@ -434,38 +441,55 @@ private struct LeaderboardRow: View {
     private func ranked(_ rank: Int) -> some View {
         let catalog = WeatherModel.named(model.modelID)
         let color = catalog?.color(scheme) ?? .secondary
+        let mutedInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
+        let labelInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.68) : Color.secondary.opacity(0.82)
+        let valueInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.92) : Color.primary.opacity(0.82)
         return HStack(alignment: .top, spacing: 8) {
             Text("#\(rank)")
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
-                .foregroundStyle(rank == 1 ? .primary : (effectiveContrast == .increased ? Color.primary.opacity(0.78) : .secondary))
+                .foregroundStyle(rank == 1 ? .primary : mutedInk)
                 .frame(width: 20, alignment: .leading)
                 .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 4.5) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Circle().fill(color).frame(width: 8, height: 8)
                     Text(catalog?.shortName ?? model.modelID)
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Spacer(minLength: 4)
+                    Text(AccuracyLabels.checks(model.sampleCount))
+                        .font(.system(size: 10))
+                        .monospacedDigit()
+                        .foregroundStyle(mutedInk)
                     Text(AccuracyLabels.value(of: model.accuracy, metric: metric, formatter: formatter) ?? "–")
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .frame(minWidth: metric == .overall ? 22 : 44, alignment: .trailing)
                 }
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
                         Capsule()
-                            .fill(Color.primary.opacity(effectiveContrast == .increased ? 0.16 : 0.08))
+                            .fill(Color.primary.opacity(effectiveContrast == .increased ? 0.20 : 0.08))
                         Capsule()
                             .fill(color)
                             .frame(width: max(proxy.size.width * (model.relativeScore ?? 0), 4))
                     }
                 }
                 .frame(height: 4)
-                ForEach(notes, id: \.self) { note in
-                    Text(note)
+                if metric == .overall {
+                    criteriaColumns(labelInk: labelInk, valueInk: valueInk)
+                    if let leadScores = leadColumnsData {
+                        leadColumns(leadScores, labelInk: labelInk, valueInk: valueInk)
+                    }
+                }
+                if let biasLine = tendencyLine {
+                    Text(biasLine)
                         .font(.system(size: 10.5))
                         .monospacedDigit()
-                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
+                        .foregroundStyle(mutedInk)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -475,6 +499,74 @@ private struct LeaderboardRow: View {
         .help(catalog?.name ?? model.modelID)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spokenSummary(rank: rank, name: catalog?.name ?? model.modelID))
+    }
+
+    /// Fixed-width tabular metric columns so Temp MAE, Rain hit rate, and Wind MAE align vertically across rows.
+    @ViewBuilder
+    private func criteriaColumns(labelInk: Color, valueInk: Color) -> some View {
+        let tempVal = AccuracyLabels.value(of: model.accuracy, metric: .temperature, formatter: formatter) ?? "–"
+        let rainVal = AccuracyLabels.value(of: model.accuracy, metric: .rain, formatter: formatter) ?? "–"
+        let windVal = AccuracyLabels.value(of: model.accuracy, metric: .wind, formatter: formatter) ?? "–"
+        HStack(spacing: 0) {
+            metricColumn(label: "Temp", value: tempVal, labelInk: labelInk, valueInk: valueInk)
+                .frame(width: 96, alignment: .leading)
+            metricColumn(label: "Rain", value: rainVal, labelInk: labelInk, valueInk: valueInk)
+                .frame(width: 78, alignment: .leading)
+            metricColumn(label: "Wind", value: windVal, labelInk: labelInk, valueInk: valueInk)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .font(.system(size: 10.5))
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+
+    /// Fixed-width tabular lead-time columns (+6 h / +12 h / +24 h) aligned beneath the criteria columns.
+    @ViewBuilder
+    private func leadColumns(
+        _ leads: [(label: String, score: String)],
+        labelInk: Color,
+        valueInk: Color
+    ) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(leads.enumerated()), id: \.offset) { idx, lead in
+                let col = metricColumn(label: lead.label, value: lead.score, labelInk: labelInk, valueInk: valueInk)
+                if idx == 0 {
+                    col.frame(width: 96, alignment: .leading)
+                } else if idx == 1 {
+                    col.frame(width: 78, alignment: .leading)
+                } else {
+                    col.frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+        .font(.system(size: 10))
+        .monospacedDigit()
+        .lineLimit(1)
+    }
+
+    private func metricColumn(label: String, value: String, labelInk: Color, valueInk: Color) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .foregroundStyle(labelInk)
+            Text(value)
+                .fontWeight(.medium)
+                .foregroundStyle(valueInk)
+                .monospacedDigit()
+        }
+    }
+
+    private var leadColumnsData: [(label: String, score: String)]? {
+        let parts: [(label: String, score: String)] = model.accuracy.leads.compactMap { lead in
+            lead.score.map { ("+\(lead.leadHours) h", UnitFormatter.fixed($0, 0)) }
+        }
+        return parts.count >= 2 ? parts : nil
+    }
+
+    private var tendencyLine: String? {
+        let tendencies = model.accuracy.tendencies(of: metric).map {
+            AccuracyLabels.note(for: $0, formatter: formatter).replacingOccurrences(of: " ", with: "\u{a0}")
+        }
+        return tendencies.isEmpty ? nil : tendencies.joined(separator: " · ")
     }
 
     private func spokenSummary(rank: Int, name: String) -> String {
@@ -722,11 +814,14 @@ private struct AccuracyTrendCard: View {
     var body: some View {
         let bounds = domain
         let startLabel = Self.dayLabel(firstDay)
+        let midDay = firstDay + spanDays / 2
+        let midLabel = spanDays >= 4 ? Self.dayLabel(midDay) : nil
         let endLabel = Self.dayLabel(lastDay)
         let activeIdx = activeDayIndex
         let activeDay = activeIdx.map { trend.days[$0] }
+        let axisInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.82) : Color.secondary
 
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 7) {
             HStack {
                 SectionEyebrow("History trend")
                 Spacer()
@@ -739,159 +834,192 @@ private struct AccuracyTrendCard: View {
                     Text("\(startLabel) – \(endLabel)")
                         .font(.system(size: 10, weight: .medium))
                         .monospacedDigit()
-                        .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
+                        .foregroundStyle(axisInk)
                 }
             }
 
-            HStack(spacing: 6) {
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text("\(Int(bounds.max.rounded()))")
+            VStack(spacing: 3) {
+                HStack(spacing: 6) {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text("\(Int(bounds.max.rounded()))")
+                        Spacer()
+                        Text("\(Int(((bounds.min + bounds.max) / 2).rounded()))")
+                        Spacer()
+                        Text("\(Int(bounds.min.rounded()))")
+                    }
+                    .font(.system(size: 9, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(axisInk)
+                    .frame(width: 24, height: Self.plotHeight)
+
+                    GeometryReader { proxy in
+                        let plotSize = proxy.size
+                        let clampedTooltipW = CGFloat(ChartLayout.tooltipWidth(
+                            preferred: Double(Self.tooltipWidth),
+                            containerWidth: Double(plotSize.width)
+                        ))
+
+                        ZStack(alignment: .topLeading) {
+                            Canvas { context, size in
+                                let increased = effectiveContrast == .increased
+                                let guideColor: Color = increased
+                                    ? Theme.border(scheme, contrast: .increased)
+                                    : (scheme == .dark ? Color.white.opacity(0.11) : Color.black.opacity(0.085))
+                                let guideWidth: CGFloat = increased ? 1.0 : 0.65
+                                let usableH = max(size.height - Self.padY * 2, 1)
+                                for step in 0...2 {
+                                    let y = Self.padY + usableH * CGFloat(step) / 2
+                                    var guide = Path()
+                                    guide.move(to: CGPoint(x: 0, y: y))
+                                    guide.addLine(to: CGPoint(x: size.width, y: y))
+                                    context.stroke(guide, with: .color(guideColor), lineWidth: guideWidth)
+                                }
+
+                                // Subtle midpoint vertical reference hairline for temporal orientation
+                                if midLabel != nil {
+                                    let midX = xPosition(for: midDay, width: size.width)
+                                    var vGuide = Path()
+                                    vGuide.move(to: CGPoint(x: midX, y: Self.padY))
+                                    vGuide.addLine(to: CGPoint(x: midX, y: size.height - Self.padY))
+                                    context.stroke(
+                                        vGuide,
+                                        with: .color(guideColor.opacity(increased ? 0.65 : 0.7)),
+                                        style: StrokeStyle(lineWidth: increased ? 0.85 : 0.5, dash: [2.5, 3.0])
+                                    )
+                                }
+
+                                for modelTrend in trend.series {
+                                    let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
+                                    var run: [CGPoint] = []
+                                    var lastPoint: CGPoint?
+                                    func flushRun() {
+                                        defer { run.removeAll(keepingCapacity: true) }
+                                        guard !run.isEmpty else { return }
+                                        if run.count == 1, let pt = run.first {
+                                            let dot = CGRect(x: pt.x - 2.3, y: pt.y - 2.3, width: 4.6, height: 4.6)
+                                            context.fill(Path(ellipseIn: dot), with: .color(color))
+                                            return
+                                        }
+                                        let curve = Self.smoothMonotonePath(run)
+                                        context.stroke(
+                                            curve,
+                                            with: .color(color),
+                                            style: StrokeStyle(
+                                                lineWidth: increased ? 2.1 : 1.75,
+                                                lineCap: .round,
+                                                lineJoin: .round
+                                            )
+                                        )
+                                    }
+                                    for pt in modelTrend.points {
+                                        guard pt.score.isFinite else {
+                                            flushRun()
+                                            continue
+                                        }
+                                        let point = CGPoint(
+                                            x: xPosition(for: pt.day, width: size.width),
+                                            y: yPosition(for: pt.score, bounds: bounds, height: size.height)
+                                        )
+                                        run.append(point)
+                                        lastPoint = point
+                                    }
+                                    flushRun()
+                                    if activeDay == nil, let end = lastPoint {
+                                        let dot = CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)
+                                        context.fill(Path(ellipseIn: dot), with: .color(color))
+                                    }
+                                }
+
+                                // Interactive scrub hairline rule + highlighted haloed dots on each ranked model curve
+                                if let activeDay {
+                                    let ruleX = xPosition(for: activeDay, width: size.width)
+                                    var rule = Path()
+                                    rule.move(to: CGPoint(x: ruleX, y: Self.padY))
+                                    rule.addLine(to: CGPoint(x: ruleX, y: size.height - Self.padY))
+                                    context.stroke(
+                                        rule,
+                                        with: .color(.primary.opacity(increased ? 0.76 : 0.48)),
+                                        lineWidth: increased ? 1.25 : 1
+                                    )
+
+                                    let halo = Theme.canvasHalo(scheme)
+                                    for modelTrend in trend.series {
+                                        guard let pt = modelTrend.points.first(where: { $0.day == activeDay }),
+                                              pt.score.isFinite
+                                        else { continue }
+                                        let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
+                                        let y = yPosition(for: pt.score, bounds: bounds, height: size.height)
+                                        let r: CGFloat = 3.5
+                                        let dot = Path(ellipseIn: CGRect(x: ruleX - r, y: y - r, width: r * 2, height: r * 2))
+                                        context.fill(dot, with: .color(color))
+                                        context.stroke(dot, with: .color(halo), lineWidth: 1.15)
+                                    }
+                                }
+                            }
+
+                            if let activeDay {
+                                let rows = scrubRows(for: activeDay)
+                                if !rows.isEmpty {
+                                    let ruleX = xPosition(for: activeDay, width: plotSize.width)
+                                    let tipX = CGFloat(ChartLayout.tooltipX(
+                                        anchorX: Double(ruleX),
+                                        plotMidX: Double(plotSize.width / 2),
+                                        containerWidth: Double(plotSize.width),
+                                        tooltipWidth: Double(clampedTooltipW),
+                                        gap: 10
+                                    ))
+                                    AccuracyTrendTooltip(
+                                        dateLabel: Self.dayLabel(activeDay),
+                                        rows: rows
+                                    )
+                                    .frame(width: clampedTooltipW)
+                                    .offset(x: tipX, y: 2)
+                                }
+                            }
+                        }
+                        .environment(\.layoutDirection, .leftToRight)
+                        .contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case let .active(location):
+                                let next = nearestDayIndex(at: location.x, width: plotSize.width)
+                                if hoveredDayIndex != next { hoveredDayIndex = next }
+                            case .ended:
+                                if hoveredDayIndex != nil { hoveredDayIndex = nil }
+                            }
+                        }
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { value in
+                                    let next = nearestDayIndex(at: value.location.x, width: plotSize.width)
+                                    if hoveredDayIndex != next { hoveredDayIndex = next }
+                                }
+                                .onEnded { value in
+                                    let tapped = nearestDayIndex(at: value.location.x, width: plotSize.width)
+                                    if abs(value.translation.width) <= 4, let tapped {
+                                        pinnedDayIndex = pinnedDayIndex == tapped ? nil : tapped
+                                    }
+                                    hoveredDayIndex = nil
+                                }
+                        )
+                    }
+                    .frame(height: Self.plotHeight)
+                }
+
+                // Crisp X-axis date anchors aligned directly beneath the plot canvas
+                HStack(spacing: 0) {
+                    Text(startLabel)
                     Spacer()
-                    Text("\(Int(((bounds.min + bounds.max) / 2).rounded()))")
-                    Spacer()
-                    Text("\(Int(bounds.min.rounded()))")
+                    if let midLabel {
+                        Text(midLabel)
+                        Spacer()
+                    }
+                    Text(endLabel)
                 }
                 .font(.system(size: 9, weight: .medium))
                 .monospacedDigit()
-                .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary)
-                .frame(width: 22)
-
-                GeometryReader { proxy in
-                    let plotSize = proxy.size
-                    let clampedTooltipW = CGFloat(ChartLayout.tooltipWidth(
-                        preferred: Double(Self.tooltipWidth),
-                        containerWidth: Double(plotSize.width)
-                    ))
-
-                    ZStack(alignment: .topLeading) {
-                        Canvas { context, size in
-                            let guideColor = Theme.border(scheme, contrast: effectiveContrast)
-                            let guideWidth: CGFloat = effectiveContrast == .increased ? 1.0 : 0.6
-                            let usableH = max(size.height - Self.padY * 2, 1)
-                            for step in 0...2 {
-                                let y = Self.padY + usableH * CGFloat(step) / 2
-                                var guide = Path()
-                                guide.move(to: CGPoint(x: 0, y: y))
-                                guide.addLine(to: CGPoint(x: size.width, y: y))
-                                context.stroke(guide, with: .color(guideColor), lineWidth: guideWidth)
-                            }
-
-                            for modelTrend in trend.series {
-                                let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
-                                var run: [CGPoint] = []
-                                var lastPoint: CGPoint?
-                                func flushRun() {
-                                    defer { run.removeAll(keepingCapacity: true) }
-                                    guard !run.isEmpty else { return }
-                                    if run.count == 1, let pt = run.first {
-                                        let dot = CGRect(x: pt.x - 2.3, y: pt.y - 2.3, width: 4.6, height: 4.6)
-                                        context.fill(Path(ellipseIn: dot), with: .color(color))
-                                        return
-                                    }
-                                    let curve = Self.smoothMonotonePath(run)
-                                    context.stroke(
-                                        curve,
-                                        with: .color(color),
-                                        style: StrokeStyle(
-                                            lineWidth: effectiveContrast == .increased ? 2.1 : 1.75,
-                                            lineCap: .round,
-                                            lineJoin: .round
-                                        )
-                                    )
-                                }
-                                for pt in modelTrend.points {
-                                    guard pt.score.isFinite else {
-                                        flushRun()
-                                        continue
-                                    }
-                                    let point = CGPoint(
-                                        x: xPosition(for: pt.day, width: size.width),
-                                        y: yPosition(for: pt.score, bounds: bounds, height: size.height)
-                                    )
-                                    run.append(point)
-                                    lastPoint = point
-                                }
-                                flushRun()
-                                if activeDay == nil, let end = lastPoint {
-                                    let dot = CGRect(x: end.x - 2.3, y: end.y - 2.3, width: 4.6, height: 4.6)
-                                    context.fill(Path(ellipseIn: dot), with: .color(color))
-                                }
-                            }
-
-                            // Interactive scrub hairline rule + highlighted haloed dots on each ranked model curve
-                            if let activeDay {
-                                let ruleX = xPosition(for: activeDay, width: size.width)
-                                var rule = Path()
-                                rule.move(to: CGPoint(x: ruleX, y: Self.padY))
-                                rule.addLine(to: CGPoint(x: ruleX, y: size.height - Self.padY))
-                                context.stroke(
-                                    rule,
-                                    with: .color(.primary.opacity(effectiveContrast == .increased ? 0.72 : 0.48)),
-                                    lineWidth: effectiveContrast == .increased ? 1.25 : 1
-                                )
-
-                                let halo = Theme.canvasHalo(scheme)
-                                for modelTrend in trend.series {
-                                    guard let pt = modelTrend.points.first(where: { $0.day == activeDay }),
-                                          pt.score.isFinite
-                                    else { continue }
-                                    let color = WeatherModel.named(modelTrend.modelID)?.color(scheme) ?? .secondary
-                                    let y = yPosition(for: pt.score, bounds: bounds, height: size.height)
-                                    let r: CGFloat = 3.5
-                                    let dot = Path(ellipseIn: CGRect(x: ruleX - r, y: y - r, width: r * 2, height: r * 2))
-                                    context.fill(dot, with: .color(color))
-                                    context.stroke(dot, with: .color(halo), lineWidth: 1.15)
-                                }
-                            }
-                        }
-
-                        if let activeDay {
-                            let rows = scrubRows(for: activeDay)
-                            if !rows.isEmpty {
-                                let ruleX = xPosition(for: activeDay, width: plotSize.width)
-                                let tipX = CGFloat(ChartLayout.tooltipX(
-                                    anchorX: Double(ruleX),
-                                    plotMidX: Double(plotSize.width / 2),
-                                    containerWidth: Double(plotSize.width),
-                                    tooltipWidth: Double(clampedTooltipW),
-                                    gap: 10
-                                ))
-                                AccuracyTrendTooltip(
-                                    dateLabel: Self.dayLabel(activeDay),
-                                    rows: rows
-                                )
-                                .frame(width: clampedTooltipW)
-                                .offset(x: tipX, y: 2)
-                            }
-                        }
-                    }
-                    .environment(\.layoutDirection, .leftToRight)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case let .active(location):
-                            let next = nearestDayIndex(at: location.x, width: plotSize.width)
-                            if hoveredDayIndex != next { hoveredDayIndex = next }
-                        case .ended:
-                            if hoveredDayIndex != nil { hoveredDayIndex = nil }
-                        }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                let next = nearestDayIndex(at: value.location.x, width: plotSize.width)
-                                if hoveredDayIndex != next { hoveredDayIndex = next }
-                            }
-                            .onEnded { value in
-                                let tapped = nearestDayIndex(at: value.location.x, width: plotSize.width)
-                                if abs(value.translation.width) <= 4, let tapped {
-                                    pinnedDayIndex = pinnedDayIndex == tapped ? nil : tapped
-                                }
-                                hoveredDayIndex = nil
-                            }
-                    )
-                }
-                .frame(height: Self.plotHeight)
+                .foregroundStyle(axisInk)
+                .padding(.leading, 30)
             }
 
             AccuracyLegendFlow(horizontalSpacing: 10, verticalSpacing: 4) {
@@ -1060,15 +1188,17 @@ private struct AccuracyTrendCard: View {
         }
 
         var body: some View {
+            let mutedInk: Color = effectiveContrast == .increased ? Color.primary.opacity(0.82) : Color.secondary
             VStack(alignment: .leading, spacing: rows.count > 5 ? 1 : 2) {
                 HStack(spacing: 4) {
                     Text(dateLabel)
                         .font(.system(size: 10, weight: .semibold))
+                        .monospacedDigit()
                         .foregroundStyle(.primary)
                     Spacer(minLength: 4)
                     Text("pts")
                         .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(mutedInk)
                 }
                 .padding(.bottom, 1)
 
@@ -1079,7 +1209,7 @@ private struct AccuracyTrendCard: View {
                             .frame(width: 6, height: 6)
                         Text(row.shortName)
                             .font(.system(size: 9.5, weight: .medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(mutedInk)
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Text("\(Int(row.score.rounded()))")
