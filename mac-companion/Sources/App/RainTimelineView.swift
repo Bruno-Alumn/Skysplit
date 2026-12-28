@@ -393,12 +393,12 @@ private struct PrecipitationTotalsBar: View {
                 .frame(height: isIncreasedContrast ? 1 : 0.5)
 
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text("24 h accumulation")
+                Text("24\u{00A0}h accumulation")
                     .font(.system(size: 10.5, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(mutedInk)
                 Spacer(minLength: 4)
-                Text(rangeText.map { "\(totalText) \($0)" } ?? totalText)
+                Text(UnitFormatter.nonBreakingUnits(rangeText.map { "\(totalText) \($0)" } ?? totalText))
                     .font(.system(size: 10.5, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(.primary)

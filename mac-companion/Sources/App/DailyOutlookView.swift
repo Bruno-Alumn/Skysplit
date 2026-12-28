@@ -316,7 +316,7 @@ private struct DayExpandedEnvelopePanel: View {
                 Spacer(minLength: 4)
 
                 Button(action: onToggleFocusChart) {
-                    Text(isChartFocused ? "Back to 48 h" : "Focus chart")
+                    Text(isChartFocused ? "Back to 48\u{00A0}h" : "Focus chart")
                         .font(.system(size: 10, weight: .medium))
                         .foregroundStyle(
                             isChartFocused

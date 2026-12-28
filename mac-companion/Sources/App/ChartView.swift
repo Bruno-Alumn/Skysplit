@@ -131,7 +131,7 @@ private struct ChartPlotCard: View, Equatable {
     }
 
     private func dayBanner(_ day: DailyOutlook) -> some View {
-        let dayLabel = day.hours.lowerBound == 0 ? "Today (next 24 h)" : labels.weekday(day.start)
+        let dayLabel = day.hours.lowerBound == 0 ? "Today (next 24\u{00A0}h)" : labels.weekday(day.start)
         return HStack(spacing: 6) {
             Circle()
                 .fill(Theme.accent(scheme))
@@ -144,7 +144,7 @@ private struct ChartPlotCard: View, Equatable {
             Spacer(minLength: 4)
             Button(action: onClearDay) {
                 HStack(spacing: 3) {
-                    Text("Back to 48 h")
+                    Text("Back to 48\u{00A0}h")
                     Image(systemName: "xmark")
                         .font(.system(size: 8.5, weight: .bold))
                 }

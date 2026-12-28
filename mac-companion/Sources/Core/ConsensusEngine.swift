@@ -840,8 +840,7 @@ enum ConsensusEngine {
             let windowH = use3h ? 3 : 6
             let isSevere = (drop3.map { $0 <= pressureSevereDrop3hHpa + epsilon } ?? false)
                 || (drop6.map { $0 <= pressureSevereDrop6hHpa + epsilon } ?? false)
-            let prefix = isSevere ? "Steep front" : "Rapid drop"
-            let mag = UnitFormatter.fixed(abs(chosenDrop), 1)
+            let label = UnitFormatter().pressureFrontLabel(dropHpa: chosenDrop, windowHours: windowH, isSevere: isSevere)
             candidates.append(
                 PressureFrontMarker(
                     hourIndex: i,
@@ -850,7 +849,7 @@ enum ConsensusEngine {
                     dropHpa: chosenDrop,
                     windowHours: windowH,
                     isSevere: isSevere,
-                    label: "\(prefix) · −\(mag) hPa / \(windowH)h"
+                    label: label
                 )
             )
         }

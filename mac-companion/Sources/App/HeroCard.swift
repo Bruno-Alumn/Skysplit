@@ -202,11 +202,11 @@ struct HeroCard: View {
     private func rainText(_ outlook: RainAgreement) -> String {
         let hours = ConsensusSummary.rainOutlookHours
         guard summary.isRainExpected else {
-            return "\(outlook.totalModels - outlook.rainyModels)/\(outlook.totalModels) dry for \(hours) h"
+            return "\(outlook.totalModels - outlook.rainyModels)/\(outlook.totalModels) dry for \(hours)\u{00A0}h"
         }
         let models = "\(outlook.rainyModels)/\(outlook.totalModels) rain"
         guard let start = summary.rainStart, let now = store.comparison?.grid.start else { return models }
-        return start <= now ? "\(models) now" : "\(models) from \(store.timeLabels.time(start))"
+        return UnitFormatter.nonBreakingUnits(start <= now ? "\(models) now" : "\(models) from \(store.timeLabels.time(start))")
     }
 
     // MARK: Insights
@@ -224,7 +224,7 @@ struct HeroCard: View {
             detail: split.map { split in
                 "\(name(split.highestModelID)) \(short(split.highestValue, split.metric))"
                     + " vs \(name(split.lowestModelID)) \(short(split.lowestValue, split.metric))"
-            } ?? "On \(store.metric.name.lowercased()) for 48 h",
+            } ?? "On \(store.metric.name.lowercased()) for 48\u{00A0}h",
             hour: split?.index
         ) {
             EmptyView()
@@ -237,15 +237,15 @@ struct HeroCard: View {
         let preset = store.outdoorPreset
         let emptyDetail: String = switch preset {
         case .stargazing: "Too cloudy, wet or uncertain"
-        case .custom: "No 2 h match for thresholds"
+        case .custom: "No 2\u{00A0}h match for thresholds"
         default: "Too wet, windy or uncertain"
         }
         return InsightCell(
             store: store,
             scrubber: store.scrubber,
             title: "Best outdoor",
-            value: window.map { store.timeLabels.range(from: $0.start, to: $0.end) } ?? "None in 48 h",
-            detail: window.map { "\($0.hours.count) h · \($0.confidence.label) agreement" } ?? emptyDetail,
+            value: window.map { UnitFormatter.nonBreakingUnits(store.timeLabels.range(from: $0.start, to: $0.end)) } ?? "None in 48\u{00A0}h",
+            detail: window.map { "\($0.hours.count)\u{00A0}h · \($0.confidence.label) agreement" } ?? emptyDetail,
             hour: window?.hours.lowerBound
         ) {
             OutdoorPresetMenu(store: store, isEditingCustom: $isEditingCustomOutdoor)

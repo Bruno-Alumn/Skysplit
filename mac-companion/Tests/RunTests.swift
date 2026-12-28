@@ -6978,7 +6978,7 @@ enum RunTests {
             expectEqual(imperial.pressure(1013.25), "29.92 inHg")
             expectEqual(mmhg.pressure(1013.25), "760 mmHg")
             expectEqual(imperial.pressureDelta(-6.4, includeUnit: true), "−0.19 inHg")
-            expectEqual(imperial.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true), "Steep front · −0.19 inHg / 3h")
+            expectEqual(imperial.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true), "Steep front · −0.19\u{00A0}inHg / 3\u{00A0}h")
             expectEqual(imperial.pressure(.nan), "–")
             expectEqual(imperial.pressureDelta(.infinity, includeUnit: true), "–")
 
@@ -11970,7 +11970,7 @@ enum RunTests {
             expectEqual(imperial.pressure(998.985, includeUnit: false), "29.50")
             expectEqual(imperial.pressure(1020.996, includeUnit: false), "30.15")
             expectEqual(imperial.pressureDelta(-6.4, includeUnit: true), "−0.19 inHg")
-            expectEqual(imperial.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true), "Steep front · −0.19 inHg / 3h")
+            expectEqual(imperial.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true), "Steep front · −0.19\u{00A0}inHg / 3\u{00A0}h")
             expectEqual(PressureUnit.inHg.standardAtmosphereLabel, "29.92")
 
             // Accuracy labels in Imperial (°F & mph)
@@ -12021,7 +12021,7 @@ enum RunTests {
             let nbsp = "\u{00A0}"
             expectEqual(
                 UnitFormatter.nonBreakingUnits("29.92 inHg · 42 mph · 0.85 in/h · 0.85 in in the next 12 h · Until 9 PM · 12:16 PM"),
-                "29.92\(nbsp)inHg · 42\(nbsp)mph · 0.85\(nbsp)in/h · 0.85\(nbsp)in in the next 12 h · Until 9\(nbsp)PM · 12:16\(nbsp)PM"
+                "29.92\(nbsp)inHg · 42\(nbsp)mph · 0.85\(nbsp)in/h · 0.85\(nbsp)in in the next 12\(nbsp)h · Until 9\(nbsp)PM · 12:16\(nbsp)PM"
             )
             expectEqual(
                 UnitFormatter.nonBreakingUnits("See rain in 2 hours at 11 AM"),
@@ -12066,6 +12066,116 @@ enum RunTests {
             expectEqual(metricSnap.temperatureUnit, .celsius)
             expectClose(metricSnap.freezingReferenceValue, 0.0, accuracy: 1e-9)
             expectEqual(metricSnap.showsFreezingReferenceLine, true)
+        }
+
+        test("Unified non-breaking unit spacing for 3 h / 48 h / pressure fronts & VoiceOver expansion") {
+            let nbsp = "\u{00A0}"
+            let imperial = UnitFormatter(temperature: .fahrenheit, wind: .mph, precipitation: .inches, pressure: .inHg)
+            let metric = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let mmhg = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .mmHg)
+
+            // Pressure front labels in all units use consistent non-breaking spacing (`−0.19 inHg / 3 h`, `−6.4 hPa / 3 h`)
+            expectEqual(
+                imperial.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true),
+                "Steep front · −0.19\(nbsp)inHg / 3\(nbsp)h"
+            )
+            expectEqual(
+                metric.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true),
+                "Steep front · −6.4\(nbsp)hPa / 3\(nbsp)h"
+            )
+            expectEqual(
+                metric.pressureFrontLabel(dropHpa: -4.2, windowHours: 3, isSevere: false),
+                "Rapid drop · −4.2\(nbsp)hPa / 3\(nbsp)h"
+            )
+            expectEqual(
+                metric.pressureFrontLabel(dropHpa: -6.5, windowHours: 6, isSevere: false),
+                "Rapid drop · −6.5\(nbsp)hPa / 6\(nbsp)h"
+            )
+            expectEqual(
+                mmhg.pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true),
+                "Steep front · −4.8\(nbsp)mmHg / 3\(nbsp)h"
+            )
+
+            // Hour, day, and air-quality unit tokens bind cleanly without touching full English words
+            expectEqual(
+                UnitFormatter.nonBreakingUnits("Falling · −0.19 / 3 h · −0.19 inHg / 48 h · 24 h · 21 d · PM2.5 8.2 µg/m³"),
+                "Falling · −0.19 / 3\(nbsp)h · −0.19\(nbsp)inHg / 48\(nbsp)h · 24\(nbsp)h · 21\(nbsp)d · PM2.5 8.2\(nbsp)µg/m³"
+            )
+            expectEqual(
+                UnitFormatter.nonBreakingUnits("Over 3 hours and 21 days in 2 hours"),
+                "Over 3 hours and 21 days in 2 hours"
+            )
+
+            // ConsensusEngine.pressureHistory48h front marker labels use unified `/ 3 h` spacing (never `/ 3h`)
+            let grid = TimeGrid(start: Date(timeIntervalSince1970: 1_772_474_400), size: 24)
+            var samples: [HourlySample?] = []
+            for h in 0..<24 {
+                let p = h < 6 ? 1020.0 : (h <= 10 ? 1020.0 - Double(h - 5) * 2.2 : 1009.0)
+                samples.append(HourlySample(temperature: 10, surfacePressure: p))
+            }
+            let comp = Comparison(grid: grid, modelIDs: ["ecmwf_ifs025"], samples: ["ecmwf_ifs025": samples])
+            let history = ConsensusEngine.pressureHistory48h(in: comp)
+            expectEqual(history?.frontMarkers.isEmpty, false)
+            if let label = history?.frontMarkers.first?.label {
+                expect(label.contains("\(nbsp)hPa / 3\(nbsp)h"))
+                expect(!label.contains("/ 3h"))
+            }
+
+            // AccessibilityFormatting expands non-breaking `48 h` / `7 h` / `1 h` naturally for VoiceOver
+            let spoken = AccessibilityFormatting.insightPillLabel(
+                title: "Best outdoor",
+                value: "None in 48\(nbsp)h",
+                detail: "No 2\(nbsp)h match · 1\(nbsp)h rain"
+            )
+            expectEqual(spoken, "Best outdoor: None in 48 hours, No 2 hours match, 1 hour rain")
+        }
+
+        test("HorizontalEdgeFade computes scroll-aware leading/trailing opacities and zero fade when content fits") {
+            // Content fits without horizontal scrolling -> zero fade on both edges
+            expectEqual(HorizontalEdgeFade.compute(scrollOffset: 0, contentWidth: 288, viewportWidth: 305), .none)
+            expectEqual(HorizontalEdgeFade.compute(scrollOffset: 0, contentWidth: 305, viewportWidth: 305), .none)
+            expectEqual(HorizontalEdgeFade.compute(scrollOffset: 0, contentWidth: 305.8, viewportWidth: 305), .none)
+
+            // Overflowing matrix (48 cols * 36pt = 1728pt inside 305pt viewport; maxScroll = 1423pt)
+            let start = HorizontalEdgeFade.compute(scrollOffset: 0, contentWidth: 1728, viewportWidth: 305)
+            expectClose(start.leadingAlpha, 0.0, accuracy: 1e-9)
+            expectClose(start.trailingAlpha, 1.0, accuracy: 1e-9)
+
+            // Halfway into leading ramp (12pt of 24pt)
+            let early = HorizontalEdgeFade.compute(scrollOffset: 12, contentWidth: 1728, viewportWidth: 305)
+            expectClose(early.leadingAlpha, 0.5, accuracy: 1e-9)
+            expectClose(early.trailingAlpha, 1.0, accuracy: 1e-9)
+
+            // Mid-scroll: both leading and trailing edges active
+            let mid = HorizontalEdgeFade.compute(scrollOffset: 400, contentWidth: 1728, viewportWidth: 305)
+            expectClose(mid.leadingAlpha, 1.0, accuracy: 1e-9)
+            expectClose(mid.trailingAlpha, 1.0, accuracy: 1e-9)
+
+            // Halfway out of trailing ramp (12pt remaining)
+            let nearEnd = HorizontalEdgeFade.compute(scrollOffset: 1411, contentWidth: 1728, viewportWidth: 305)
+            expectClose(nearEnd.leadingAlpha, 1.0, accuracy: 1e-9)
+            expectClose(nearEnd.trailingAlpha, 0.5, accuracy: 1e-9)
+
+            // Scrolled all the way to trailing end -> leading active, trailing 0
+            let end = HorizontalEdgeFade.compute(scrollOffset: 1423, contentWidth: 1728, viewportWidth: 305)
+            expectClose(end.leadingAlpha, 1.0, accuracy: 1e-9)
+            expectClose(end.trailingAlpha, 0.0, accuracy: 1e-9)
+
+            // Rubber-band overscroll clamping
+            let overscrollLeft = HorizontalEdgeFade.compute(scrollOffset: -20, contentWidth: 1728, viewportWidth: 305)
+            expectEqual(overscrollLeft, start)
+            let overscrollRight = HorizontalEdgeFade.compute(scrollOffset: 1600, contentWidth: 1728, viewportWidth: 305)
+            expectEqual(overscrollRight, end)
+
+            // Invalid / non-finite / zero-width guards
+            expectEqual(HorizontalEdgeFade.compute(scrollOffset: .nan, contentWidth: 1728, viewportWidth: 305), .none)
+            expectEqual(HorizontalEdgeFade.compute(scrollOffset: 0, contentWidth: 1728, viewportWidth: 0), .none)
+            expectEqual(HorizontalEdgeFade.compute(scrollOffset: 0, contentWidth: 1728, viewportWidth: 305, rampDistance: 0), .none)
+
+            // Fade band width clamping on standard vs narrow viewports
+            expectClose(HorizontalEdgeFade.fadeWidth(preferred: 34, viewportWidth: 305), 34.0, accuracy: 1e-9)
+            expectClose(HorizontalEdgeFade.fadeWidth(preferred: 34, viewportWidth: 100), 22.0, accuracy: 1e-9)
+            expectClose(HorizontalEdgeFade.fadeWidth(preferred: 34, viewportWidth: 0), 0.0, accuracy: 1e-9)
         }
     }
 }

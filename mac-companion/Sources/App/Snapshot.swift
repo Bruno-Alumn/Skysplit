@@ -776,7 +776,7 @@ enum Snapshot {
             dropHpa: -6.4,
             windowHours: 3,
             isSevere: true,
-            label: "Steep front · −6.4 hPa / 3h"
+            label: UnitFormatter().pressureFrontLabel(dropHpa: -6.4, windowHours: 3, isSevere: true)
         )
         return PressureHistory48h(
             points: points,

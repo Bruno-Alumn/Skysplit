@@ -977,7 +977,7 @@ private struct CityGlanceBadge: View {
             if let outlook = glance.rainOutlook, outlook.totalModels >= 2 {
                 return ("\(outlook.rainyModels)/\(outlook.totalModels) rain", true)
             }
-            return ("Rain · 12h", true)
+            return ("Rain · 12\u{00A0}h", true)
         }
         if let temp = glance.temperature, temp.count >= 2 {
             return (formatter.halfSpread(temp), false)

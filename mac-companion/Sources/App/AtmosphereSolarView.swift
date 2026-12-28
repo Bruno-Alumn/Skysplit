@@ -291,9 +291,10 @@ struct AtmosphereSolarSection: View {
         isChartExpanded: Bool,
         hasRapidDrop: Bool
     ) -> some View {
-        let value = pressure.map { store.formatter.pressure($0) } ?? "–"
-        let subtitle = trend.map { "\($0.direction.label) · \(store.formatter.pressureDelta($0.deltaHpa)) / 3h" }
-            ?? "Sea-level pressure"
+        let value = pressure.map { UnitFormatter.nonBreakingUnits(store.formatter.pressure($0)) } ?? "–"
+        let subtitle = trend.map {
+            UnitFormatter.nonBreakingUnits("\($0.direction.label) · \(store.formatter.pressureDelta($0.deltaHpa)) / 3 h")
+        } ?? "Sea-level pressure"
         let arrowColor: Color = {
             switch trend?.direction {
             case .rising: return Theme.color(for: .high, scheme: scheme)
@@ -313,7 +314,7 @@ struct AtmosphereSolarSection: View {
                                 .fill(Theme.color(for: .low, scheme: scheme))
                                 .frame(width: 4.5, height: 4.5)
                         }
-                        Text("48 h")
+                        Text("48\u{00A0}h")
                             .font(.system(size: 9.5, weight: .medium))
                             .foregroundStyle(isChartExpanded ? .primary : .secondary)
                         Image(systemName: isChartExpanded ? "chevron.up" : "chevron.down")
@@ -526,7 +527,7 @@ struct AtmosphereSolarSection: View {
                     }
                 }
                 if !detailLine.isEmpty {
-                    Text(detailLine)
+                    Text(UnitFormatter.nonBreakingUnits(detailLine))
                         .font(.system(size: 10.5))
                         .monospacedDigit()
                         .foregroundStyle(.secondary)
@@ -796,7 +797,7 @@ private struct SolarDaylightArcView: View {
             return UnitFormatter.duration(minutes: solarDay.daylightMinutes)
         }()
         let daylightSub: String = {
-            if solarDay.isPolarDay { return "24h daylight" }
+            if solarDay.isPolarDay { return "24\u{00A0}h daylight" }
             if solarDay.isPolarNight { return "Sun below horizon" }
             if solarDay.activeLightPhase == .goldenHour { return "Golden hour now" }
             if solarDay.activeLightPhase == .blueHour { return "Blue hour now" }
@@ -1456,12 +1457,13 @@ private struct BarometricPressureChartView: View {
             let axisW = Self.axisLabelWidth(paddedMin: paddedMin, paddedMax: paddedMax, formatter: formatter)
             let minText = formatter.pressure(history.minHpa, includeUnit: false)
             let maxText = formatter.pressure(history.maxHpa, includeUnit: true)
-            let rangeText = "\(minText)–\(maxText)"
-            let netText = "\(formatter.pressureDelta(history.netChangeHpa, includeUnit: true)) / 48 h"
+            let rangeText = UnitFormatter.nonBreakingUnits("\(minText)–\(maxText)")
+            let netText = UnitFormatter.nonBreakingUnits("\(formatter.pressureDelta(history.netChangeHpa, includeUnit: true)) / 48 h")
+            let netSpoken = "\(formatter.pressureDelta(history.netChangeHpa, includeUnit: false)) \(formatter.pressure.spokenName) over 48 hours"
 
             let spoken: String = {
                 var parts = [
-                    "48-hour sea-level barometric pressure ranging from \(minText) to \(formatter.pressure(history.maxHpa, includeUnit: false)) \(formatter.pressure.spokenName), net change \(netText)",
+                    "48-hour sea-level barometric pressure ranging from \(minText) to \(formatter.pressure(history.maxHpa, includeUnit: false)) \(formatter.pressure.spokenName), net change \(netSpoken)",
                 ]
                 for marker in history.frontMarkers {
                     let markerLabel = formatter.pressureFrontLabel(
@@ -1491,13 +1493,13 @@ private struct BarometricPressureChartView: View {
             let isInspecting = scrubber.hour != nil
             let pressureA11yValue = "\(labels.dayTime(activePoint.time)), \(formatter.pressure(activePoint.medianHpa))"
             let headerTrailingText = isInspecting
-                ? "\(labels.dayTime(activePoint.time)) · \(formatter.pressure(activePoint.medianHpa))"
+                ? UnitFormatter.nonBreakingUnits("\(labels.dayTime(activePoint.time)) · \(formatter.pressure(activePoint.medianHpa))")
                 : "\(rangeText) · \(netText)"
             let mutedInk: Color = contrast == .increased ? Color.primary.opacity(0.80) : Color.secondary
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 6) {
-                    Text("48 h pressure")
+                    Text("48\u{00A0}h pressure")
                         .textCase(.uppercase)
                         .font(.system(size: 9, weight: .semibold))
                         .tracking(0.6)
@@ -1639,7 +1641,7 @@ private struct BarometricPressureChartView: View {
                                     PressureTrendArrowCanvas(direction: .falling, color: tint)
                                         .frame(width: 10, height: 10)
                                         .accessibilityHidden(true)
-                                    Text("\(markerLabel) · \(labels.dayTime(marker.time))")
+                                    Text(UnitFormatter.nonBreakingUnits("\(markerLabel) · \(labels.dayTime(marker.time))"))
                                         .font(.system(size: 10, weight: .medium))
                                         .monospacedDigit()
                                         .foregroundStyle(tint)

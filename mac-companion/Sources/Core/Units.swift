@@ -366,11 +366,12 @@ struct UnitFormatter: Equatable, Sendable {
         return includeUnit ? "\(number) \(pressure.symbol)" : number
     }
 
-    /// Formatted barometric storm-front marker label in the active pressure unit.
+    /// Formatted barometric storm-front marker label in the active pressure unit
+    /// (e.g. `"Steep front · −0.19\u{00A0}inHg / 3\u{00A0}h"`, `"Rapid drop · −4.2\u{00A0}hPa / 3\u{00A0}h"`).
     func pressureFrontLabel(dropHpa: Double, windowHours: Int, isSevere: Bool) -> String {
         let prefix = isSevere ? "Steep front" : "Rapid drop"
         let delta = pressureDelta(dropHpa, includeUnit: true)
-        return "\(prefix) · \(delta) / \(windowHours)h"
+        return Self.nonBreakingUnits("\(prefix) · \(delta) / \(windowHours) h")
     }
 
     static func pressure(_ hpa: Double) -> String {
@@ -428,15 +429,17 @@ struct UnitFormatter: Equatable, Sendable {
     }
 
     /// Replaces ordinary spaces immediately preceding unit/meridiem tokens (`inHg`, `hPa`, `mmHg`,
-    /// `mph`, `km/h`, `kt`, `m/s`, `in/h`, `mm/h`, `in`, `mm`, `cm`, `AM`, `PM`) after a digit with
-    /// a non-breaking space (`\u{00A0}`) so multi-line copy never orphans units across line breaks.
+    /// `mph`, `km/h`, `kt`, `m/s`, `in/h`, `mm/h`, `in`, `mm`, `cm`, `µg/m³`, `AM`, `PM`, `h`, `d`)
+    /// after a digit with a non-breaking space (`\u{00A0}`) so copy never orphans units across line breaks.
     static func nonBreakingUnits(_ text: String) -> String {
         guard text.contains(" ") else { return text }
         let unitTokens: [String] = [
             "inHg", "mmHg", "hPa",
             "km/h", "mph", "m/s", "kt",
             "in/h", "mm/h", "in", "mm", "cm",
+            "µg/m³",
             "AM", "PM",
+            "h", "d",
         ]
         var result = text
         for token in unitTokens {

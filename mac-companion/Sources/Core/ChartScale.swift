@@ -247,6 +247,45 @@ enum ChartLayout {
     }
 }
 
+/// Scroll-aware leading and trailing edge-fade opacities for horizontally overflowing tables
+/// (such as macOS `MatrixView`). Returns `.none` whenever content fits without scrolling.
+struct HorizontalEdgeFade: Equatable, Sendable {
+    let leadingAlpha: Double
+    let trailingAlpha: Double
+
+    static let none = HorizontalEdgeFade(leadingAlpha: 0, trailingAlpha: 0)
+
+    /// Computes leading and trailing edge-fade opacities in `[0, 1]` from horizontal scroll geometry.
+    static func compute(
+        scrollOffset: Double,
+        contentWidth: Double,
+        viewportWidth: Double,
+        rampDistance: Double = 24
+    ) -> HorizontalEdgeFade {
+        guard scrollOffset.isFinite, contentWidth.isFinite, viewportWidth.isFinite, rampDistance.isFinite,
+              viewportWidth > 0, rampDistance > 0 else {
+            return .none
+        }
+        let maxScroll = contentWidth - viewportWidth
+        guard maxScroll > 1.0 else {
+            return .none
+        }
+        let clampedOffset = min(max(scrollOffset, 0), maxScroll)
+        let leading = min(max(clampedOffset / rampDistance, 0), 1)
+        let trailing = min(max((maxScroll - clampedOffset) / rampDistance, 0), 1)
+        return HorizontalEdgeFade(leadingAlpha: leading, trailingAlpha: trailing)
+    }
+
+    /// Clamps an edge-fade band width so narrow viewports keep ample readable interior space.
+    static func fadeWidth(preferred: Double, viewportWidth: Double, maxFraction: Double = 0.22) -> Double {
+        guard preferred.isFinite, viewportWidth.isFinite, maxFraction.isFinite,
+              preferred > 0, viewportWidth > 0, maxFraction > 0 else {
+            return 0
+        }
+        return min(preferred, viewportWidth * maxFraction)
+    }
+}
+
 /// Pure 2D point for platform-agnostic spline interpolation (no CoreGraphics/AppKit dependency).
 struct SplinePoint: Equatable, Sendable {
     let x: Double

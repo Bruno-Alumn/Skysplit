@@ -223,12 +223,13 @@ enum AccessibilityFormatting {
     static func insightPillLabel(title: String, value: String, detail: String) -> String {
         func clean(_ raw: String) -> String {
             var s = raw
+                .replacingOccurrences(of: "\u{00A0}", with: " ")
                 .replacingOccurrences(of: " · ", with: ", ")
                 .replacingOccurrences(of: "·", with: ", ")
                 .replacingOccurrences(of: " vs ", with: " versus ")
                 .replacingOccurrences(of: "48 h", with: "48 hours")
                 .replacingOccurrences(of: "2 h", with: "2 hours")
-            if let range = s.range(of: #"(\d+)\s+h\b"#, options: .regularExpression) {
+            while let range = s.range(of: #"(\d+)\s+h\b"#, options: .regularExpression) {
                 let match = String(s[range])
                 let digits = match.prefix { $0.isNumber }
                 let unit = digits == "1" ? "hour" : "hours"

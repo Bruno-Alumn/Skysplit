@@ -29,7 +29,7 @@ struct MatrixSection: View {
                     selection: $store.stepHours,
                     compact: true,
                     focusTarget: { $0 == 1 ? .matrixStep : nil }
-                ) { "\($0) h" }
+                ) { "\($0)\u{00A0}h" }
                     .fixedSize()
                     .help("Group hours by three. Rain is added up, other values are those at the start.")
             }
@@ -54,7 +54,7 @@ struct MatrixSection: View {
     private var subtitle: String {
         let base = store.metric.name
         guard let day = store.selectedDay else { return base }
-        let label = day.hours.lowerBound == 0 ? "next 24 h" : store.timeLabels.weekday(day.start)
+        let label = day.hours.lowerBound == 0 ? "next 24\u{00A0}h" : store.timeLabels.weekday(day.start)
         return "\(base) · \(label)"
     }
 }
@@ -153,10 +153,13 @@ struct MatrixView: View {
     let data: MatrixData
     let scrubber: Scrubber
 
+    @State private var scrollOffset: CGFloat = 0
     @FocusState private var isGridFocused: Bool
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private static let scrollSpaceName = "SkysplitMatrixScroll"
 
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
@@ -165,67 +168,43 @@ struct MatrixView: View {
             Rectangle()
                 .fill(Theme.border(scheme, contrast: effectiveContrast))
                 .frame(width: effectiveContrast == .increased ? 1 : 0.5, height: data.height)
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    ZStack(alignment: .topLeading) {
-                        MatrixCanvas(data: data).equatable()
-                        // Invisible marks to scroll to: a canvas has no views of its own.
-                        HStack(spacing: 0) {
-                            ForEach(data.columns.indices, id: \.self) { index in
-                                Color.clear.frame(width: MatrixData.cellWidth, height: 1).id(index)
+            GeometryReader { viewportGeo in
+                let viewportWidth = viewportGeo.size.width
+                let edgeFade = HorizontalEdgeFade.compute(
+                    scrollOffset: Double(scrollOffset),
+                    contentWidth: Double(data.width),
+                    viewportWidth: Double(viewportWidth)
+                )
+                ScrollViewReader { proxy in
+                    horizontalScroll(proxy: proxy, contrast: effectiveContrast)
+                        .mask(MatrixEdgeFadeMask(fade: edgeFade, viewportWidth: viewportWidth))
+                        .focusable(true)
+                        .focused($isGridFocused)
+                        .keyboardFocusRing(
+                            cornerRadius: Theme.controlRadius,
+                            inset: 2,
+                            isFocusedOverride: isGridFocused,
+                            demoTarget: .matrixGrid
+                        )
+                        .onMoveCommand { direction in
+                            switch direction {
+                            case .left: stepColumn(by: -1)
+                            case .right: stepColumn(by: 1)
+                            default: break
                             }
                         }
-                        MatrixHighlight(scrubber: scrubber, data: data, proxy: proxy, contrast: effectiveContrast)
-                    }
-                    .environment(\.layoutDirection, .leftToRight)
-                    .frame(width: data.width, height: data.height)
-                    .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case let .active(location):
-                            scrubber.isHoveringMatrix = true
-                            hover(data.columnIndex(at: location.x).map { data.columns[$0].hours.lowerBound })
-                        case .ended:
-                            scrubber.isHoveringMatrix = false
-                            hover(nil)
+                        .onExitCommand {
+                            scrubber.pinned = nil
                         }
-                    }
-                    .onTapGesture(coordinateSpace: .local) { location in
-                        if let index = data.columnIndex(at: location.x) {
-                            scrubber.togglePin(data.columns[index].hours.lowerBound)
-                        }
-                    }
                 }
-                .mask(
-                    HStack(spacing: 0) {
-                        Color.black
-                        LinearGradient(
-                            colors: [.black, .black.opacity(0.28)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: 12)
+                .onValueChange(of: data.width) { newWidth in
+                    let maxScroll = max(newWidth - viewportWidth, 0)
+                    if scrollOffset > maxScroll {
+                        scrollOffset = maxScroll
                     }
-                )
-                .focusable(true)
-                .focused($isGridFocused)
-                .keyboardFocusRing(
-                    cornerRadius: Theme.controlRadius,
-                    inset: 2,
-                    isFocusedOverride: isGridFocused,
-                    demoTarget: .matrixGrid
-                )
-                .onMoveCommand { direction in
-                    switch direction {
-                    case .left: stepColumn(by: -1)
-                    case .right: stepColumn(by: 1)
-                    default: break
-                    }
-                }
-                .onExitCommand {
-                    scrubber.pinned = nil
                 }
             }
+            .frame(height: data.height)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Hourly \(data.metric.name.lowercased()) table in \(data.formatter.unitLabel(for: data.metric)) across \(UnitFormatter.plural(data.models.count, "model"))")
@@ -233,6 +212,73 @@ struct MatrixView: View {
         .accessibilityHint("Use Left and Right arrows to step through hours")
         .accessibilityAdjustableAction { direction in
             stepColumn(by: direction == .increment ? 1 : -1)
+        }
+    }
+
+    @ViewBuilder
+    private func horizontalScroll(proxy: ScrollViewProxy, contrast: ColorSchemeContrast) -> some View {
+        let content = ZStack(alignment: .topLeading) {
+            MatrixCanvas(data: data).equatable()
+            // Invisible marks to scroll to: a canvas has no views of its own.
+            HStack(spacing: 0) {
+                ForEach(data.columns.indices, id: \.self) { index in
+                    Color.clear.frame(width: MatrixData.cellWidth, height: 1).id(index)
+                }
+            }
+            MatrixHighlight(scrubber: scrubber, data: data, proxy: proxy, contrast: contrast)
+        }
+        .environment(\.layoutDirection, .leftToRight)
+        .frame(width: data.width, height: data.height)
+        .contentShape(Rectangle())
+        .onContinuousHover { phase in
+            switch phase {
+            case let .active(location):
+                scrubber.isHoveringMatrix = true
+                hover(data.columnIndex(at: location.x).map { data.columns[$0].hours.lowerBound })
+            case .ended:
+                scrubber.isHoveringMatrix = false
+                hover(nil)
+            }
+        }
+        .onTapGesture(coordinateSpace: .local) { location in
+            if let index = data.columnIndex(at: location.x) {
+                scrubber.togglePin(data.columns[index].hours.lowerBound)
+            }
+        }
+
+        if #available(macOS 15.0, *) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                content
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.x + geometry.contentInsets.leading
+            } action: { _, newOffset in
+                updateScrollOffset(newOffset)
+            }
+        } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+                content
+                    .background(
+                        GeometryReader { contentGeo in
+                            Color.clear.preference(
+                                key: MatrixScrollOffsetKey.self,
+                                value: -contentGeo.frame(in: .named(Self.scrollSpaceName)).minX
+                            )
+                        }
+                    )
+            }
+            .coordinateSpace(name: Self.scrollSpaceName)
+            .onPreferenceChange(MatrixScrollOffsetKey.self) { newOffset in
+                updateScrollOffset(newOffset)
+            }
+        }
+    }
+
+    private func updateScrollOffset(_ rawOffset: CGFloat) {
+        guard rawOffset.isFinite else { return }
+        let clamped = max(rawOffset, 0)
+        if abs(scrollOffset - clamped) > 0.5 {
+            scrollOffset = clamped
         }
     }
 
@@ -255,6 +301,62 @@ struct MatrixView: View {
 
     private func hover(_ hour: Int?) {
         if scrubber.hovered != hour { scrubber.hovered = hour }
+    }
+}
+
+private struct MatrixScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+/// 4-stop alpha mask dissolving overflowing columns smoothly into the card surface before the clip edge.
+/// Produces solid full opacity (zero fade) when `fade == .none` (content fits without horizontal scrolling).
+private struct MatrixEdgeFadeMask: View {
+    let fade: HorizontalEdgeFade
+    let viewportWidth: CGFloat
+
+    private static let leadingFadeWidth: Double = 32
+    private static let trailingFadeWidth: Double = 34
+
+    var body: some View {
+        let leadW = fade.leadingAlpha > 0.01
+            ? CGFloat(HorizontalEdgeFade.fadeWidth(preferred: Self.leadingFadeWidth, viewportWidth: Double(viewportWidth)))
+            : 0
+        let trailW = fade.trailingAlpha > 0.01
+            ? CGFloat(HorizontalEdgeFade.fadeWidth(preferred: Self.trailingFadeWidth, viewportWidth: Double(viewportWidth)))
+            : 0
+        HStack(spacing: 0) {
+            if leadW > 0 {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black.opacity(1.0 - fade.leadingAlpha), location: 0.00),
+                        .init(color: .black.opacity(1.0 - fade.leadingAlpha), location: 0.16),
+                        .init(color: .black.opacity(1.0 - 0.58 * fade.leadingAlpha), location: 0.55),
+                        .init(color: .black, location: 1.00),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: leadW)
+            }
+            Color.black
+            if trailW > 0 {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0.00),
+                        .init(color: .black.opacity(1.0 - 0.58 * fade.trailingAlpha), location: 0.45),
+                        .init(color: .black.opacity(1.0 - fade.trailingAlpha), location: 0.84),
+                        .init(color: .black.opacity(1.0 - fade.trailingAlpha), location: 1.00),
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: trailW)
+            }
+        }
+        .environment(\.layoutDirection, .leftToRight)
     }
 }
 
