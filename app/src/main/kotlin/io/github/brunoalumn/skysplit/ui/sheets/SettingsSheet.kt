@@ -576,6 +576,7 @@ fun SettingsSheet(
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
+                                modifier = Modifier.padding(end = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -732,7 +733,7 @@ fun SettingsSheet(
                                                 text = peer.deviceName.ifBlank { peer.host },
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                                 color = colors.ink,
-                                                maxLines = 1,
+                                                maxLines = 2,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             if (peer.deviceName.isNotBlank()) {
@@ -969,6 +970,7 @@ fun SettingsSheet(
                             itemVerticalAlignment = Alignment.CenterVertically,
                         ) {
                             Row(
+                                modifier = Modifier.padding(end = 12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1049,6 +1051,7 @@ fun SettingsSheet(
                     itemVerticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(
+                        modifier = Modifier.padding(end = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
@@ -1407,7 +1410,7 @@ private fun CacheDiagnosticsSection(
                     text = summaryText,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.softInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -1536,6 +1539,7 @@ private fun ModelFreshnessRow(
         itemVerticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
+            modifier = Modifier.padding(end = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -1583,10 +1587,14 @@ private fun DiagnosticStatRow(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = colors.softInk,
+            modifier = Modifier.padding(end = 12.dp),
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
             color = colors.ink,
         )
     }

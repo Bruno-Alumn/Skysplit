@@ -224,7 +224,9 @@ fun AtmosphereSolarSection(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .semantics { heading() },
             )
             val contextLabel = if (isInspecting) {
                 formatEditorialDayAndTime(hour.epochMillis, tzId, use24Hour)
@@ -1235,6 +1237,7 @@ private fun PressureCell(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
+                modifier = Modifier.padding(end = 10.dp),
             )
             if (canToggleChart) {
                 Row(
@@ -1419,6 +1422,7 @@ private fun BarometricPressureChartBlock(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.padding(end = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -1791,7 +1795,8 @@ private fun BarometricPressureChartBlock(
                             text = "$markerLabel · $whenLabel",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                             color = colors.ink,
-                            maxLines = 1,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }
@@ -2191,7 +2196,7 @@ private fun AirQualityPollenBlock(
                     text = detailLine,
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.softInk,
-                    maxLines = 2,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

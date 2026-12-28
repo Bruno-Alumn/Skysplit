@@ -72,6 +72,27 @@ internal data class RainCapsuleMetrics(
  * Computes bounded raindrop capsule dimensions safe even on ultra-narrow split-screen/cover
  * columns or tiny heights where `minDropWPx > dropMaxW` or `minDropHPx > maxH`.
  */
+internal fun computeRainLabelColumnWidthDp(
+    maxMeasuredLabelWidthDp: Float,
+    fontScale: Float,
+): Float {
+    val safeFont = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.5f) else 1f
+    val safeMeasured = if (maxMeasuredLabelWidthDp.isFinite()) maxMeasuredLabelWidthDp.coerceAtLeast(0f) else 0f
+    // Dot (7dp) + spacing (6dp) + breathing room (5dp) = 18dp
+    val needed = safeMeasured + 18f
+    val fallback = 74f * safeFont.coerceIn(1f, 1.55f)
+    return maxOf(74f, fallback, needed).coerceAtMost(132f)
+}
+
+internal fun computeRainStripRowHeightDp(
+    measuredLabelHeightDp: Float,
+    fontScale: Float,
+): Float {
+    val safeFont = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.5f) else 1f
+    val safeMeasured = if (measuredLabelHeightDp.isFinite()) measuredLabelHeightDp.coerceAtLeast(0f) else 0f
+    return maxOf(22f * safeFont.coerceIn(1f, 1.65f), safeMeasured + 6f)
+}
+
 internal fun computeRainCapsuleMetrics(
     colWidthPx: Float,
     canvasHeightPx: Float,
@@ -211,7 +232,9 @@ fun RainTimelineSection(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .semantics { heading() },
             )
             if (activeGlobalHourIndex != null && activeGlobalHourIndex in 0 until timeline.hourCount) {
                 val h = comparison.hourly.getOrNull(activeGlobalHourIndex)
@@ -338,6 +361,7 @@ private fun PrecipitationTotalsSplitBar(
                 text = "24 h accumulation",
                 style = MaterialTheme.typography.labelMedium,
                 color = colors.softInk,
+                modifier = Modifier.padding(end = 12.dp),
             )
             Text(
                 text = if (rangeText != null) "$totalText $rangeText" else totalText,
@@ -495,8 +519,25 @@ private fun RainStripsBlock(
     val textMeasurer = rememberTextMeasurer()
 
     val hourCount = timeline.hourCount.coerceAtLeast(1)
-    val labelColWidth = (74.dp * density.fontScale.coerceIn(1f, 1.35f)).coerceAtMost(96.dp)
-    val rowHeight = (22.dp * density.fontScale.coerceIn(1f, 1.55f))
+    val rowLabelStyle = MaterialTheme.typography.labelSmall
+    val (labelColWidth, rowHeight) = remember(timeline.rows, rowLabelStyle, density) {
+        var maxLabelWPx = 0
+        var maxLabelHPx = 0
+        for (r in timeline.rows) {
+            val m = textMeasurer.measure(r.model.shortName, rowLabelStyle)
+            if (m.size.width > maxLabelWPx) maxLabelWPx = m.size.width
+            if (m.size.height > maxLabelHPx) maxLabelHPx = m.size.height
+        }
+        val widthDp = computeRainLabelColumnWidthDp(
+            maxMeasuredLabelWidthDp = with(density) { maxLabelWPx.toDp().value },
+            fontScale = density.fontScale,
+        ).dp
+        val heightDp = computeRainStripRowHeightDp(
+            measuredLabelHeightDp = with(density) { maxLabelHPx.toDp().value },
+            fontScale = density.fontScale,
+        ).dp
+        widthDp to heightDp
+    }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(4f, 3f), 0f) }
     val missingStroke = remember(density, dashEffect) {
         with(density) { Stroke(width = 0.8.dp.toPx(), pathEffect = dashEffect) }

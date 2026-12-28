@@ -252,6 +252,11 @@ class SparklineWidgetProvider : AppWidgetProvider() {
             model = model,
         )
 
+        val density = context.resources.displayMetrics.density
+        val padHPx = (layoutSpec.paddingHorizontalDp * density).toInt()
+        val padVPx = (layoutSpec.paddingVerticalDp * density).toInt()
+        views.setViewPadding(R.id.widget_sparkline_root, padHPx, padVPx, padHPx, padVPx)
+
         // Tap anywhere on the card to launch Skysplit directly on the displayed city.
         val launchPendingIntent = WidgetDeepLink.buildLaunchPendingIntent(
             context = context,
@@ -292,20 +297,12 @@ class SparklineWidgetProvider : AppWidgetProvider() {
             views.setViewVisibility(R.id.widget_sparkline_horizon, View.GONE)
         }
 
-        // Hero temperature + agreement & rain line (safe under narrow width & 2x font scale)
-        views.setTextViewText(R.id.widget_sparkline_temp, base.temperatureText)
-        views.setTextViewTextSize(R.id.widget_sparkline_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
-        views.setTextViewTextSize(R.id.widget_sparkline_badge, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
-        views.setTextViewTextSize(R.id.widget_sparkline_rain, TypedValue.COMPLEX_UNIT_SP, layoutSpec.rainTextSizeSp)
-
         val dotDrawableRes = when (base.agreementTone) {
             WidgetAgreementTone.HIGH -> R.drawable.widget_dot_high
             WidgetAgreementTone.MEDIUM -> R.drawable.widget_dot_medium
             WidgetAgreementTone.LOW -> R.drawable.widget_dot_low
             WidgetAgreementTone.NEUTRAL -> R.drawable.widget_dot_neutral
         }
-        views.setImageViewResource(R.id.widget_sparkline_dot, dotDrawableRes)
-        views.setTextViewText(R.id.widget_sparkline_badge, base.badgeText)
 
         val secondaryLine = when {
             base.isPlaceholder -> base.updatedText
@@ -321,11 +318,44 @@ class SparklineWidgetProvider : AppWidgetProvider() {
                 ).joinToString(" · ")
             else -> base.rainOutlookText
         }
-        if (layoutSpec.showRainLine && !secondaryLine.isNullOrBlank()) {
-            views.setViewVisibility(R.id.widget_sparkline_rain, View.VISIBLE)
-            views.setTextViewText(R.id.widget_sparkline_rain, secondaryLine)
+
+        if (layoutSpec.useStackedCompactHero) {
+            views.setViewVisibility(R.id.widget_sparkline_hero_wide, View.GONE)
+            views.setViewVisibility(R.id.widget_sparkline_hero_compact, View.VISIBLE)
+
+            views.setTextViewText(R.id.widget_sparkline_compact_temp, base.temperatureText)
+            views.setTextViewTextSize(R.id.widget_sparkline_compact_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
+
+            if (layoutSpec.showRainLine && !secondaryLine.isNullOrBlank()) {
+                views.setViewVisibility(R.id.widget_sparkline_compact_rain, View.VISIBLE)
+                views.setTextViewText(R.id.widget_sparkline_compact_rain, secondaryLine)
+                views.setTextViewTextSize(R.id.widget_sparkline_compact_rain, TypedValue.COMPLEX_UNIT_SP, layoutSpec.rainTextSizeSp)
+            } else {
+                views.setViewVisibility(R.id.widget_sparkline_compact_rain, View.GONE)
+            }
+
+            views.setImageViewResource(R.id.widget_sparkline_compact_dot, dotDrawableRes)
+            views.setTextViewText(R.id.widget_sparkline_compact_badge, base.badgeText)
+            views.setTextViewTextSize(R.id.widget_sparkline_compact_badge, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
         } else {
-            views.setViewVisibility(R.id.widget_sparkline_rain, View.GONE)
+            views.setViewVisibility(R.id.widget_sparkline_hero_wide, View.VISIBLE)
+            views.setViewVisibility(R.id.widget_sparkline_hero_compact, View.GONE)
+
+            // Hero temperature + agreement & rain line (safe under narrow width & 2x font scale)
+            views.setTextViewText(R.id.widget_sparkline_temp, base.temperatureText)
+            views.setTextViewTextSize(R.id.widget_sparkline_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
+            views.setTextViewTextSize(R.id.widget_sparkline_badge, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
+            views.setTextViewTextSize(R.id.widget_sparkline_rain, TypedValue.COMPLEX_UNIT_SP, layoutSpec.rainTextSizeSp)
+
+            views.setImageViewResource(R.id.widget_sparkline_dot, dotDrawableRes)
+            views.setTextViewText(R.id.widget_sparkline_badge, base.badgeText)
+
+            if (layoutSpec.showRainLine && !secondaryLine.isNullOrBlank()) {
+                views.setViewVisibility(R.id.widget_sparkline_rain, View.VISIBLE)
+                views.setTextViewText(R.id.widget_sparkline_rain, secondaryLine)
+            } else {
+                views.setViewVisibility(R.id.widget_sparkline_rain, View.GONE)
+            }
         }
 
         // Offscreen Canvas sparkline bitmap (hidden cleanly when vertical space is too tight).
@@ -407,8 +437,17 @@ class SparklineWidgetProvider : AppWidgetProvider() {
             views.setColorInt(R.id.widget_sparkline_temp, "setTextColor", light.ink, dark.ink)
             views.setColorInt(R.id.widget_sparkline_badge, "setTextColor", light.ink, dark.ink)
             views.setColor(R.id.widget_sparkline_rain, "setTextColor", rainColorRes)
+            views.setColorInt(R.id.widget_sparkline_compact_temp, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_sparkline_compact_badge, "setTextColor", light.ink, dark.ink)
+            views.setColor(R.id.widget_sparkline_compact_rain, "setTextColor", rainColorRes)
             views.setColorInt(
                 R.id.widget_sparkline_dot,
+                "setColorFilter",
+                light.dotColor(base.agreementTone),
+                dark.dotColor(base.agreementTone),
+            )
+            views.setColorInt(
+                R.id.widget_sparkline_compact_dot,
                 "setColorFilter",
                 light.dotColor(base.agreementTone),
                 dark.dotColor(base.agreementTone),
@@ -431,7 +470,11 @@ class SparklineWidgetProvider : AppWidgetProvider() {
         views.setTextColor(R.id.widget_sparkline_temp, palette.ink)
         views.setTextColor(R.id.widget_sparkline_badge, palette.ink)
         views.setTextColor(R.id.widget_sparkline_rain, rainOrSoft)
+        views.setTextColor(R.id.widget_sparkline_compact_temp, palette.ink)
+        views.setTextColor(R.id.widget_sparkline_compact_badge, palette.ink)
+        views.setTextColor(R.id.widget_sparkline_compact_rain, rainOrSoft)
         views.setInt(R.id.widget_sparkline_dot, "setColorFilter", palette.dotColor(base.agreementTone))
+        views.setInt(R.id.widget_sparkline_compact_dot, "setColorFilter", palette.dotColor(base.agreementTone))
     }
 
     private fun resolveIsDark(context: Context, themeMode: ThemeMode): Boolean = when (themeMode) {

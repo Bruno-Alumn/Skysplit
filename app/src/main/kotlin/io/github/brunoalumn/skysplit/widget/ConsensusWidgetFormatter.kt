@@ -69,6 +69,9 @@ data class ConsensusWidgetLayoutSpec(
     val footerTextSizeSp: Float = 11f,
     val showRainOutlook: Boolean = true,
     val useCompactStaleBadge: Boolean = false,
+    val useStackedCompactHero: Boolean = false,
+    val paddingHorizontalDp: Int = 16,
+    val paddingVerticalDp: Int = 12,
 )
 
 /** Responsive typography & chart visibility decisions for the sparkline widget. */
@@ -83,6 +86,9 @@ data class SparklineWidgetLayoutSpec(
     val showChart: Boolean,
     val chartWidthDp: Int,
     val chartHeightDp: Int,
+    val useStackedCompactHero: Boolean = false,
+    val paddingHorizontalDp: Int = 16,
+    val paddingVerticalDp: Int = 12,
 )
 
 /**
@@ -96,8 +102,9 @@ object ConsensusWidgetFormatter {
     private const val PLACEHOLDER_SUBTITLE = "No cached forecast"
     internal const val STALE_THRESHOLD_MILLIS = 90L * 60_000L
     internal const val FUTURE_TIMESTAMP_TOLERANCE_MILLIS = 5L * 60_000L
-    internal const val MIN_SPARKLINE_CHART_HEIGHT_DP = 44
+    internal const val MIN_SPARKLINE_CHART_HEIGHT_DP = 40
     private const val SPARKLINE_COMPACT_WIDTH_THRESHOLD_DP = 210
+    private const val STACKED_HERO_WIDTH_THRESHOLD_DP = 185
 
     /**
      * Computes `nowMillis - lastUpdatedMillis` safely without signed Long overflow.
@@ -121,34 +128,69 @@ object ConsensusWidgetFormatter {
     ): ConsensusWidgetLayoutSpec {
         val isCompactHeight = minHeightDp in 1 until 95
         val isVeryShort = minHeightDp in 1 until 70
+        val isTightHeight = minHeightDp in 1 until 126
         val isCompactWidth = minWidthDp in 1 until 190
         val isVeryNarrow = minWidthDp in 1 until 145
+        val useStackedCompactHero = !model.isPlaceholder &&
+            minWidthDp in 1 until STACKED_HERO_WIDTH_THRESHOLD_DP &&
+            !isCompactHeight
         val safeFontScale = if (fontScale.isFinite()) fontScale.coerceIn(0.85f, 2.5f) else 1f
-        // Dampen sp under high font scales (> 1.25x) so 2x system font stays crisp without clipping in fixed home-screen cells.
-        val fontDampen = if (safeFontScale > 1.25f) {
-            (1.25f / safeFontScale).coerceAtLeast(0.58f)
+        // Dampen sp under high font scales so 2x system font stays crisp without clipping in tight home-screen cells.
+        val targetMaxScale = when {
+            useStackedCompactHero -> 1.05f
+            isTightHeight -> 1.15f
+            else -> 1.25f
+        }
+        val fontDampen = if (safeFontScale > targetMaxScale) {
+            (targetMaxScale / safeFontScale).coerceAtLeast(0.50f)
         } else {
             1f
         }
         val baseTempSp = when {
+            useStackedCompactHero -> 25f
             isVeryShort || isVeryNarrow -> 24f
             isCompactHeight || isCompactWidth -> 28f
-            minHeightDp in 95 until 122 -> 32f
+            minHeightDp in 95 until 126 -> 30f
             else -> 36f
         }
-        val baseBadgeSp = if (isVeryNarrow) 11f else 12f
-        val baseHeaderSp = if (isVeryNarrow) 12f else 13f
-        val baseUpdatedSp = if (isVeryNarrow) 10.5f else 11f
-        val baseFooterSp = 11f
+        val baseBadgeSp = when {
+            useStackedCompactHero -> 10.5f
+            isVeryNarrow -> 11f
+            isTightHeight -> 11.5f
+            else -> 12f
+        }
+        val baseHeaderSp = when {
+            useStackedCompactHero || isVeryNarrow -> 11.5f
+            isTightHeight -> 12.5f
+            else -> 13f
+        }
+        val baseUpdatedSp = if (isVeryNarrow || useStackedCompactHero) 10f else 11f
+        val baseFooterSp = if (useStackedCompactHero) 10f else 11f
+
+        val paddingHorizontalDp = when {
+            useStackedCompactHero || isVeryNarrow -> 12
+            isCompactWidth || isTightHeight -> 14
+            else -> 16
+        }
+        val paddingVerticalDp = when {
+            isVeryShort -> 8
+            useStackedCompactHero || isTightHeight -> 10
+            else -> 12
+        }
 
         val showUpdated = !model.isPlaceholder && (model.updatedText.isNotBlank() || model.isStale) &&
             (!isCompactWidth || model.isStale)
-        val showFooter = !isCompactHeight && !model.isPlaceholder &&
-            (!model.highLowText.isNullOrBlank() || !model.modelCountText.isNullOrBlank())
-        val showModelCount = showFooter && !isCompactWidth && !model.modelCountText.isNullOrBlank()
+        val showFooter = !isCompactHeight && !model.isPlaceholder && (
+            if (useStackedCompactHero) {
+                !model.rainOutlookText.isNullOrBlank()
+            } else {
+                !model.highLowText.isNullOrBlank() || !model.modelCountText.isNullOrBlank()
+            }
+            )
+        val showModelCount = showFooter && !isCompactWidth && !useStackedCompactHero && !model.modelCountText.isNullOrBlank()
         // On ultra-short cells under >= 1.5x font scale, drop the secondary rain line so temperature & agreement stay unclipped.
         val showRainOutlook = model.isPlaceholder || !(isVeryShort && safeFontScale >= 1.5f)
-        val useCompactStaleBadge = model.isStale && isVeryNarrow
+        val useCompactStaleBadge = model.isStale && (isVeryNarrow || useStackedCompactHero)
 
         return ConsensusWidgetLayoutSpec(
             tempTextSizeSp = baseTempSp * fontDampen,
@@ -161,6 +203,9 @@ object ConsensusWidgetFormatter {
             footerTextSizeSp = baseFooterSp * fontDampen,
             showRainOutlook = showRainOutlook,
             useCompactStaleBadge = useCompactStaleBadge,
+            useStackedCompactHero = useStackedCompactHero,
+            paddingHorizontalDp = paddingHorizontalDp,
+            paddingVerticalDp = paddingVerticalDp,
         )
     }
 
@@ -173,31 +218,72 @@ object ConsensusWidgetFormatter {
         val safeWidthDp = if (widthDp > 0) widthDp else 276
         val safeHeightDp = if (heightDp > 0) heightDp else 140
         val isCompactWidth = safeWidthDp < SPARKLINE_COMPACT_WIDTH_THRESHOLD_DP
+        val isTightHeight = safeHeightDp <= 132
+        val useStackedCompactHero = !model.base.isPlaceholder &&
+            safeWidthDp < STACKED_HERO_WIDTH_THRESHOLD_DP &&
+            safeHeightDp >= 100
         val safeFontScale = if (fontScale.isFinite()) fontScale.coerceIn(0.85f, 2.5f) else 1f
-        val fontDampen = if (safeFontScale > 1.25f) {
-            (1.25f / safeFontScale).coerceAtLeast(0.58f)
+        val targetMaxScale = when {
+            useStackedCompactHero -> 1.04f
+            isTightHeight -> 1.12f
+            else -> 1.25f
+        }
+        val fontDampen = if (safeFontScale > targetMaxScale) {
+            (targetMaxScale / safeFontScale).coerceAtLeast(0.50f)
         } else {
             1f
         }
 
-        val citySp = (if (isCompactWidth) 12f else 13f) * fontDampen
-        val horizonSp = 11f * fontDampen
-        val tempSp = (if (isCompactWidth) 24f else 30f) * fontDampen
-        val badgeSp = 11.5f * fontDampen
-        val rainSp = 11f * fontDampen
+        val paddingHorizontalDp = when {
+            useStackedCompactHero -> 11
+            isCompactWidth || isTightHeight -> 12
+            else -> 16
+        }
+        val paddingVerticalDp = when {
+            isTightHeight -> 8
+            else -> 12
+        }
 
-        // Estimate rendered vertical chrome (root padding + header row + hero row + chart top margin).
-        val headerRowDp = maxOf(32f, citySp * safeFontScale * 1.35f)
-        val heroTempDp = tempSp * safeFontScale * 1.15f
-        val heroBadgeAndRainDp = (badgeSp + rainSp) * safeFontScale * 1.35f + 4f
-        val heroBadgeOnlyDp = badgeSp * safeFontScale * 1.35f
+        val citySp = (
+            when {
+                useStackedCompactHero -> 11f
+                isCompactWidth || isTightHeight -> 11.5f
+                else -> 13f
+            }
+            ) * fontDampen
+        val horizonSp = (if (useStackedCompactHero) 10f else if (isTightHeight) 10.5f else 11f) * fontDampen
+        val tempSp = (
+            when {
+                useStackedCompactHero -> 19.5f
+                isTightHeight -> 22f
+                isCompactWidth -> 24f
+                else -> 30f
+            }
+            ) * fontDampen
+        val badgeSp = (if (useStackedCompactHero) 9.8f else if (isTightHeight) 10.5f else 11.5f) * fontDampen
+        val rainSp = (if (useStackedCompactHero) 9.5f else if (isTightHeight) 10f else 11f) * fontDampen
+
+        // Estimate rendered vertical chrome (root padding + header row + hero block + chart top margin).
+        val headerRowDp = maxOf(18f, citySp * safeFontScale * 1.32f)
+        val heroTempDp = tempSp * safeFontScale * 1.10f
+        val heroBadgeAndRainDp = if (useStackedCompactHero) {
+            heroTempDp + 1f + badgeSp * safeFontScale * 1.30f
+        } else {
+            (badgeSp + rainSp) * safeFontScale * 1.30f + 2f
+        }
+        val heroBadgeOnlyDp = if (useStackedCompactHero) {
+            heroTempDp + 1f + badgeSp * safeFontScale * 1.30f
+        } else {
+            badgeSp * safeFontScale * 1.30f
+        }
 
         val base = model.base
         val hasRainContent = base.isPlaceholder ||
             (base.isStale && base.updatedText.isNotBlank()) ||
             !base.rainOutlookText.isNullOrBlank()
-        val chromeWithRain = (24f + headerRowDp + 4f + maxOf(heroTempDp, heroBadgeAndRainDp) + 8f).roundToInt()
-        val chromeWithoutRain = (24f + headerRowDp + 4f + maxOf(heroTempDp, heroBadgeOnlyDp) + 8f).roundToInt()
+        val verticalChromePad = paddingVerticalDp * 2f + 2f + 4f
+        val chromeWithRain = (verticalChromePad + headerRowDp + maxOf(heroTempDp, heroBadgeAndRainDp)).roundToInt()
+        val chromeWithoutRain = (verticalChromePad + headerRowDp + maxOf(heroTempDp, heroBadgeOnlyDp)).roundToInt()
 
         val chartHeightWithRain = safeHeightDp - chromeWithRain
         val chartHeightWithoutRain = safeHeightDp - chromeWithoutRain
@@ -213,8 +299,11 @@ object ConsensusWidgetFormatter {
         }
 
         val rawChartHeight = if (showRainLine) chartHeightWithRain else chartHeightWithoutRain
-        val chartWidthDp = (safeWidthDp - 32).coerceIn(SparklineBitmapRenderer.MIN_WIDTH_DP, SparklineBitmapRenderer.MAX_WIDTH_DP)
-        val showChart = model.hasSparkline && rawChartHeight >= MIN_SPARKLINE_CHART_HEIGHT_DP
+        val rawChartWidth = safeWidthDp - paddingHorizontalDp * 2
+        val chartWidthDp = rawChartWidth.coerceIn(SparklineBitmapRenderer.MIN_WIDTH_DP, SparklineBitmapRenderer.MAX_WIDTH_DP)
+        val showChart = model.hasSparkline &&
+            rawChartWidth >= SparklineBitmapRenderer.MIN_WIDTH_DP &&
+            rawChartHeight >= MIN_SPARKLINE_CHART_HEIGHT_DP
         val chartHeightDp = rawChartHeight.coerceIn(
             SparklineBitmapRenderer.MIN_HEIGHT_DP,
             SparklineBitmapRenderer.MAX_HEIGHT_DP,
@@ -231,6 +320,9 @@ object ConsensusWidgetFormatter {
             showChart = showChart,
             chartWidthDp = chartWidthDp,
             chartHeightDp = chartHeightDp,
+            useStackedCompactHero = useStackedCompactHero,
+            paddingHorizontalDp = paddingHorizontalDp,
+            paddingVerticalDp = paddingVerticalDp,
         )
     }
 

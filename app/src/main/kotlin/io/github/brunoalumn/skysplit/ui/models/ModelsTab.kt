@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -319,7 +320,12 @@ fun ModelsTab(
             }
             else -> {
                 val activeWindow = window ?: HourlyWindow(emptyList(), 0, isSingleDay = false)
-                val bottomChromeClearance = if (posture.usesSideRail) 24.dp else 96.dp
+                val fontScale = LocalDensity.current.fontScale
+                val bottomChromeClearance = when {
+                    posture.usesSideRail -> 24.dp
+                    fontScale >= 1.5f -> 114.dp
+                    else -> 96.dp
+                }
 
                 when (posture.posture) {
                     LayoutPosture.WIDE_SPLIT -> WideSplitModelsContent(

@@ -160,6 +160,11 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
             model = model,
         )
 
+        val density = context.resources.displayMetrics.density
+        val padHPx = (layoutSpec.paddingHorizontalDp * density).toInt()
+        val padVPx = (layoutSpec.paddingVerticalDp * density).toInt()
+        views.setViewPadding(R.id.widget_root, padHPx, padVPx, padHPx, padVPx)
+
         // Tap anywhere on the card to open Skysplit directly on the displayed city.
         val pendingIntent = WidgetDeepLink.buildLaunchPendingIntent(
             context = context,
@@ -183,44 +188,77 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
             views.setTextViewTextSize(R.id.widget_updated, TypedValue.COMPLEX_UNIT_SP, layoutSpec.updatedTextSizeSp)
         }
 
-        // Hero temperature & responsive sizing (narrow/2x1 compact vs 4x2 wide + 2x font safety)
-        views.setTextViewText(R.id.widget_temp, model.temperatureText)
-        views.setTextViewTextSize(R.id.widget_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
-
-        // Agreement dot & spread/agreement line
         val dotDrawableRes = when (model.agreementTone) {
             WidgetAgreementTone.HIGH -> R.drawable.widget_dot_high
             WidgetAgreementTone.MEDIUM -> R.drawable.widget_dot_medium
             WidgetAgreementTone.LOW -> R.drawable.widget_dot_low
             WidgetAgreementTone.NEUTRAL -> R.drawable.widget_dot_neutral
         }
-        views.setImageViewResource(R.id.widget_agreement_dot, dotDrawableRes)
-        views.setTextViewText(R.id.widget_badge_text, model.badgeText)
-        views.setTextViewTextSize(R.id.widget_badge_text, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
 
-        // Rain outlook (or placeholder subtitle)
-        val secondaryLine = if (model.isPlaceholder) model.updatedText else model.rainOutlookText
-        if (layoutSpec.showRainOutlook && !secondaryLine.isNullOrBlank()) {
-            views.setViewVisibility(R.id.widget_rain_outlook, View.VISIBLE)
-            views.setTextViewText(R.id.widget_rain_outlook, secondaryLine)
-            views.setTextViewTextSize(R.id.widget_rain_outlook, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
+        if (layoutSpec.useStackedCompactHero) {
+            views.setViewVisibility(R.id.widget_hero_wide, View.GONE)
+            views.setViewVisibility(R.id.widget_hero_compact, View.VISIBLE)
+
+            views.setTextViewText(R.id.widget_compact_temp, model.temperatureText)
+            views.setTextViewTextSize(R.id.widget_compact_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
+
+            val hlText = model.highLowText.orEmpty()
+            views.setViewVisibility(R.id.widget_compact_hl, if (hlText.isNotBlank()) View.VISIBLE else View.GONE)
+            if (hlText.isNotBlank()) {
+                views.setTextViewText(R.id.widget_compact_hl, hlText)
+                views.setTextViewTextSize(R.id.widget_compact_hl, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
+            }
+
+            views.setImageViewResource(R.id.widget_compact_agreement_dot, dotDrawableRes)
+            views.setTextViewText(R.id.widget_compact_badge_text, model.badgeText)
+            views.setTextViewTextSize(R.id.widget_compact_badge_text, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
+
+            // Footer shows full-width rain outlook on compact 2x2 cells so it never clips
+            val compactFooterLine = model.rainOutlookText.orEmpty()
+            val showCompactFooter = layoutSpec.showFooter && compactFooterLine.isNotBlank()
+            views.setViewVisibility(R.id.widget_footer, if (showCompactFooter) View.VISIBLE else View.GONE)
+            if (showCompactFooter) {
+                views.setTextViewText(R.id.widget_high_low, compactFooterLine)
+                views.setTextViewTextSize(R.id.widget_high_low, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
+                views.setViewVisibility(R.id.widget_models_count, View.GONE)
+            }
         } else {
-            views.setViewVisibility(R.id.widget_rain_outlook, View.GONE)
-        }
+            views.setViewVisibility(R.id.widget_hero_wide, View.VISIBLE)
+            views.setViewVisibility(R.id.widget_hero_compact, View.GONE)
 
-        // Footer: today's high/low and model count (hidden on compact 1-row sizes)
-        views.setViewVisibility(R.id.widget_footer, if (layoutSpec.showFooter) View.VISIBLE else View.GONE)
-        if (layoutSpec.showFooter) {
-            views.setTextViewText(R.id.widget_high_low, model.highLowText.orEmpty())
-            views.setTextViewTextSize(R.id.widget_high_low, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
-            views.setViewVisibility(R.id.widget_models_count, if (layoutSpec.showModelCount) View.VISIBLE else View.GONE)
-            if (layoutSpec.showModelCount) {
-                views.setTextViewText(R.id.widget_models_count, model.modelCountText.orEmpty())
-                views.setTextViewTextSize(R.id.widget_models_count, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
+            // Hero temperature & responsive sizing (narrow/2x1 compact vs 4x2 wide + 2x font safety)
+            views.setTextViewText(R.id.widget_temp, model.temperatureText)
+            views.setTextViewTextSize(R.id.widget_temp, TypedValue.COMPLEX_UNIT_SP, layoutSpec.tempTextSizeSp)
+
+            // Agreement dot & spread/agreement line
+            views.setImageViewResource(R.id.widget_agreement_dot, dotDrawableRes)
+            views.setTextViewText(R.id.widget_badge_text, model.badgeText)
+            views.setTextViewTextSize(R.id.widget_badge_text, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
+
+            // Rain outlook (or placeholder subtitle)
+            val secondaryLine = if (model.isPlaceholder) model.updatedText else model.rainOutlookText
+            if (layoutSpec.showRainOutlook && !secondaryLine.isNullOrBlank()) {
+                views.setViewVisibility(R.id.widget_rain_outlook, View.VISIBLE)
+                views.setTextViewText(R.id.widget_rain_outlook, secondaryLine)
+                views.setTextViewTextSize(R.id.widget_rain_outlook, TypedValue.COMPLEX_UNIT_SP, layoutSpec.badgeTextSizeSp)
+            } else {
+                views.setViewVisibility(R.id.widget_rain_outlook, View.GONE)
+            }
+
+            // Footer: today's high/low and model count (hidden on compact 1-row sizes)
+            views.setViewVisibility(R.id.widget_footer, if (layoutSpec.showFooter) View.VISIBLE else View.GONE)
+            if (layoutSpec.showFooter) {
+                views.setTextViewText(R.id.widget_high_low, model.highLowText.orEmpty())
+                views.setTextViewTextSize(R.id.widget_high_low, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
+                views.setViewVisibility(R.id.widget_models_count, if (layoutSpec.showModelCount) View.VISIBLE else View.GONE)
+                if (layoutSpec.showModelCount) {
+                    views.setTextViewText(R.id.widget_models_count, model.modelCountText.orEmpty())
+                    views.setTextViewTextSize(R.id.widget_models_count, TypedValue.COMPLEX_UNIT_SP, layoutSpec.footerTextSizeSp)
+                }
             }
         }
 
-        applyThemeStyling(context, views, themeMode, model)
+        applyThemeStyling(context, views, themeMode, model, layoutSpec.useStackedCompactHero)
         return views
     }
 
@@ -229,6 +267,7 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         views: RemoteViews,
         themeMode: ThemeMode,
         model: WidgetDisplayModel,
+        useStackedCompactHero: Boolean,
     ) {
         val light = WidgetThemePalettes.LIGHT
         val dark = WidgetThemePalettes.DARK
@@ -241,10 +280,23 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
             views.setColorInt(R.id.widget_temp, "setTextColor", light.ink, dark.ink)
             views.setColorInt(R.id.widget_badge_text, "setTextColor", light.ink, dark.ink)
             views.setColor(R.id.widget_rain_outlook, "setTextColor", rainColorRes)
-            views.setColorInt(R.id.widget_high_low, "setTextColor", light.softInk, dark.softInk)
+            views.setColorInt(R.id.widget_compact_temp, "setTextColor", light.ink, dark.ink)
+            views.setColorInt(R.id.widget_compact_hl, "setTextColor", light.softInk, dark.softInk)
+            views.setColorInt(R.id.widget_compact_badge_text, "setTextColor", light.ink, dark.ink)
+            if (useStackedCompactHero) {
+                views.setColor(R.id.widget_high_low, "setTextColor", rainColorRes)
+            } else {
+                views.setColorInt(R.id.widget_high_low, "setTextColor", light.softInk, dark.softInk)
+            }
             views.setColorInt(R.id.widget_models_count, "setTextColor", light.softInk, dark.softInk)
             views.setColorInt(
                 R.id.widget_agreement_dot,
+                "setColorFilter",
+                light.dotColor(model.agreementTone),
+                dark.dotColor(model.agreementTone),
+            )
+            views.setColorInt(
+                R.id.widget_compact_agreement_dot,
                 "setColorFilter",
                 light.dotColor(model.agreementTone),
                 dark.dotColor(model.agreementTone),
@@ -274,9 +326,13 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
         views.setTextColor(R.id.widget_temp, palette.ink)
         views.setTextColor(R.id.widget_badge_text, palette.ink)
         views.setTextColor(R.id.widget_rain_outlook, rainOrSoft)
-        views.setTextColor(R.id.widget_high_low, palette.softInk)
+        views.setTextColor(R.id.widget_compact_temp, palette.ink)
+        views.setTextColor(R.id.widget_compact_hl, palette.softInk)
+        views.setTextColor(R.id.widget_compact_badge_text, palette.ink)
+        views.setTextColor(R.id.widget_high_low, if (useStackedCompactHero) rainOrSoft else palette.softInk)
         views.setTextColor(R.id.widget_models_count, palette.softInk)
         views.setInt(R.id.widget_agreement_dot, "setColorFilter", palette.dotColor(model.agreementTone))
+        views.setInt(R.id.widget_compact_agreement_dot, "setColorFilter", palette.dotColor(model.agreementTone))
     }
 
     companion object {

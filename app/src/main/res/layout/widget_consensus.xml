@@ -49,11 +49,12 @@
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Hero row: consensus temperature + spread/agreement & rain outlook -->
+    <!-- Hero row (wide / standard): consensus temperature + spread/agreement & rain outlook -->
     <LinearLayout
+        android:id="@+id/widget_hero_wide"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="3dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -73,7 +74,7 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:gravity="end|center_vertical"
             android:orientation="vertical">
@@ -111,7 +112,7 @@
                 android:id="@+id/widget_rain_outlook"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
+                android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:fontFamily="sans-serif"
                 android:fontFeatureSettings="tnum"
@@ -123,12 +124,88 @@
         </LinearLayout>
     </LinearLayout>
 
-    <!-- Footer: today high/low + active model count (shown on taller/wider cells) -->
+    <!-- Hero block (compact 2x2): stacked so spread/agreement & rain never collide or clip -->
+    <LinearLayout
+        android:id="@+id/widget_hero_compact"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/widget_compact_temp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-light"
+                android:fontFeatureSettings="tnum"
+                android:includeFontPadding="false"
+                android:letterSpacing="-0.03"
+                android:maxLines="1"
+                android:text="@string/widget_placeholder_temp"
+                android:textColor="@color/widget_ink"
+                android:textSize="26sp" />
+
+            <TextView
+                android:id="@+id/widget_compact_hl"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:textAlignment="viewEnd"
+                android:textColor="@color/widget_soft_ink"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            tools:ignore="UseCompoundDrawables">
+
+            <ImageView
+                android:id="@+id/widget_compact_agreement_dot"
+                android:layout_width="6.5dp"
+                android:layout_height="6.5dp"
+                android:contentDescription="@null"
+                android:importantForAccessibility="no"
+                android:src="@drawable/widget_dot_neutral" />
+
+            <TextView
+                android:id="@+id/widget_compact_badge_text"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="sans-serif-medium"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:text="@string/widget_tap_to_load"
+                android:textAlignment="viewStart"
+                android:textColor="@color/widget_ink"
+                android:textSize="11sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Footer: today high/low + active model count (or full-width rain outlook on compact 2x2) -->
     <LinearLayout
         android:id="@+id/widget_footer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_marginTop="4dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:visibility="gone">

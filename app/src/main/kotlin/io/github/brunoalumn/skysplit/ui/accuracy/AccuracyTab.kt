@@ -408,10 +408,11 @@ fun AccuracyTab(
                         .padding(start = 16.dp, end = 20.dp, top = 14.dp, bottom = bottomChromeClearance),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
                             text = if (isWarming) "Preliminary readings" else "Model leaderboard",
@@ -420,7 +421,9 @@ fun AccuracyTab(
                                 letterSpacing = 0.2.sp,
                             ),
                             color = colors.softInk,
-                            modifier = Modifier.semantics { heading() },
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .semantics { heading() },
                         )
                         val rankedModelsCount = rankedEntries.count { it.isRankable }
                         if (!isWarming && rankedModelsCount > 0) {
@@ -428,6 +431,8 @@ fun AccuracyTab(
                                 text = "${selectedMetric.label} · ${Formatters.formatCount(rankedModelsCount, "model", "models")}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = colors.softInk,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -1129,8 +1134,10 @@ private fun AccuracyModelRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.padding(end = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1212,7 +1219,7 @@ private fun AccuracyModelRow(
             metricPills.forEach { stat ->
                 Text(
                     text = stat,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
                 )
             }
@@ -1239,7 +1246,7 @@ private fun AccuracyModelRow(
                 validLeads.forEach { lead ->
                     Text(
                         text = "${lead.leadHours}h ${lead.score?.roundToInt()}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
                     )
                 }
@@ -1653,7 +1660,9 @@ private fun AccuracyTrendSparklineCard(
                 text = "History trend",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
                 color = colors.ink,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .semantics { heading() },
             )
             if (activeDayLabel != null) {
                 if (isUserPinned) {
@@ -1700,7 +1709,7 @@ private fun AccuracyTrendSparklineCard(
         }
 
         // Interactive multi-model monotone cubic Canvas + clamped floating tabular tooltip
-        val sparklineHeight = 136.dp * density.fontScale.coerceIn(1f, 1.35f)
+        val sparklineHeight = 136.dp * density.fontScale.coerceIn(1f, 1.45f)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

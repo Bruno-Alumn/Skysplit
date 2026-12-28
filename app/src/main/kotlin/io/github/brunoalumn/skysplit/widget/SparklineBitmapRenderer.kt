@@ -44,9 +44,9 @@ data class SparklineBitmapGeometry(
  */
 object SparklineBitmapRenderer {
 
-    internal const val MIN_WIDTH_DP = 140
+    internal const val MIN_WIDTH_DP = 104
     internal const val MAX_WIDTH_DP = 480
-    internal const val MIN_HEIGHT_DP = 44
+    internal const val MIN_HEIGHT_DP = 40
     internal const val MAX_HEIGHT_DP = 220
 
     internal const val MAX_WIDTH_PX = 640
@@ -146,7 +146,8 @@ object SparklineBitmapRenderer {
         val typeface = loadTypeface(context)
         val mediumTypeface = Typeface.create(typeface, Typeface.BOLD)
 
-        val textSizePx = 10f * scale
+        val isTightHeight = heightDp <= 56
+        val textSizePx = (if (isTightHeight) 9f else 10f) * scale
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
             textSize = textSizePx
@@ -157,10 +158,10 @@ object SparklineBitmapRenderer {
         val leftLabelPad = max(
             model.highTempLabel?.let { labelPaint.measureText(it) } ?: 0f,
             model.lowTempLabel?.let { labelPaint.measureText(it) } ?: 0f,
-        ) + 7f * scale
+        ) + 6.5f * scale
 
-        val topPad = 8f * scale
-        val bottomAxisHeight = 14f * scale
+        val topPad = (if (isTightHeight) 5.5f else 8f) * scale
+        val bottomAxisHeight = (if (isTightHeight) 12.5f else 14f) * scale
         val rightPad = 5f * scale
 
         val plot = RectF(
@@ -169,7 +170,7 @@ object SparklineBitmapRenderer {
             rawW - rightPad,
             rawH - bottomAxisHeight,
         )
-        if (plot.width() <= 16f || plot.height() <= 16f) {
+        if (plot.width() <= 16f || plot.height() <= 14f) {
             bitmap.recycle()
             return null
         }
@@ -192,13 +193,17 @@ object SparklineBitmapRenderer {
         canvas.drawLine(plot.left, plot.top, plot.right, plot.top, guidePaint)
         canvas.drawLine(plot.left, plot.bottom, plot.right, plot.bottom, guidePaint)
 
-        // Left min/max temperature bounds
+        // Left min/max temperature bounds (collision-guarded on tight heights)
         labelPaint.textAlign = Paint.Align.RIGHT
+        val highBaseline = plot.top + textSizePx * 0.72f
+        val lowBaseline = plot.bottom
         model.highTempLabel?.let { hi ->
-            canvas.drawText(hi, plot.left - 5f * scale, plot.top + textSizePx * 0.72f, labelPaint)
+            canvas.drawText(hi, plot.left - 5f * scale, highBaseline, labelPaint)
         }
         model.lowTempLabel?.let { lo ->
-            canvas.drawText(lo, plot.left - 5f * scale, plot.bottom, labelPaint)
+            if (lowBaseline - highBaseline >= textSizePx * 1.15f) {
+                canvas.drawText(lo, plot.left - 5f * scale, lowBaseline, labelPaint)
+            }
         }
 
         // Precipitation capsules along the baseline whenever rain is forecast
@@ -347,10 +352,10 @@ object SparklineBitmapRenderer {
         canvas.drawCircle(nowX, nowY, 2.7f * scale, dotPaint)
 
         // Bottom X-axis time ticks with overlap prevention on narrow widgets & 12h AM/PM labels
-        val axisY = rawH - 2f * scale
+        val axisY = rawH - 1.5f * scale
         val axisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
-            textSize = 9.5f * scale
+            textSize = (if (isTightHeight) 8.8f else 9.5f) * scale
             this.typeface = typeface
             fontFeatureSettings = "tnum"
         }

@@ -130,7 +130,9 @@ fun DaysAheadSection(
                 ),
                 color = colors.softInk,
                 maxLines = 1,
-                modifier = Modifier.semantics { heading() },
+                modifier = Modifier
+                    .padding(end = 12.dp)
+                    .semantics { heading() },
             )
             Text(
                 text = stringResource(R.string.days_ahead_tap_to_expand),
@@ -433,6 +435,7 @@ private fun DayExpandedEnvelopePanel(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
+                modifier = Modifier.padding(end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -588,7 +591,7 @@ private fun DailyEnvelopeSparkline(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(82.dp * density.fontScale.coerceIn(1f, 1.3f))
+            .height(82.dp * density.fontScale.coerceIn(1f, 1.45f))
             .semantics { contentDescription = spoken }
             .drawWithCache {
                 val w = size.width
@@ -907,13 +910,14 @@ private fun DayPrecipitationSplitBlock(
                 text = "Precipitation (${day.rainyModelCount}/${day.totalModelCount} ${Formatters.pluralize(day.totalModelCount, "model", "models")})",
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.softInk,
-                maxLines = 1,
+                maxLines = 2,
+                modifier = Modifier.padding(end = 10.dp),
             )
             Text(
                 text = if (rangeText != null) "$totalText $rangeText" else totalText,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
-                maxLines = 1,
+                maxLines = 2,
             )
         }
 

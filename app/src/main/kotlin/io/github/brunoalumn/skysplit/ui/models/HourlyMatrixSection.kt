@@ -69,6 +69,19 @@ import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.metricAccentColor
 import kotlin.math.floor
 
+internal fun computeMatrixHeaderHeightPx(
+    baseHeaderHeightPx: Float,
+    maxDayHeightPx: Float,
+    maxHourHeightPx: Float,
+    verticalPaddingPx: Float,
+): Float {
+    val safeBase = if (baseHeaderHeightPx.isFinite()) baseHeaderHeightPx.coerceAtLeast(0f) else 0f
+    val safeDay = if (maxDayHeightPx.isFinite()) maxDayHeightPx.coerceAtLeast(0f) else 0f
+    val safeHour = if (maxHourHeightPx.isFinite()) maxHourHeightPx.coerceAtLeast(0f) else 0f
+    val safePad = if (verticalPaddingPx.isFinite()) verticalPaddingPx.coerceAtLeast(0f) else 0f
+    return maxOf(safeBase, safeDay + safeHour + safePad)
+}
+
 internal fun matrixColumnLeftPx(
     colIndex: Int,
     columnCount: Int,
@@ -208,7 +221,7 @@ fun HourlyMatrixSection(
     val verticalFontScale = density.fontScale.coerceIn(1f, 1.65f)
     val labelWidth = (82.dp * labelFontScale).coerceAtMost(148.dp)
     val baseColWidth = 48.dp * fontScaleClamped
-    val headerHeight = 36.dp * verticalFontScale
+    val baseHeaderHeight = 36.dp * verticalFontScale
     val baseRowHeight = (if (metric == MetricKind.WIND) 42.dp else 34.dp) * verticalFontScale
     val consensusGap = 6.dp
 
@@ -309,14 +322,20 @@ fun HourlyMatrixSection(
         }
     }
 
-    // Dynamically expand column width & row height when extreme values (-40°, 122°, 185, 7.87) or
-    // large font scales exceed the default cell box, guaranteeing zero text clipping or overlap.
-    val cellMetrics = remember(precomputedColumns, baseColWidth, baseRowHeight, metric, density) {
+    // Dynamically expand column width, header height & row height when extreme values (-40°, 122°,
+    // 185, 7.87) or large font scales exceed the default cell box, guaranteeing zero text clipping or overlap.
+    val cellMetrics = remember(precomputedColumns, baseColWidth, baseHeaderHeight, baseRowHeight, metric, density) {
         var maxW = 0
         var maxH = 0
+        var maxDayH = 0
+        var maxHourH = 0
         for (col in precomputedColumns) {
-            col.measuredDay?.let { if (it.size.width > maxW) maxW = it.size.width }
+            col.measuredDay?.let {
+                if (it.size.width > maxW) maxW = it.size.width
+                if (it.size.height > maxDayH) maxDayH = it.size.height
+            }
             if (col.measuredHour.size.width > maxW) maxW = col.measuredHour.size.width
+            if (col.measuredHour.size.height > maxHourH) maxHourH = col.measuredHour.size.height
             if (col.consensusCell.measured.size.width > maxW) maxW = col.consensusCell.measured.size.width
             if (col.consensusCell.measured.size.height > maxH) maxH = col.consensusCell.measured.size.height
             for (mc in col.modelCells) {
@@ -326,13 +345,20 @@ fun HourlyMatrixSection(
         }
         with(density) {
             val minColPx = maxOf(baseColWidth.toPx(), maxW + 12.dp.toPx())
+            val minHeaderPx = computeMatrixHeaderHeightPx(
+                baseHeaderHeightPx = baseHeaderHeight.toPx(),
+                maxDayHeightPx = maxDayH.toFloat(),
+                maxHourHeightPx = maxHourH.toFloat(),
+                verticalPaddingPx = 10.dp.toPx(),
+            )
             val overheadPx = if (metric == MetricKind.WIND) 22.dp.toPx() else 10.dp.toPx()
             val minRowPx = maxOf(baseRowHeight.toPx(), maxH + overheadPx)
-            Pair(minColPx.toDp(), minRowPx.toDp())
+            Triple(minColPx.toDp(), minHeaderPx.toDp(), minRowPx.toDp())
         }
     }
     val colWidth = cellMetrics.first
-    val rowHeight = cellMetrics.second
+    val headerHeight = cellMetrics.second
+    val rowHeight = cellMetrics.third
     val totalHeight = headerHeight + consensusGap + rowHeight * (models.size + 1)
     val colWidthPx = with(density) { colWidth.toPx() }
 
@@ -373,7 +399,10 @@ fun HourlyMatrixSection(
             verticalArrangement = Arrangement.spacedBy(6.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(
+                modifier = Modifier.padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = stringResource(R.string.hourly_matrix).uppercase(),
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -392,21 +421,23 @@ fun HourlyMatrixSection(
                 )
             }
 
+            val isLargeToggleFont = density.fontScale >= 1.3f
             Box(
                 contentAlignment = Alignment.Center,
             ) {
-                // Compact 32dp visual pill track centered vertically behind 48dp hit targets
+                // Compact visual pill track centered vertically behind >= 48dp hit targets;
+                // expands cleanly with taller thumbs at large font scales so thumbs never protrude.
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .padding(vertical = 8.dp)
+                        .padding(vertical = if (isLargeToggleFont) 0.dp else 8.dp)
                         .clip(CircleShape)
                         .background(colors.wash)
                         .border(0.75.dp, colors.hairline, CircleShape),
                 )
                 Row(
                     modifier = Modifier
-                        .padding(horizontal = 2.dp)
+                        .padding(horizontal = 3.dp)
                         .selectableGroup(),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -419,7 +450,8 @@ fun HourlyMatrixSection(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .semantics { selected = active }
-                                .clickable(role = Role.RadioButton, onClick = { onStepHoursChange(step) }),
+                                .clickable(role = Role.RadioButton, onClick = { onStepHoursChange(step) })
+                                .padding(vertical = if (isLargeToggleFont) 3.dp else 0.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -444,6 +476,7 @@ fun HourlyMatrixSection(
                                     ),
                                     color = if (active) colors.ink else colors.softInk,
                                     maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }

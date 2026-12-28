@@ -1423,31 +1423,38 @@ class SkysplitViewModel(
                 val sparklineProvider = io.github.brunoalumn.skysplit.widget.SparklineWidgetProvider()
 
                 val density = appContext.resources.displayMetrics.density
+                fun optsFor(wDp: Int, hDp: Int): android.os.Bundle = android.os.Bundle().apply {
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, wDp)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, wDp)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, hDp)
+                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, hDp)
+                }
                 val compactW = 264
                 val compactH = 118
                 val wideW = 332
                 val wideH = 166
-                val compactOpts = android.os.Bundle().apply {
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, compactW)
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, compactW)
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, compactH)
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, compactH)
-                }
-                val wideOpts = android.os.Bundle().apply {
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, wideW)
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, wideW)
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, wideH)
-                    putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, wideH)
-                }
+                val tight2x2W = 140
+                val tight2x2H = 120
+                val tight4x2W = 280
+                val tight4x2H = 120
+                val compactOpts = optsFor(compactW, compactH)
+                val wideOpts = optsFor(wideW, wideH)
+                val tight2x2Opts = optsFor(tight2x2W, tight2x2H)
+                val tight4x2Opts = optsFor(tight4x2W, tight4x2H)
 
                 for ((suffix, mode) in listOf("light" to ThemeMode.LIGHT, "dark" to ThemeMode.DARK)) {
                     val isDarkMode = mode == ThemeMode.DARK
-                    val themedConfig = android.content.res.Configuration(appContext.resources.configuration).apply {
-                        fontScale = 1.0f
-                        uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
-                            if (isDarkMode) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
+                    fun makeThemedContext(scale: Float): android.content.Context {
+                        val themedConfig = android.content.res.Configuration(appContext.resources.configuration).apply {
+                            fontScale = scale
+                            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                                if (isDarkMode) android.content.res.Configuration.UI_MODE_NIGHT_YES else android.content.res.Configuration.UI_MODE_NIGHT_NO
+                        }
+                        return appContext.createConfigurationContext(themedConfig)
                     }
-                    val themedContext = appContext.createConfigurationContext(themedConfig)
+                    val themedContext = makeThemedContext(1.0f)
+                    val themedContext2x = makeThemedContext(2.0f)
+
                     val consensusRv = consensusProvider.buildRemoteViews(
                         context = themedContext,
                         appWidgetId = 9001,
@@ -1462,12 +1469,46 @@ class SkysplitViewModel(
                         themeMode = mode,
                         options = wideOpts,
                     )
-                    val bitmaps = withContext(Dispatchers.Main) {
-                        fun renderRv(rv: android.widget.RemoteViews, wDp: Int, hDp: Int): Bitmap {
+                    val tightConsensus2x2Rv = consensusProvider.buildRemoteViews(
+                        context = themedContext2x,
+                        appWidgetId = 9003,
+                        model = consensusModel,
+                        themeMode = mode,
+                        options = tight2x2Opts,
+                    )
+                    val tightConsensus4x2Rv = consensusProvider.buildRemoteViews(
+                        context = themedContext2x,
+                        appWidgetId = 9004,
+                        model = consensusModel,
+                        themeMode = mode,
+                        options = tight4x2Opts,
+                    )
+                    val tightSparkline2x2Rv = sparklineProvider.buildRemoteViews(
+                        context = themedContext2x,
+                        appWidgetId = 9005,
+                        model = sparklineModel,
+                        themeMode = mode,
+                        options = tight2x2Opts,
+                    )
+                    val tightSparkline4x2Rv = sparklineProvider.buildRemoteViews(
+                        context = themedContext2x,
+                        appWidgetId = 9006,
+                        model = sparklineModel,
+                        themeMode = mode,
+                        options = tight4x2Opts,
+                    )
+
+                    val rendered = withContext(Dispatchers.Main) {
+                        fun renderRv(
+                            ctx: android.content.Context,
+                            rv: android.widget.RemoteViews,
+                            wDp: Int,
+                            hDp: Int,
+                        ): Bitmap {
                             val wPx = (wDp * density).toInt().coerceAtLeast(1)
                             val hPx = (hDp * density).toInt().coerceAtLeast(1)
-                            val container = android.widget.FrameLayout(themedContext)
-                            val view = rv.apply(themedContext, container)
+                            val container = android.widget.FrameLayout(ctx)
+                            val view = rv.apply(ctx, container)
                             view.measure(
                                 android.view.View.MeasureSpec.makeMeasureSpec(wPx, android.view.View.MeasureSpec.EXACTLY),
                                 android.view.View.MeasureSpec.makeMeasureSpec(hPx, android.view.View.MeasureSpec.EXACTLY),
@@ -1478,9 +1519,22 @@ class SkysplitViewModel(
                             view.draw(canvas)
                             return bmp
                         }
-                        renderRv(consensusRv, compactW, compactH) to renderRv(sparklineRv, wideW, wideH)
+                        listOf(
+                            renderRv(themedContext, consensusRv, compactW, compactH),
+                            renderRv(themedContext, sparklineRv, wideW, wideH),
+                            renderRv(themedContext2x, tightConsensus2x2Rv, tight2x2W, tight2x2H),
+                            renderRv(themedContext2x, tightConsensus4x2Rv, tight4x2W, tight4x2H),
+                            renderRv(themedContext2x, tightSparkline2x2Rv, tight2x2W, tight2x2H),
+                            renderRv(themedContext2x, tightSparkline4x2Rv, tight4x2W, tight4x2H),
+                        )
                     }
-                    val (compactBmp, wideBmp) = bitmaps
+                    val compactBmp = rendered[0]
+                    val wideBmp = rendered[1]
+                    val tightC2x2Bmp = rendered[2]
+                    val tightC4x2Bmp = rendered[3]
+                    val tightS2x2Bmp = rendered[4]
+                    val tightS4x2Bmp = rendered[5]
+
                     val padPx = (24 * density).toInt()
                     val gapPx = (20 * density).toInt()
                     val sheetW = wideBmp.width + padPx * 2
@@ -1491,10 +1545,35 @@ class SkysplitViewModel(
                     sheetCanvas.drawBitmap(compactBmp, padPx.toFloat(), padPx.toFloat(), null)
                     sheetCanvas.drawBitmap(wideBmp, padPx.toFloat(), (padPx + compactBmp.height + gapPx).toFloat(), null)
 
+                    // Tight-cell 2x font-scale verification sheet: top row = 2x2 Consensus + 2x2 Sparkline;
+                    // middle row = 4x2 Consensus; bottom row = 4x2 Sparkline.
+                    val tightRow1W = tightC2x2Bmp.width + gapPx + tightS2x2Bmp.width
+                    val tightContentW = maxOf(tightRow1W, tightC4x2Bmp.width, tightS4x2Bmp.width)
+                    val tightSheetW = tightContentW + padPx * 2
+                    val tightSheetH = padPx * 2 +
+                        maxOf(tightC2x2Bmp.height, tightS2x2Bmp.height) +
+                        gapPx + tightC4x2Bmp.height +
+                        gapPx + tightS4x2Bmp.height
+                    val tightSheetBmp = androidx.core.graphics.createBitmap(tightSheetW, tightSheetH)
+                    val tightCanvas = android.graphics.Canvas(tightSheetBmp)
+                    tightCanvas.drawColor(if (isDarkMode) 0xFF14171C.toInt() else 0xFFE9ECF0.toInt())
+                    var curY = padPx.toFloat()
+                    tightCanvas.drawBitmap(tightC2x2Bmp, padPx.toFloat(), curY, null)
+                    tightCanvas.drawBitmap(tightS2x2Bmp, (padPx + tightC2x2Bmp.width + gapPx).toFloat(), curY, null)
+                    curY += maxOf(tightC2x2Bmp.height, tightS2x2Bmp.height) + gapPx
+                    tightCanvas.drawBitmap(tightC4x2Bmp, padPx.toFloat(), curY, null)
+                    curY += tightC4x2Bmp.height + gapPx
+                    tightCanvas.drawBitmap(tightS4x2Bmp, padPx.toFloat(), curY, null)
+
                     for ((fileName, bmp) in listOf(
                         "demo-widget-consensus-$suffix.png" to compactBmp,
                         "demo-widget-sparkline-$suffix.png" to wideBmp,
                         "demo-widgets-$suffix.png" to sheetBmp,
+                        "demo-widget-2x2-consensus-2x-$suffix.png" to tightC2x2Bmp,
+                        "demo-widget-4x2-consensus-2x-$suffix.png" to tightC4x2Bmp,
+                        "demo-widget-2x2-sparkline-2x-$suffix.png" to tightS2x2Bmp,
+                        "demo-widget-4x2-sparkline-2x-$suffix.png" to tightS4x2Bmp,
+                        "demo-widgets-tight-2x-$suffix.png" to tightSheetBmp,
                     )) {
                         java.io.FileOutputStream(java.io.File(outDir, fileName)).use { out ->
                             bmp.compress(Bitmap.CompressFormat.PNG, 95, out)

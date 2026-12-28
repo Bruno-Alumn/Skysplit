@@ -413,17 +413,19 @@ internal fun <T> MinimalSegmentedStrip(
                 }
             }
         } else {
+            val isLargeFont = density.fontScale >= 1.3f
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .alpha(if (enabled) 1f else 0.45f),
                 contentAlignment = Alignment.Center,
             ) {
-                // Visual 38dp segmented track centered behind the 48dp accessible touch targets
+                // Visual segmented track centered behind >= 48dp accessible touch targets;
+                // expands cleanly with taller thumbs at large font scales so thumbs never protrude.
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .padding(vertical = 5.dp)
+                        .padding(vertical = if (isLargeFont) 0.dp else 5.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(colors.wash)
                         .border(1.dp, colors.hairline, RoundedCornerShape(12.dp)),
@@ -443,7 +445,8 @@ internal fun <T> MinimalSegmentedStrip(
                                 .weight(1f)
                                 .sizeIn(minHeight = 48.dp)
                                 .semantics { this.selected = isSelected }
-                                .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) },
+                                .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
+                                .padding(vertical = if (isLargeFont) 3.dp else 0.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(
@@ -541,7 +544,7 @@ internal fun MinimalTextField(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.softInk,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

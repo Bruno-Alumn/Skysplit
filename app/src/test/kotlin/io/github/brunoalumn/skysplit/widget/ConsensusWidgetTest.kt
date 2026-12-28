@@ -1301,4 +1301,105 @@ class ConsensusWidgetTest {
             assertTrue(seg.c2y in (lo - 1e-3f)..(hi + 1e-3f), "Overshoot in sparkline c2y: $seg")
         }
     }
+
+    @Test
+    fun `tight 2x2 and 4x2 widget cells at 2x font scale select stacked compact hero and preserve sparkline chart`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to buildForecast(
+                model = WeatherModel.ECMWF,
+                hours = 24,
+                tempAt = { h -> 8.0 + (h % 12) * 0.5 },
+                rainAt = { 0.0 },
+            ),
+            WeatherModel.GFS to buildForecast(
+                model = WeatherModel.GFS,
+                hours = 24,
+                tempAt = { h -> 11.4 + (h % 12) * 0.5 },
+                rainAt = { 0.0 },
+            ),
+        )
+        val comparison = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = forecasts,
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = dayStartUtc,
+        )
+        val display = ConsensusWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            nowMillis = dayStartUtc + 5L * 60_000L,
+            locale = Locale.US,
+        )
+        val sparkline = SparklineWidgetFormatter.format(
+            city = lisbon,
+            comparison = comparison,
+            settings = AppSettings(),
+            horizon = WidgetHorizon.H12,
+            nowMillis = dayStartUtc + 5L * 60_000L,
+            locale = Locale.US,
+            systemIs24Hour = true,
+        )
+
+        // 1. Tight 2x2 (140x120dp) Consensus at 2.0x font uses stacked compact hero + compact padding
+        val consensus2x2 = ConsensusWidgetFormatter.computeLayoutSpec(
+            minWidthDp = 140,
+            minHeightDp = 120,
+            fontScale = 2.0f,
+            model = display,
+        )
+        assertTrue(consensus2x2.useStackedCompactHero)
+        assertEquals(12, consensus2x2.paddingHorizontalDp)
+        assertEquals(10, consensus2x2.paddingVerticalDp)
+        assertTrue(consensus2x2.showFooter)
+        assertFalse(consensus2x2.showModelCount)
+        // Dampened effective sizes keep 140x120dp unclipped at 2x font
+        assertTrue(consensus2x2.headerTextSizeSp * 2.0f <= 13f)
+        assertTrue(consensus2x2.tempTextSizeSp * 2.0f <= 27f)
+        assertTrue(consensus2x2.badgeTextSizeSp * 2.0f <= 12f)
+
+        // 2. Tight 4x2 (280x120dp) Consensus at 2.0x font keeps wide hero, high/low & model count
+        val consensus4x2 = ConsensusWidgetFormatter.computeLayoutSpec(
+            minWidthDp = 280,
+            minHeightDp = 120,
+            fontScale = 2.0f,
+            model = display,
+        )
+        assertFalse(consensus4x2.useStackedCompactHero)
+        assertTrue(consensus4x2.showUpdatedInHeader)
+        assertTrue(consensus4x2.showFooter)
+        assertTrue(consensus4x2.showModelCount)
+        assertTrue(consensus4x2.tempTextSizeSp * 2.0f <= 36f)
+
+        // 3. Tight 4x2 (280x120dp) Sparkline at 2.0x font preserves visible chart (>= 40dp) & rain outlook
+        val sparkline4x2 = ConsensusWidgetFormatter.computeSparklineLayoutSpec(
+            widthDp = 280,
+            heightDp = 120,
+            fontScale = 2.0f,
+            model = sparkline,
+        )
+        assertFalse(sparkline4x2.useStackedCompactHero)
+        assertTrue(sparkline4x2.showChart, "4x2 (280x120dp) sparkline must remain visible at 2x font")
+        assertTrue(sparkline4x2.showRainLine)
+        assertTrue(sparkline4x2.chartHeightDp >= ConsensusWidgetFormatter.MIN_SPARKLINE_CHART_HEIGHT_DP)
+        assertEquals(256, sparkline4x2.chartWidthDp)
+
+        // 4. Tight 2x2 (140x120dp) Sparkline at 2.0x font uses stacked compact hero & renders crisp mini sparkline
+        val sparkline2x2 = ConsensusWidgetFormatter.computeSparklineLayoutSpec(
+            widthDp = 140,
+            heightDp = 120,
+            fontScale = 2.0f,
+            model = sparkline,
+        )
+        assertTrue(sparkline2x2.useStackedCompactHero)
+        assertTrue(sparkline2x2.showChart, "2x2 (140x120dp) sparkline should render with compact stacked hero")
+        assertEquals(118, sparkline2x2.chartWidthDp)
+        assertNotNull(
+            SparklineBitmapRenderer.computeRenderGeometry(
+                widthDp = sparkline2x2.chartWidthDp,
+                heightDp = sparkline2x2.chartHeightDp,
+                density = 2.625f,
+            ),
+        )
+    }
 }

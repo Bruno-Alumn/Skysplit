@@ -535,6 +535,8 @@ private fun SearchResultRow(
             text = row.actionLabel,
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
             color = if (row.isAlreadySaved) colors.softInk else colors.ink,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(start = 12.dp),
         )
     }

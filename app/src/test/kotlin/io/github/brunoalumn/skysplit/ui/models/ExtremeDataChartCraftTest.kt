@@ -897,4 +897,41 @@ class ExtremeDataChartCraftTest {
             Locale.setDefault(original)
         }
     }
+
+    @Test
+    fun `deep-scroll 2x font-scale helpers prevent Hourly Matrix header collision and Rain Timeline label truncation`() {
+        // 1. HourlyMatrixSection header grows beyond base height when 2x day + hour labels need more room
+        val base1x = computeMatrixHeaderHeightPx(
+            baseHeaderHeightPx = 94f,
+            maxDayHeightPx = 30f,
+            maxHourHeightPx = 30f,
+            verticalPaddingPx = 26f,
+        )
+        assertEquals(94f, base1x, 1e-3f)
+
+        val expanded2x = computeMatrixHeaderHeightPx(
+            baseHeaderHeightPx = 156f,
+            maxDayHeightPx = 76f,
+            maxHourHeightPx = 76f,
+            verticalPaddingPx = 26f,
+        )
+        assertEquals(178f, expanded2x, 1e-3f)
+        assertTrue(expanded2x >= 76f + 76f + 26f)
+
+        // Non-finite inputs stay safely clamped >= 0
+        assertEquals(0f, computeMatrixHeaderHeightPx(Float.NaN, Float.NEGATIVE_INFINITY, Float.NaN, Float.NaN), 1e-3f)
+
+        // 2. RainTimelineSection label column expands cleanly at 2x font for "M-France" without exceeding 132dp cap
+        val col1x = computeRainLabelColumnWidthDp(maxMeasuredLabelWidthDp = 46f, fontScale = 1.0f)
+        assertEquals(74f, col1x, 1e-3f)
+
+        val col2x = computeRainLabelColumnWidthDp(maxMeasuredLabelWidthDp = 104f, fontScale = 2.0f)
+        assertEquals(122f, col2x, 1e-3f)
+
+        val colCapped = computeRainLabelColumnWidthDp(maxMeasuredLabelWidthDp = 180f, fontScale = 2.5f)
+        assertEquals(132f, colCapped, 1e-3f)
+
+        val rowH2x = computeRainStripRowHeightDp(measuredLabelHeightDp = 34f, fontScale = 2.0f)
+        assertEquals(40f, rowH2x, 1e-3f)
+    }
 }
