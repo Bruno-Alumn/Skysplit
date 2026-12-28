@@ -681,4 +681,46 @@ class RadarMathTest {
             ),
         )
     }
+
+    @Test
+    fun `unified radar HUD formatting and scrubber Now fraction clamp cleanly`() {
+        assertEquals("11 km/h NE", RadarMath.formatRadarHudWindLabel(3.05, 45.0, WindUnit.KMH))
+        assertEquals("22 mph W", RadarMath.formatRadarHudWindLabel(10.0, 270.0, WindUnit.MPH))
+
+        val baseSec = 1_700_000_000L
+        val frames = listOf(
+            RadarFrame(epochSeconds = baseSec - 600L, path = "/p1", isForecast = false),
+            RadarFrame(epochSeconds = baseSec, path = "/p2", isForecast = false),
+            RadarFrame(epochSeconds = baseSec + 600L, path = "/f1", isForecast = true),
+        )
+        val nowLabel = RadarMath.formatRadarTimestamp(frames, 1, baseSec * 1000L, "UTC", use24Hour = true)!!
+        val combinedCd = RadarMath.buildRadarHudA11ySummary(
+            timestampLabel = nowLabel,
+            isLoading = false,
+            cityName = "Madrid",
+            windSpeedMs = 3.05,
+            windDirectionDeg = 45.0,
+            windUnit = WindUnit.KMH,
+        )
+        assertTrue(combinedCd.contains("Now"))
+        assertTrue(combinedCd.contains("Wind 11 km/h from northeast"))
+
+        val timeOnlyCd = RadarMath.buildRadarHudA11ySummary(
+            timestampLabel = nowLabel,
+            isLoading = false,
+            cityName = "Madrid",
+            windSpeedMs = null,
+            windDirectionDeg = null,
+            windUnit = WindUnit.KMH,
+        )
+        assertFalse(timeOnlyCd.contains("Wind"))
+
+        // Scrubber Now label fraction: proportional inside track and clamped away from endpoints
+        assertEquals(0.5f, RadarMath.computeScrubberNowLabelFraction(latestPastIndex = 0, frameCount = 1), 1e-4f)
+        assertEquals(0.75f, RadarMath.computeScrubberNowLabelFraction(latestPastIndex = 12, frameCount = 17), 1e-4f)
+        // Very late latestPastIndex (e.g. 14/15 = 0.933) clamps to maxEdgeFraction 0.76 so it never collides with end label
+        assertEquals(0.76f, RadarMath.computeScrubberNowLabelFraction(latestPastIndex = 14, frameCount = 16), 1e-4f)
+        // Very early latestPastIndex (e.g. 1/15 = 0.067) clamps to minEdgeFraction 0.24 so it never collides with start label
+        assertEquals(0.24f, RadarMath.computeScrubberNowLabelFraction(latestPastIndex = 1, frameCount = 16), 1e-4f)
+    }
 }

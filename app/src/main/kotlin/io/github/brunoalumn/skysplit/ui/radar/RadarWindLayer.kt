@@ -182,25 +182,30 @@ internal fun WindSummaryContent(
 ) {
     val colors = LocalSkysplitColors.current
     val speedLabel = RadarMath.formatWindSpeed(windSpeedMs, windUnit)
-    val cardinal = RadarMath.windDirectionCardinal(windDirectionDeg)
+    val hudLabel = RadarMath.formatRadarHudWindLabel(windSpeedMs, windDirectionDeg, windUnit)
     val spokenDir = RadarMath.windDirectionSpoken(windDirectionDeg)
 
     Row(
         modifier = modifier.semantics(mergeDescendants = true) {
             contentDescription = "Wind $speedLabel from $spokenDir"
         },
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         WindArrowGlyph(
             fromDegrees = windDirectionDeg,
             color = colors.ink,
-            size = 14.dp,
+            size = 13.dp,
         )
         Text(
-            text = "$speedLabel $cardinal",
-            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+            text = hudLabel,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
             color = colors.ink,
+            maxLines = 1,
+            softWrap = false,
         )
     }
 }

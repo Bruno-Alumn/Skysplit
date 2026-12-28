@@ -89,8 +89,11 @@ import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
+import io.github.brunoalumn.skysplit.ui.models.RefreshGlyph
 import io.github.brunoalumn.skysplit.ui.models.ShareGlyph
 import io.github.brunoalumn.skysplit.ui.sheets.MinimalSwitch
+import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
+import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
 import java.text.SimpleDateFormat
@@ -165,12 +168,40 @@ internal fun findAccuracyLeaderHighlight(
     return if (lead >= MIN_LEAD_POINTS_FOR_HIGHLIGHT) first.score to lead else null
 }
 
+internal data class AccuracySplitWeights(
+    val leftWeight: Float,
+    val rightWeight: Float,
+)
+
+/**
+ * Unfolded foldables and tablets (`LayoutPosture.WIDE_SPLIT`, `>= 600dp` including `701dp`) render
+ * Accuracy as a balanced two-pane layout whenever leaderboard rows exist so the chart & summary sit
+ * cleanly beside the full Model Leaderboard.
+ */
+internal fun shouldUseTwoPaneAccuracyLayout(
+    posture: FoldPostureState,
+    hasLeaderboardRows: Boolean,
+): Boolean = posture.posture == LayoutPosture.WIDE_SPLIT && hasLeaderboardRows
+
+/**
+ * Balanced `0.48f` / `0.52f` split weights for unfolded foldables & tablets, respecting physical
+ * vertical hinges when in book posture.
+ */
+internal fun resolveAccuracySplitWeights(posture: FoldPostureState): AccuracySplitWeights {
+    if (posture.isBookPosture) {
+        val left = posture.splitRatio.coerceIn(0.42f, 0.54f)
+        return AccuracySplitWeights(leftWeight = left, rightWeight = (1f - left).coerceAtLeast(0.42f))
+    }
+    return AccuracySplitWeights(leftWeight = 0.48f, rightWeight = 0.52f)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AccuracyTab(
     state: SkysplitUiState,
     actions: SkysplitActions,
     modifier: Modifier = Modifier,
+    posture: FoldPostureState = FoldPostureState(),
     demoScrubIndex: Int? = null,
 ) {
     val colors = LocalSkysplitColors.current
@@ -201,6 +232,224 @@ fun AccuracyTab(
         if (isWarming) null else findAccuracyLeaderHighlight(rankedEntries, selectedMetric)
     }
 
+    val overallRankedCount = remember(summary) {
+        summary?.scores?.count { it.rank != null } ?: 0
+    }
+    val rawTrend = summary?.trend
+    val rankedIds = remember(rankedEntries) {
+        rankedEntries.mapNotNull { entry -> if (entry.displayRank != null) entry.score.model else null }.toSet()
+    }
+    val headlineScores = remember(rankedEntries, selectedMetric) {
+        buildMap<WeatherModel, String>(rankedEntries.size) {
+            rankedEntries.forEach { entry ->
+                if (entry.displayRank != null) {
+                    entry.score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }?.let { s ->
+                        put(entry.score.model, s.roundToInt().toString())
+                    }
+                }
+            }
+        }
+    }
+    val filteredTrend = remember(rawTrend, rankedIds) {
+        if (rawTrend == null) {
+            null
+        } else {
+            rawTrend.copy(series = rawTrend.series.filter { it.model in rankedIds })
+        }
+    }
+
+    val useTwoPane = shouldUseTwoPaneAccuracyLayout(
+        posture = posture,
+        hasLeaderboardRows = rankedEntries.isNotEmpty(),
+    )
+    val canExport = summary != null && summary.scores.any { it.sampleCount > 0 }
+    val cityLabel = summary?.cityName?.takeIf { it.isNotBlank() }
+        ?: state.activeCity?.name
+        ?: "Select a city"
+    val windowDays = summary?.windowDays ?: 30
+    val headline = summary?.headline?.trim().orEmpty()
+    val nextDueText = summary?.nextVerificationMillis?.let {
+        " · Next check ${formatShortTime(it, cityTimeZone, use24Hour)}"
+    }.orEmpty()
+    val bottomChromeClearance = if (posture.usesSideRail) 24.dp else 104.dp
+
+    if (useTwoPane) {
+        val splitWeights = resolveAccuracySplitWeights(posture)
+        val hingeGap = posture.hingeBoundsDp
+            ?.let { (it.right - it.left).coerceIn(16.dp, 64.dp) }
+            ?: 1.dp
+
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(colors.paper),
+        ) {
+            // Full-width calm editorial header above the balanced two-pane deck
+            AccuracyEditorialHeader(
+                cityLabel = cityLabel,
+                windowDays = windowDays,
+                isAccuracyMeshActive = state.syncState.isAccuracyMeshActive,
+                meshPeerCount = state.syncState.peers.size,
+                isWarming = isWarming,
+                canExport = canExport,
+                onExport = actions::exportAccuracy,
+                onVerifyNow = actions::verifyAccuracyNow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+            HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                // Left pane (0.48f): Metric tabs + Leader/Status + Weighting toggle + History trend chart + footnote
+                Column(
+                    modifier = Modifier
+                        .weight(splitWeights.leftWeight)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = bottomChromeClearance),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    AccuracyMetricTabs(
+                        selectedMetric = selectedMetric,
+                        onSelectMetric = actions::selectAccuracyMetric,
+                        compactHorizontalPadding = true,
+                    )
+
+                    if (headline.isNotBlank() && !isWarming) {
+                        Text(
+                            text = headline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.softInk,
+                        )
+                    }
+
+                    if (isWarming) {
+                        AccuracyWarmingCard(
+                            checksCompleted = maxChecks.coerceAtMost(MIN_CHECKS_FOR_RANKING),
+                            pendingCount = summary?.pendingCount ?: 0,
+                            nextVerificationMillis = summary?.nextVerificationMillis,
+                            rankingReadyMillis = summary?.rankingReadyMillis,
+                            timeZoneId = cityTimeZone,
+                            use24Hour = use24Hour,
+                            hasActiveCity = state.activeCity != null,
+                            onVerifyNow = actions::verifyAccuracyNow,
+                        )
+                    }
+
+                    if (leaderHighlight != null) {
+                        val (leader, leadMargin) = leaderHighlight
+                        AccuracyLeaderHighlight(
+                            leader = leader,
+                            leadMargin = leadMargin,
+                            selectedMetric = selectedMetric,
+                            settings = settings,
+                        )
+                    }
+
+                    if (!isWarming || settings.weightConsensusByAccuracy) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                        AccuracyWeightedConsensusRow(
+                            enabled = settings.weightConsensusByAccuracy,
+                            rankedCount = overallRankedCount,
+                            comparison = state.comparisonData,
+                            settings = settings,
+                            onToggle = actions::setWeightConsensusByAccuracy,
+                        )
+                    }
+
+                    if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.isNotEmpty()) {
+                        AccuracyTrendSparklineCard(
+                            trend = filteredTrend,
+                            selectedMetric = selectedMetric,
+                            headlineScores = headlineScores,
+                            demoScrubIndex = demoScrubIndex,
+                        )
+                    }
+
+                    if (!isWarming) {
+                        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                        Text(
+                            text = "Verified automatically at 6h, 12h, and 24h lead times$nextDueText",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.softInk,
+                        )
+                    }
+                }
+
+                // Book-posture hinge clearance or crisp vertical hairline
+                if (posture.isBookPosture) {
+                    Spacer(modifier = Modifier.width(hingeGap))
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .fillMaxHeight()
+                            .background(colors.hairline),
+                    )
+                }
+
+                // Right pane (0.52f): Full Model Leaderboard above the fold beside the chart
+                Column(
+                    modifier = Modifier
+                        .weight(splitWeights.rightWeight)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, end = 20.dp, top = 14.dp, bottom = bottomChromeClearance),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isWarming) "Preliminary readings" else "Model leaderboard",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                letterSpacing = 0.2.sp,
+                            ),
+                            color = colors.softInk,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                        val rankedModelsCount = rankedEntries.count { it.isRankable }
+                        if (!isWarming && rankedModelsCount > 0) {
+                            Text(
+                                text = "${selectedMetric.label} · ${Formatters.formatCount(rankedModelsCount, "model", "models")}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = colors.softInk,
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        rankedEntries.forEachIndexed { index, entry ->
+                            key(entry.score.model) {
+                                if (index > 0) {
+                                    HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+                                }
+                                AccuracyModelRow(
+                                    rank = if (isWarming) null else entry.displayRank,
+                                    score = entry.score,
+                                    selectedMetric = selectedMetric,
+                                    settings = settings,
+                                    compactDensity = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -216,193 +465,23 @@ fun AccuracyTab(
                 .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            // Editorial header
-            FlowRow(
+            AccuracyEditorialHeader(
+                cityLabel = cityLabel,
+                windowDays = windowDays,
+                isAccuracyMeshActive = state.syncState.isAccuracyMeshActive,
+                meshPeerCount = state.syncState.peers.size,
+                isWarming = isWarming,
+                canExport = canExport,
+                onExport = actions::exportAccuracy,
+                onVerifyNow = actions::verifyAccuracyNow,
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Accuracy",
-                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    val cityLabel = summary?.cityName?.takeIf { it.isNotBlank() }
-                        ?: state.activeCity?.name
-                        ?: "Select a city"
-                    val windowDays = summary?.windowDays ?: 30
-                    Text(
-                        text = "$cityLabel · Last ${Formatters.formatCount(windowDays, "day", "days")}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.softInk,
-                    )
-                    if (state.syncState.isAccuracyMeshActive) {
-                        val peerCount = state.syncState.peers.size
-                        val meshText = if (peerCount > 0) {
-                            "Tailscale accuracy mesh · pooled with ${Formatters.formatCount(peerCount, "peer", "peers")}"
-                        } else {
-                            "Tailscale accuracy mesh active"
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.semantics(mergeDescendants = true) {},
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.positive),
-                            )
-                            Text(
-                                text = meshText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.softInk,
-                            )
-                        }
-                    }
-                }
+            )
 
-                val canExport = summary != null && summary.scores.any { it.sampleCount > 0 }
-                if (!isWarming || canExport) {
-                    var exportMenuExpanded by remember { mutableStateOf(false) }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        itemVerticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (canExport) {
-                            Box {
-                                Box(
-                                    modifier = Modifier
-                                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                        .clickable(role = Role.Button) { exportMenuExpanded = true }
-                                        .semantics { contentDescription = "Export accuracy verification as CSV or JSON" },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .border(0.75.dp, colors.strongLine, CircleShape)
-                                            .padding(horizontal = 11.dp, vertical = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        ShareGlyph(color = colors.ink, size = 13.dp)
-                                        Text(
-                                            text = "Export",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.ink,
-                                        )
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = exportMenuExpanded,
-                                    onDismissRequest = { exportMenuExpanded = false },
-                                    containerColor = colors.paper,
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Export CSV",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = colors.ink,
-                                            )
-                                        },
-                                        onClick = {
-                                            exportMenuExpanded = false
-                                            actions.exportAccuracy(AccuracyExportFormat.CSV)
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Export JSON",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = colors.ink,
-                                            )
-                                        },
-                                        onClick = {
-                                            exportMenuExpanded = false
-                                            actions.exportAccuracy(AccuracyExportFormat.JSON)
-                                        },
-                                    )
-                                }
-                            }
-                        }
+            AccuracyMetricTabs(
+                selectedMetric = selectedMetric,
+                onSelectMetric = actions::selectAccuracyMetric,
+            )
 
-                        // In warming state, AccuracyWarmingSection already renders the single "Verify now" action.
-                        if (!isWarming) {
-                            Box(
-                                modifier = Modifier
-                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                    .clickable(role = Role.Button, onClick = actions::verifyAccuracyNow),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .border(0.75.dp, colors.strongLine, CircleShape)
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "Verify now",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.ink,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Word-tab switcher: Overall / Temp / Rain / Wind (all >= 48dp touch targets)
-            Column {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    AccuracyMetric.entries.forEach { metric ->
-                        val isSelected = metric == selectedMetric
-                        Column(
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .semantics { selected = isSelected }
-                                .clickable(role = Role.Tab) { actions.selectAccuracyMetric(metric) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Text(
-                                text = metric.label,
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                ),
-                                color = if (isSelected) colors.ink else colors.softInk,
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(width = 24.dp, height = 2.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSelected) colors.ink else Color.Transparent),
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-            }
-
-            // Summary headline if provided
-            val headline = summary?.headline?.trim().orEmpty()
             if (headline.isNotBlank() && !isWarming) {
                 Text(
                     text = headline,
@@ -411,7 +490,6 @@ fun AccuracyTab(
                 )
             }
 
-            // Warming / empty state when < 6 checks
             if (isWarming) {
                 AccuracyWarmingCard(
                     checksCompleted = maxChecks.coerceAtMost(MIN_CHECKS_FOR_RANKING),
@@ -425,7 +503,6 @@ fun AccuracyTab(
                 )
             }
 
-            // Leader highlight (>= 5 pts ahead with >= 12 checks)
             if (leaderHighlight != null) {
                 val (leader, leadMargin) = leaderHighlight
                 AccuracyLeaderHighlight(
@@ -436,10 +513,6 @@ fun AccuracyTab(
                 )
             }
 
-            // Accuracy-weighted consensus hairline row (hidden at 0/6 warming unless already enabled)
-            val overallRankedCount = remember(summary) {
-                summary?.scores?.count { it.rank != null } ?: 0
-            }
             if (!isWarming || settings.weightConsensusByAccuracy) {
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 AccuracyWeightedConsensusRow(
@@ -451,29 +524,6 @@ fun AccuracyTab(
                 )
             }
 
-            // Per-city accuracy history trend sparkline (shown once 2+ verified days exist for ranked models)
-            val rawTrend = summary?.trend
-            val rankedIds = remember(rankedEntries) {
-                rankedEntries.mapNotNull { entry -> if (entry.displayRank != null) entry.score.model else null }.toSet()
-            }
-            val headlineScores = remember(rankedEntries, selectedMetric) {
-                buildMap<WeatherModel, String>(rankedEntries.size) {
-                    rankedEntries.forEach { entry ->
-                        if (entry.displayRank != null) {
-                            entry.score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }?.let { s ->
-                                put(entry.score.model, s.roundToInt().toString())
-                            }
-                        }
-                    }
-                }
-            }
-            val filteredTrend = remember(rawTrend, rankedIds) {
-                if (rawTrend == null) {
-                    null
-                } else {
-                    rawTrend.copy(series = rawTrend.series.filter { it.model in rankedIds })
-                }
-            }
             if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.isNotEmpty()) {
                 AccuracyTrendSparklineCard(
                     trend = filteredTrend,
@@ -483,7 +533,6 @@ fun AccuracyTab(
                 )
             }
 
-            // Ranked rows (full ranking when ready, or preliminary preview if 1..5 checks exist)
             if (rankedEntries.isNotEmpty()) {
                 if (isWarming) {
                     Text(
@@ -511,12 +560,8 @@ fun AccuracyTab(
                 }
             }
 
-            // Subtle methodology footer
             if (!isWarming) {
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                val nextDueText = summary.nextVerificationMillis?.let {
-                    " · Next check ${formatShortTime(it, cityTimeZone, use24Hour)}"
-                }.orEmpty()
                 Text(
                     text = "Verified automatically at 6h, 12h, and 24h lead times$nextDueText",
                     style = MaterialTheme.typography.bodySmall,
@@ -524,6 +569,219 @@ fun AccuracyTab(
                 )
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccuracyEditorialHeader(
+    cityLabel: String,
+    windowDays: Int,
+    isAccuracyMeshActive: Boolean,
+    meshPeerCount: Int,
+    isWarming: Boolean,
+    canExport: Boolean,
+    onExport: (AccuracyExportFormat) -> Unit,
+    onVerifyNow: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalSkysplitColors.current
+    FlowRow(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Accuracy",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                modifier = Modifier.semantics { heading() },
+            )
+            Text(
+                text = "$cityLabel · Last ${Formatters.formatCount(windowDays, "day", "days")}",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.softInk,
+            )
+            if (isAccuracyMeshActive) {
+                val meshText = if (meshPeerCount > 0) {
+                    "Tailscale accuracy mesh · pooled with ${Formatters.formatCount(meshPeerCount, "peer", "peers")}"
+                } else {
+                    "Tailscale accuracy mesh active"
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.semantics(mergeDescendants = true) {},
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(colors.positive),
+                    )
+                    Text(
+                        text = meshText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.softInk,
+                    )
+                }
+            }
+        }
+
+        if (!isWarming || canExport) {
+            var exportMenuExpanded by remember { mutableStateOf(false) }
+            // Calm, borderless tonal instrument actions (>= 48dp invisible hit targets, zero pill borders)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (canExport) {
+                    Box {
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .clickable(role = Role.Button) { exportMenuExpanded = true }
+                                .semantics { contentDescription = "Export accuracy verification as CSV or JSON" },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.wash)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ShareGlyph(color = colors.softInk, size = 13.dp)
+                                Text(
+                                    text = "Export",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = exportMenuExpanded,
+                            onDismissRequest = { exportMenuExpanded = false },
+                            containerColor = colors.sheetSurface,
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Export CSV",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.ink,
+                                    )
+                                },
+                                onClick = {
+                                    exportMenuExpanded = false
+                                    onExport(AccuracyExportFormat.CSV)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "Export JSON",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.ink,
+                                    )
+                                },
+                                onClick = {
+                                    exportMenuExpanded = false
+                                    onExport(AccuracyExportFormat.JSON)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // In warming state, AccuracyWarmingCard renders the single "Verify now" action.
+                if (!isWarming) {
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clickable(role = Role.Button, onClick = onVerifyNow)
+                            .semantics { contentDescription = "Verify forecast accuracy now" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.wash)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RefreshGlyph(color = colors.softInk, size = 13.dp)
+                            Text(
+                                text = "Verify now",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                                color = colors.ink,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AccuracyMetricTabs(
+    selectedMetric: AccuracyMetric,
+    onSelectMetric: (AccuracyMetric) -> Unit,
+    compactHorizontalPadding: Boolean = false,
+) {
+    val colors = LocalSkysplitColors.current
+    val tabPadX = if (compactHorizontalPadding) 9.dp else 12.dp
+    Column {
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(if (compactHorizontalPadding) 2.dp else 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AccuracyMetric.entries.forEach { metric ->
+                val isSelected = metric == selectedMetric
+                Column(
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .semantics { selected = isSelected }
+                        .clickable(role = Role.Tab) { onSelectMetric(metric) }
+                        .padding(horizontal = tabPadX, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = metric.label,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = if (isSelected) colors.ink else colors.softInk,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(width = 24.dp, height = 2.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) colors.ink else Color.Transparent),
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
     }
 }
 
@@ -754,6 +1012,7 @@ private fun AccuracyModelRow(
     score: ModelAccuracyScore,
     selectedMetric: AccuracyMetric,
     settings: AppSettings,
+    compactDensity: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
     val modelColor = colors.modelColor(score.model)
@@ -772,8 +1031,8 @@ private fun AccuracyModelRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = spokenRow
             }
-            .padding(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(vertical = if (compactDensity) 10.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactDensity) 6.dp else 8.dp),
     ) {
         // Top line: rank + model dot + name + numeric score
         FlowRow(
@@ -787,7 +1046,7 @@ private fun AccuracyModelRow(
             ) {
                 Text(
                     text = rank?.toString() ?: "—",
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
                     modifier = Modifier.widthIn(min = 18.dp),
                 )
@@ -806,7 +1065,10 @@ private fun AccuracyModelRow(
 
             Text(
                 text = metricScore?.roundToInt()?.toString() ?: "—",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = if (metricScore != null) colors.ink else colors.softInk,
             )
         }

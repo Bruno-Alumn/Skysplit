@@ -9,6 +9,11 @@ import io.github.brunoalumn.skysplit.data.DebugDemoSeeding
 import io.github.brunoalumn.skysplit.ui.models.AemetInlineCtaState
 import io.github.brunoalumn.skysplit.ui.models.isAemetInvalidKeyError
 import io.github.brunoalumn.skysplit.ui.models.resolveAemetInlineCtaState
+import io.github.brunoalumn.skysplit.ui.shell.FoldPostureState
+import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
+import io.github.brunoalumn.skysplit.ui.shell.resolveWindowPosture
+import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.unit.dp
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -215,5 +220,38 @@ class AccuracyScrubAndAemetCtaTest {
         assertTrue(summary.trend.series.size >= 5)
         assertTrue(summary.scores.count { it.rank != null } >= 5)
         assertTrue(summary.trend.series.all { s -> s.points.all { it.score.isFinite() } })
+    }
+
+    @Test
+    fun `foldable 701dp WIDE_SPLIT enters balanced 0_48 and 0_52 two-pane Accuracy layout when rows exist`() {
+        val unfolded701 = resolveWindowPosture(windowWidthDp = 701.dp, windowHeightDp = 841.dp)
+        assertEquals(LayoutPosture.WIDE_SPLIT, unfolded701.posture)
+        assertTrue(shouldUseTwoPaneAccuracyLayout(unfolded701, hasLeaderboardRows = true))
+        assertFalse(shouldUseTwoPaneAccuracyLayout(unfolded701, hasLeaderboardRows = false))
+
+        val weights = resolveAccuracySplitWeights(unfolded701)
+        assertEquals(0.48f, weights.leftWeight, 1e-4f)
+        assertEquals(0.52f, weights.rightWeight, 1e-4f)
+
+        // Phone portrait, landscape side-rail, and tabletop remain single-column
+        val phone = resolveWindowPosture(windowWidthDp = 412.dp, windowHeightDp = 915.dp)
+        val landscape = resolveWindowPosture(windowWidthDp = 840.dp, windowHeightDp = 412.dp)
+        val tabletop = FoldPostureState(posture = LayoutPosture.TABLETOP, splitRatio = 0.48f)
+        assertFalse(shouldUseTwoPaneAccuracyLayout(phone, hasLeaderboardRows = true))
+        assertFalse(shouldUseTwoPaneAccuracyLayout(landscape, hasLeaderboardRows = true))
+        assertFalse(shouldUseTwoPaneAccuracyLayout(tabletop, hasLeaderboardRows = true))
+
+        // Vertical-hinge book posture respects clamped hinge ratio
+        val book = resolveWindowPosture(
+            windowWidthDp = 701.dp,
+            windowHeightDp = 841.dp,
+            hingeBoundsDp = DpRect(left = 350.dp, top = 0.dp, right = 366.dp, bottom = 841.dp),
+            isSeparatingOrHalfOpen = true,
+            isVerticalHinge = true,
+        )
+        assertTrue(shouldUseTwoPaneAccuracyLayout(book, hasLeaderboardRows = true))
+        val bookWeights = resolveAccuracySplitWeights(book)
+        assertTrue(bookWeights.leftWeight in 0.42f..0.54f)
+        assertEquals(1f, bookWeights.leftWeight + bookWeights.rightWeight, 1e-4f)
     }
 }

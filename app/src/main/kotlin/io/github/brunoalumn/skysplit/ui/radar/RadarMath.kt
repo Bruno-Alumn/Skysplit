@@ -574,6 +574,65 @@ object RadarMath {
         return if (isRtl) widthPx * (1f - clamped) else widthPx * clamped
     }
 
+    /**
+     * Computes the clamped horizontal fraction `[minEdgeFraction, maxEdgeFraction]` for placing the
+     * `"Now"` caption underneath the scrubber track's past/forecast boundary without colliding with
+     * the start (`-2h`) or end (`+30m`) endpoint captions.
+     */
+    fun computeScrubberNowLabelFraction(
+        latestPastIndex: Int,
+        frameCount: Int,
+        minEdgeFraction: Float = 0.24f,
+        maxEdgeFraction: Float = 0.76f,
+    ): Float {
+        if (frameCount <= 1) return 0.5f
+        val safeMin = if (minEdgeFraction.isFinite()) minEdgeFraction.coerceIn(0f, 0.5f) else 0.24f
+        val safeMax = if (maxEdgeFraction.isFinite()) maxEdgeFraction.coerceIn(0.5f, 1f) else 0.76f
+        val safeIdx = latestPastIndex.coerceIn(0, frameCount - 1)
+        val raw = safeIdx.toFloat() / (frameCount - 1).toFloat()
+        return raw.coerceIn(safeMin, safeMax)
+    }
+
+    /** Formats compact wind readout for the unified top-left radar HUD capsule (`11 km/h NE`). */
+    fun formatRadarHudWindLabel(
+        windSpeedMs: Double,
+        windDirectionDeg: Double,
+        windUnit: WindUnit,
+    ): String {
+        val speedLabel = formatWindSpeed(windSpeedMs, windUnit)
+        val cardinal = windDirectionCardinal(windDirectionDeg)
+        return "$speedLabel $cardinal"
+    }
+
+    /** Natural spoken accessibility summary for the unified top-left radar HUD capsule. */
+    fun buildRadarHudA11ySummary(
+        timestampLabel: RadarTimestampLabel?,
+        isLoading: Boolean,
+        cityName: String?,
+        windSpeedMs: Double?,
+        windDirectionDeg: Double?,
+        windUnit: WindUnit,
+    ): String {
+        val timePart = when {
+            isLoading && timestampLabel == null -> "Loading radar"
+            timestampLabel != null -> buildString {
+                if (timestampLabel.isForecast) append("Forecast, ")
+                append("${timestampLabel.relativeText}, ${timestampLabel.clockText}")
+            }
+            else -> cityName?.takeIf { it.isNotBlank() } ?: "Radar"
+        }
+        val windPart = if (windSpeedMs != null &&
+            windDirectionDeg != null &&
+            windSpeedMs.isFinite() &&
+            windDirectionDeg.isFinite()
+        ) {
+            "Wind ${formatWindSpeed(windSpeedMs, windUnit)} from ${windDirectionSpoken(windDirectionDeg)}"
+        } else {
+            null
+        }
+        return if (windPart != null) "$timePart. $windPart" else timePart
+    }
+
     private fun isSafeFramePath(path: String): Boolean =
         path.startsWith("/") && path.length > 1 && !path.contains("..") && !path.any { it.isWhitespace() }
 

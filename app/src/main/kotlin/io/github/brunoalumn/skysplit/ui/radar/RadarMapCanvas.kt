@@ -27,9 +27,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -40,6 +38,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -92,16 +91,16 @@ internal fun RadarMapCanvas(
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
     val ringDashEffect = remember(density) {
-        with(density) { PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 4.dp.toPx()), 0f) }
+        with(density) { PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f) }
     }
     val trackDashEffect = remember(density) {
         with(density) { PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f) }
     }
     val ringStroke = remember(density, ringDashEffect) {
-        with(density) { Stroke(width = 1.dp.toPx(), pathEffect = ringDashEffect) }
+        with(density) { Stroke(width = 1.15.dp.toPx(), cap = StrokeCap.Round, pathEffect = ringDashEffect) }
     }
-    val ringHaloStroke = remember(density) {
-        with(density) { Stroke(width = 2.4.dp.toPx()) }
+    val ringHaloStroke = remember(density, ringDashEffect) {
+        with(density) { Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, pathEffect = ringDashEffect) }
     }
     val stormHaloStroke = remember(density) {
         with(density) { Stroke(width = 4.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round) }
@@ -128,10 +127,13 @@ internal fun RadarMapCanvas(
         }
     }
     val ringLabelStyle = MaterialTheme.typography.labelSmall.copy(
-        fontSize = 9.5.sp,
-        fontWeight = FontWeight.Medium,
-        color = if (colors.isDark) Color(0xFFE6EBF2) else Color(0xFF1A2029),
+        fontSize = 10.sp,
+        fontWeight = FontWeight.SemiBold,
+        fontFeatureSettings = "tnum",
     )
+    val ringLabelHaloStroke = remember(density) {
+        with(density) { Stroke(width = 3.dp.toPx(), join = StrokeJoin.Round) }
+    }
     val measuredInnerRing = remember(rangeRings?.innerLabel, ringLabelStyle) {
         rangeRings?.innerLabel?.let { textMeasurer.measure(it, ringLabelStyle) }
     }
@@ -559,23 +561,29 @@ internal fun RadarMapCanvas(
             )
             val pos = Offset(mx, my)
 
-            // 3a. Concentric city distance rings (hairline dashed circles with subtle north labels)
+            // 3a. Concentric city distance rings (crisp dashed circles with haloed borderless north labels)
             if (rangeRings != null) {
                 val ringStrokeColor = if (colors.isDark) {
-                    Color.White.copy(alpha = 0.30f)
+                    Color.White.copy(alpha = 0.42f)
                 } else {
-                    Color(0xFF0D1014).copy(alpha = 0.26f)
+                    colors.ink.copy(alpha = 0.34f)
                 }
                 val ringHaloColor = if (colors.isDark) {
-                    Color.Black.copy(alpha = 0.45f)
+                    Color.Black.copy(alpha = 0.56f)
                 } else {
-                    Color.White.copy(alpha = 0.65f)
+                    Color.White.copy(alpha = 0.52f)
                 }
-                val pillBg = if (colors.isDark) Color(0xCC0D1014) else Color(0xD9FFFFFF)
-                val pillPadX = 4.dp.toPx()
-                val pillPadY = 1.5.dp.toPx()
+                val ringLabelColor = if (colors.isDark) Color(0xFFF0F4FA) else colors.ink.copy(alpha = 0.88f)
+                val ringLabelHaloColor = if (colors.isDark) {
+                    Color(0xFF0A0D12).copy(alpha = 0.92f)
+                } else {
+                    Color.White.copy(alpha = 0.94f)
+                }
 
-                fun drawRing(radiusPx: Float, label: androidx.compose.ui.text.TextLayoutResult?) {
+                fun drawRing(
+                    radiusPx: Float,
+                    label: androidx.compose.ui.text.TextLayoutResult?,
+                ) {
                     if (radiusPx < 14.dp.toPx()) return
                     drawCircle(color = ringHaloColor, radius = radiusPx, center = pos, style = ringHaloStroke)
                     drawCircle(color = ringStrokeColor, radius = radiusPx, center = pos, style = ringStroke)
@@ -585,13 +593,18 @@ internal fun RadarMapCanvas(
                         if (lx in 4f..(size.width - label.size.width - 4f) &&
                             ly in 4f..(size.height - label.size.height - 4f)
                         ) {
-                            drawRoundRect(
-                                color = pillBg,
-                                topLeft = Offset(lx - pillPadX, ly - pillPadY),
-                                size = Size(label.size.width + pillPadX * 2f, label.size.height + pillPadY * 2f),
-                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                            drawText(
+                                textLayoutResult = label,
+                                color = ringLabelHaloColor,
+                                topLeft = Offset(lx, ly),
+                                drawStyle = ringLabelHaloStroke,
                             )
-                            drawText(label, topLeft = Offset(lx, ly))
+                            drawText(
+                                textLayoutResult = label,
+                                color = ringLabelColor,
+                                topLeft = Offset(lx, ly),
+                                drawStyle = Fill,
+                            )
                         }
                     }
                 }
@@ -674,24 +687,32 @@ internal fun RadarMapCanvas(
                 )
             }
 
-            // 3c. High-contrast city / current-location marker (#0D1014 core + crisp white ring + halo)
+            // 3c. High-contrast haloed city / current-location marker legible over bright & dark basemaps
             val margin = 48.dp.toPx()
             if (mx in -margin..(size.width + margin) && my in -margin..(size.height + margin)) {
-                val haloRadius = 16.dp.toPx()
-                val ringRadius = 7.5.dp.toPx()
-                val coreRadius = 4.5.dp.toPx()
+                val haloRadius = 15.dp.toPx()
+                val ringRadius = 7.4.dp.toPx()
+                val coreRadius = 4.1.dp.toPx()
 
-                // Subtle outer halo so the marker stays legible over both snow-white and true-dark map areas
+                // Ambient halo keeps marker anchored without obscuring underlying street labels
                 drawCircle(
-                    color = if (colors.isDark) Color.White.copy(alpha = 0.16f) else Color(0xFF0D1014).copy(alpha = 0.12f),
+                    color = if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color(0xFF0D1014).copy(alpha = 0.11f),
                     radius = haloRadius,
                     center = pos,
                 )
+                // Soft outer contrast shadow/rim so the white collar separates sharply on bright white tiles
                 drawCircle(
-                    color = Color.Black.copy(alpha = 0.28f),
-                    radius = ringRadius + 1.5.dp.toPx(),
+                    color = if (colors.isDark) Color.Black.copy(alpha = 0.65f) else Color(0xFF0D1014).copy(alpha = 0.20f),
+                    radius = ringRadius + 2.dp.toPx(),
                     center = pos,
                 )
+                if (!colors.isDark) {
+                    drawCircle(
+                        color = Color(0xFF0D1014).copy(alpha = 0.44f),
+                        radius = ringRadius + 0.75.dp.toPx(),
+                        center = pos,
+                    )
+                }
                 drawCircle(
                     color = Color.White,
                     radius = ringRadius,
@@ -703,7 +724,7 @@ internal fun RadarMapCanvas(
                     center = pos,
                 )
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.22f),
+                    color = if (colors.isDark) Color.White.copy(alpha = 0.24f) else Color(0xFF0D1014).copy(alpha = 0.18f),
                     radius = haloRadius,
                     center = pos,
                     style = markerHaloStroke,

@@ -185,6 +185,7 @@ fun SkysplitApp(
                             SkysplitTab.ACCURACY -> AccuracyTab(
                                 state = state,
                                 actions = actions,
+                                posture = postureState,
                                 demoScrubIndex = demoAccuracyScrubIndex,
                                 modifier = Modifier
                                     .fillMaxSize()
