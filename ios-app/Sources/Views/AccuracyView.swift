@@ -14,7 +14,20 @@ struct AccuracyView: View {
     @ScaledMetric(relativeTo: .footnote) private var scaledRankWidth: CGFloat = 26
     @ScaledMetric(relativeTo: .headline) private var scaledScoreWidth: CGFloat = 54
     @ScaledMetric(relativeTo: .caption2) private var scaledLeadColWidth: CGFloat = 62
+    @ScaledMetric(relativeTo: .subheadline) private var rawLeaderboardDotSize: CGFloat = 8.0
+    @ScaledMetric(relativeTo: .subheadline) private var rawLeaderboardHCDotSize: CGFloat = 9.0
+    @ScaledMetric(relativeTo: .subheadline) private var rawLeaderboardDotGap: CGFloat = 9.0
     @State private var exportURL: URL?
+
+    private var leaderboardDotSize: CGFloat {
+        contrast == .increased
+            ? min(max(rawLeaderboardHCDotSize, 9.0), 17.5)
+            : min(max(rawLeaderboardDotSize, 8.0), 16.0)
+    }
+
+    private var leaderboardDotGap: CGFloat {
+        min(max(rawLeaderboardDotGap, 8.0), 14.0)
+    }
     @State private var showExportSheet = false
     @State private var containerWidth: CGFloat = 0
     @State private var hasAppliedDemoScroll = false
@@ -79,6 +92,7 @@ struct AccuracyView: View {
                         } else {
                             leaderCallout
                             trendSection(chartHeight: dynamicTypeSize.isAccessibilitySize ? 182 : 162)
+                                .id("trend")
                             HairlineDivider()
                             leaderboardSection
                                 .id("leaderboard")
@@ -363,6 +377,8 @@ struct AccuracyView: View {
         let stackLeaderboardRow = dynamicTypeSize >= .xxxLarge
         let rankColWidth = min(scaledRankWidth, 38)
         let scoreColWidth = min(scaledScoreWidth, 88)
+        let dotSize = leaderboardDotSize
+        let dotGap = leaderboardDotGap
 
         let scoreView = Group {
             if let valueText, item.rank != nil {
@@ -386,7 +402,7 @@ struct AccuracyView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if stackLeaderboardRow {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .center, spacing: 8) {
+                    HStack(alignment: .center, spacing: dotGap) {
                         Text(item.rank.map { "#\($0)" } ?? "·")
                             .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
@@ -394,7 +410,7 @@ struct AccuracyView: View {
                             .fixedSize(horizontal: true, vertical: false)
                         Circle()
                             .fill(model.color(scheme))
-                            .frame(width: 9.5, height: 9.5)
+                            .frame(width: dotSize, height: dotSize)
                             .accessibilityHidden(true)
                         Text(model.name)
                             .font(.subheadline.weight(.semibold))
@@ -431,7 +447,7 @@ struct AccuracyView: View {
 
                     Circle()
                         .fill(model.color(scheme))
-                        .frame(width: 8, height: 8)
+                        .frame(width: dotSize, height: dotSize)
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: 1) {
@@ -643,10 +659,12 @@ struct AccuracyView: View {
 
                     ForEach(Array(partialRankings.enumerated()), id: \.element.modelID) { idx, item in
                         if let model = WeatherModel.named(item.modelID) {
-                            let modelLead = HStack(spacing: 10) {
+                            let dotSize = leaderboardDotSize
+                            let dotGap = leaderboardDotGap
+                            let modelLead = HStack(alignment: .center, spacing: dotGap) {
                                 Circle()
                                     .fill(model.color(scheme))
-                                    .frame(width: 8, height: 8)
+                                    .frame(width: dotSize, height: dotSize)
                                     .accessibilityHidden(true)
                                 Text(model.name)
                                     .font(.subheadline.weight(.medium))
@@ -667,7 +685,7 @@ struct AccuracyView: View {
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     modelLead
-                                    countText.padding(.leading, 18)
+                                    countText.padding(.leading, dotSize + dotGap)
                                 }
                             }
                             .padding(.vertical, 11)
@@ -717,6 +735,12 @@ private struct AccuracyTrendChartView: View {
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ScaledMetric(relativeTo: .caption2) private var scaledAxisFontSize: CGFloat = 10.5
+    @ScaledMetric(relativeTo: .caption) private var rawLegendDotSize: CGFloat = 6.5
+    @ScaledMetric(relativeTo: .caption) private var rawLegendHCDotSize: CGFloat = 7.5
+    @ScaledMetric(relativeTo: .caption) private var rawLegendDotGap: CGFloat = 5.0
+    @ScaledMetric(relativeTo: .caption) private var rawLegendItemSpacing: CGFloat = 4.5
+    @ScaledMetric(relativeTo: .caption) private var rawLegendHorizontalSpacing: CGFloat = 12.0
+    @ScaledMetric(relativeTo: .caption) private var rawLegendVerticalSpacing: CGFloat = 6.0
 
     private static let tooltipPreferredWidth: CGFloat = 142
 
@@ -1109,20 +1133,30 @@ private struct AccuracyTrendChartView: View {
                 dismissedDemoScrub = true
             }
 
-            // Wrapping legend so iPad & iPhone NEVER slice model names mid-word
-            WrappingFlowLayout(horizontalSpacing: 12, verticalSpacing: 6) {
+            // Wrapping legend with @ScaledMetric dots & spacing matching Pass #26 ModelsView parity
+            let legendDotSize = contrast == .increased
+                ? min(max(rawLegendHCDotSize, 7.5), 15.5)
+                : min(max(rawLegendDotSize, 6.5), 14.0)
+            let legendDotGap = min(max(rawLegendDotGap, 5.0), 11.0)
+            let legendItemSpacing = min(max(rawLegendItemSpacing, 4.5), 10.0)
+            let legendHSpacing = min(max(rawLegendHorizontalSpacing, 12.0), 24.0)
+            let legendVSpacing = min(max(rawLegendVerticalSpacing, 6.0), 12.0)
+
+            WrappingFlowLayout(horizontalSpacing: legendHSpacing, verticalSpacing: legendVSpacing) {
                 ForEach(trend.series, id: \.modelID) { s in
                     if let model = WeatherModel.named(s.modelID) {
                         let reconciledScore = headlineScores[s.modelID] ?? UnitFormatter.fixed(s.latestScore, 0)
-                        HStack(spacing: 4.5) {
-                            Circle()
-                                .fill(model.color(scheme))
-                                .frame(width: 6.5, height: 6.5)
-                                .accessibilityHidden(true)
-                            Text(model.shortName)
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(secondaryInk)
-                                .fixedSize(horizontal: true, vertical: false)
+                        HStack(alignment: .center, spacing: legendItemSpacing) {
+                            HStack(alignment: .center, spacing: legendDotGap) {
+                                Circle()
+                                    .fill(model.color(scheme))
+                                    .frame(width: legendDotSize, height: legendDotSize)
+                                    .accessibilityHidden(true)
+                                Text(model.shortName)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(secondaryInk)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
                             Text(reconciledScore)
                                 .font(.caption.weight(.semibold))
                                 .monospacedDigit()

@@ -180,6 +180,21 @@ struct SkysplitIOSApp: App {
             }
             return nil
         }()
+        let demoWindFromDegrees: Double? = {
+            guard isDemo else { return nil }
+            if let idx = args.firstIndex(of: "-demo-wind-from"), idx + 1 < args.count,
+               let val = Double(args[idx + 1]), val.isFinite {
+                return val
+            }
+            if let idx = args.firstIndex(of: "--demo-wind-from"), idx + 1 < args.count,
+               let val = Double(args[idx + 1]), val.isFinite {
+                return val
+            }
+            if let raw = env["SKYSPLIT_DEMO_WIND_FROM"], let val = Double(raw), val.isFinite {
+                return val
+            }
+            return nil
+        }()
         self.initialDemoScrollTarget = demoScrollTarget
         self.initialDemoShareStress = isDemo && (
             args.contains("-demo-share-stress")
@@ -214,7 +229,8 @@ struct SkysplitIOSApp: App {
             demoStressHero: demoStressHero,
             demoImperial: demoImperial,
             demoMetric: demoMetric,
-            demoAccuracyMetric: demoAccuracyMetric
+            demoAccuracyMetric: demoAccuracyMetric,
+            demoWindFromDegrees: demoWindFromDegrees
         )
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,

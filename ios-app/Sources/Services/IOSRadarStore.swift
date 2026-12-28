@@ -340,7 +340,7 @@ final class IOSRadarStore: ObservableObject {
     @Published private(set) var tileRevision: UInt64 = 0
     @Published private(set) var stormTrack: StormTrack?
     @Published private(set) var isDemoMode = false
-    private var isDemoOffline = false
+    @Published private(set) var isDemoOffline = false
 
     private let loader: IOSRadarTileLoader
     private var memoryTiles = RadarTileMemoryCache<IOSRadarTile>(
@@ -393,6 +393,16 @@ final class IOSRadarStore: ObservableObject {
     var currentFrame: RadarFrame? {
         guard let timeline, timeline.frames.indices.contains(frameIndex) else { return nil }
         return timeline.frames[frameIndex]
+    }
+
+    /// Whether at least one visible basemap tile (or the stylized online demo basemap) is ready to display.
+    var hasLoadedMapTiles: Bool {
+        if isDemoMode {
+            return !isDemoOffline
+        }
+        return visibleMapTiles(in: viewportSize).contains { tile in
+            cachedImage(for: MapTiles.url(for: tile.id)) != nil
+        }
     }
 
     func activate(for city: City, isDemo: Bool, demoOffline: Bool = false) {
@@ -882,23 +892,30 @@ final class IOSRadarStore: ObservableObject {
         }
         timeline = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: frames)
         frameIndex = 6
-        let demoBearing: Double = {
-            let args = ProcessInfo.processInfo.arguments
-            let env = ProcessInfo.processInfo.environment
-            if let idx = args.firstIndex(of: "-demo-storm-bearing"), idx + 1 < args.count,
-               let val = Double(args[idx + 1]), val.isFinite {
-                return val
-            }
-            if let idx = args.firstIndex(of: "--demo-storm-bearing"), idx + 1 < args.count,
-               let val = Double(args[idx + 1]), val.isFinite {
-                return val
-            }
-            if let raw = env["SKYSPLIT_DEMO_STORM_BEARING"], let val = Double(raw), val.isFinite {
-                return val
-            }
-            return 62
-        }()
-        stormTrack = StormTrack(bearingToDegrees: demoBearing, speedMs: 11.4, correlation: 0.86)
+        let args = ProcessInfo.processInfo.arguments
+        let env = ProcessInfo.processInfo.environment
+        let suppressStorm = args.contains("-demo-no-storm")
+            || args.contains("--demo-no-storm")
+            || env["SKYSPLIT_DEMO_NO_STORM"] == "1"
+        if suppressStorm {
+            stormTrack = nil
+        } else {
+            let demoBearing: Double = {
+                if let idx = args.firstIndex(of: "-demo-storm-bearing"), idx + 1 < args.count,
+                   let val = Double(args[idx + 1]), val.isFinite {
+                    return val
+                }
+                if let idx = args.firstIndex(of: "--demo-storm-bearing"), idx + 1 < args.count,
+                   let val = Double(args[idx + 1]), val.isFinite {
+                    return val
+                }
+                if let raw = env["SKYSPLIT_DEMO_STORM_BEARING"], let val = Double(raw), val.isFinite {
+                    return val
+                }
+                return 62
+            }()
+            stormTrack = StormTrack(bearingToDegrees: demoBearing, speedMs: 11.4, correlation: 0.86)
+        }
         isLoading = false
         hasFailed = false
         isTimelineStale = false

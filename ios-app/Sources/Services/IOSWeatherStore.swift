@@ -191,6 +191,7 @@ final class IOSWeatherStore: ObservableObject {
     private let demoImperial: Bool
     private let demoMetric: Metric?
     private let demoAccuracyMetric: AccuracyMetric?
+    private let demoWindFromDegrees: Double?
 
     private let preferences: Preferences
     private let cache: ForecastCache
@@ -251,7 +252,8 @@ final class IOSWeatherStore: ObservableObject {
         demoStressHero: Bool = false,
         demoImperial: Bool = false,
         demoMetric: Metric? = nil,
-        demoAccuracyMetric: AccuracyMetric? = nil
+        demoAccuracyMetric: AccuracyMetric? = nil,
+        demoWindFromDegrees: Double? = nil
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
@@ -266,6 +268,7 @@ final class IOSWeatherStore: ObservableObject {
         self.demoImperial = isDemo && demoImperial
         self.demoMetric = isDemo ? demoMetric : nil
         self.demoAccuracyMetric = isDemo ? demoAccuracyMetric : nil
+        self.demoWindFromDegrees = isDemo ? demoWindFromDegrees : nil
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
@@ -587,6 +590,10 @@ final class IOSWeatherStore: ObservableObject {
 
     /// Consensus surface wind for the current hour (`speedMs` in m/s, `directionDegrees` where wind blows FROM).
     var surfaceWind: (speedMs: Double, directionDegrees: Double)? {
+        if isDemoMode, !isDemoOffline, let overrideDir = demoWindFromDegrees, overrideDir.isFinite {
+            let normalized = positiveRemainder(overrideDir, 360.0)
+            return (speedMs: 6.8, directionDegrees: normalized)
+        }
         guard let now = comparison?.consensus.first,
               let speed = now[.wind]?.median,
               let direction = now.windDirection,

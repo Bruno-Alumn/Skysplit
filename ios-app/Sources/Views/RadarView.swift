@@ -141,10 +141,23 @@ struct RadarView: View {
 
     // MARK: - Interactive Map & Radar Canvas
 
+    private var activeSurfaceWind: (stream: WindStream, speedMs: Double, directionDegrees: Double)? {
+        guard let wind = store.surfaceWind else { return nil }
+        let stream = WindStream(direction: wind.directionDegrees, speed: wind.speedMs)
+        return stream.isCalm ? nil : (stream, wind.speedMs, wind.directionDegrees)
+    }
+
     private var radarCanvas: some View {
         GeometryReader { geo in
             let size = geo.size
             let _ = radar.tileRevision
+            let hasLoadedMapTiles = radar.hasLoadedMapTiles
+            let hideCenterOverlays = RadarOverlayVisibility.hidesCenterOverlays(
+                hasTimeline: radar.timeline != nil,
+                hasFailed: radar.hasFailed,
+                hasLoadedMapTiles: hasLoadedMapTiles
+            )
+            let activeWind = activeSurfaceWind
 
             Canvas { context, canvasSize in
                 guard canvasSize.width > 10, canvasSize.height > 10 else { return }
@@ -158,37 +171,57 @@ struct RadarView: View {
                 let cy = canvasSize.height / 2 + CGFloat(cityOffset.y)
 
                 if radar.isDemoMode {
-                    drawDemoMapAndRadar(in: &context, size: canvasSize, cityCenter: CGPoint(x: cx, y: cy))
+                    if hasLoadedMapTiles {
+                        drawDemoMapAndRadar(in: &context, size: canvasSize, cityCenter: CGPoint(x: cx, y: cy))
+                    }
                 } else {
                     drawLiveTiles(in: &context, size: canvasSize)
                 }
 
-                // 25 / 50 km (or 15 / 30 mi) haloed range rings around active city
-                if let rings = radar.camera.rangeRings(
-                    for: radar.cityPoint,
-                    tileSize: Double(RadarTimeline.tileSize),
-                    useImperial: useImperial
-                ) {
-                    drawRangeRings(
-                        in: &context,
-                        rings: rings,
-                        center: CGPoint(x: cx, y: cy),
-                        canvasSize: canvasSize,
-                        stormBearingDegrees: radar.stormTrack?.bearingToDegrees
-                    )
-                }
+                if !hideCenterOverlays {
+                    // 25 / 50 km (or 15 / 30 mi) haloed range rings around active city,
+                    // de-collided simultaneously against both storm-motion and surface-wind vectors via Shared Core.
+                    if let rings = radar.camera.rangeRings(
+                        for: radar.cityPoint,
+                        tileSize: Double(RadarTimeline.tileSize),
+                        useImperial: useImperial
+                    ) {
+                        let labelAzimuth = RadarRangeRings.labelAzimuthDegrees(
+                            stormBearingDegrees: radar.stormTrack?.bearingToDegrees,
+                            windArrowBearingDegrees: activeWind?.stream.arrowBearingDegrees
+                        )
+                        drawRangeRings(
+                            in: &context,
+                            rings: rings,
+                            center: CGPoint(x: cx, y: cy),
+                            canvasSize: canvasSize,
+                            labelAzimuthDegrees: labelAzimuth
+                        )
+                    }
 
-                // Storm track vector arrow (starts cleanly outside city marker dot)
-                if let track = radar.stormTrack {
-                    drawStormTrackVector(in: &context, track: track, center: CGPoint(x: cx, y: cy))
-                }
+                    // Storm track vector arrow (starts cleanly outside city marker dot)
+                    if let track = radar.stormTrack {
+                        drawStormTrackVector(in: &context, track: track, center: CGPoint(x: cx, y: cy))
+                    }
 
-                // Active city marker + high-contrast city pill label
-                drawActiveCityMarker(in: &context, at: CGPoint(x: cx, y: cy))
+                    // Surface-wind vector arrow (pointing where wind blows toward, distinct monochrome ink/halo)
+                    if let activeWind {
+                        drawWindVector(
+                            in: &context,
+                            wind: activeWind.stream,
+                            speedMs: activeWind.speedMs,
+                            center: CGPoint(x: cx, y: cy),
+                            canvasSize: canvasSize
+                        )
+                    }
 
-                // Saved-city temperature pins
-                if radar.showCityPins {
-                    drawSavedCityPins(in: &context, canvasSize: canvasSize)
+                    // Active city marker + high-contrast city pill label
+                    drawActiveCityMarker(in: &context, at: CGPoint(x: cx, y: cy))
+
+                    // Saved-city temperature pins
+                    if radar.showCityPins {
+                        drawSavedCityPins(in: &context, canvasSize: canvasSize)
+                    }
                 }
             }
             .onAppear { radar.updateViewport(size) }
@@ -229,69 +262,12 @@ struct RadarView: View {
         }
     }
 
-    /// Picks a clean compass azimuth (`0°` = North, clockwise) for range-ring distance labels
-    /// so a northward storm-motion vector never slices through the `15 mi`/`30 mi` or `25 km`/`50 km` labels.
-    private static func ringLabelAzimuthDegrees(
-        stormBearingDegrees: Double?,
-        radius: CGFloat,
-        textSize: CGSize,
-        center: CGPoint,
-        canvasSize: CGSize
-    ) -> Double? {
-        let safeMinX: CGFloat = 10
-        let safeMaxX: CGFloat = canvasSize.width - 10
-        let safeMinY: CGFloat = 56
-        let safeMaxY: CGFloat = canvasSize.height - 96
-
-        func normalized(_ deg: Double) -> Double {
-            let mod = deg.truncatingRemainder(dividingBy: 360.0)
-            return mod < 0 ? mod + 360.0 : mod
-        }
-
-        func angularDistance(_ a: Double, _ b: Double) -> Double {
-            let diff = abs(normalized(a) - normalized(b))
-            return min(diff, 360.0 - diff)
-        }
-
-        func fitsViewport(azimuthDeg: Double) -> Bool {
-            let rad = azimuthDeg * .pi / 180.0
-            let pos = CGPoint(
-                x: center.x + CGFloat(sin(rad)) * radius,
-                y: center.y - CGFloat(cos(rad)) * radius
-            )
-            let bounds = CGRect(
-                x: pos.x - textSize.width / 2 - 2,
-                y: pos.y - textSize.height / 2 - 2,
-                width: textSize.width + 4,
-                height: textSize.height + 4
-            )
-            return bounds.minX >= safeMinX && bounds.maxX <= safeMaxX
-                && bounds.minY >= safeMinY && bounds.maxY <= safeMaxY
-        }
-
-        // Prefer due North (0°), then upper shoulders (45° NE / 315° NW), then cardinal sides (90° E / 270° W),
-        // keeping due South (180°) clear for the active city pill label.
-        let candidates: [Double]
-        if let raw = stormBearingDegrees, raw.isFinite {
-            let bearing = normalized(raw)
-            let preferNWFirst = bearing > 0.5 && bearing < 180.0
-            let ordered: [Double] = preferNWFirst
-                ? [0, 315, 45, 270, 90]
-                : [0, 45, 315, 90, 270]
-            candidates = ordered.filter { angularDistance($0, bearing) >= 35.0 }
-        } else {
-            candidates = [0, 45, 315, 90, 270]
-        }
-
-        return candidates.first(where: fitsViewport)
-    }
-
     private func drawRangeRings(
         in context: inout GraphicsContext,
         rings: RadarRangeRings,
         center: CGPoint,
         canvasSize: CGSize,
-        stormBearingDegrees: Double?
+        labelAzimuthDegrees: Double
     ) {
         let isDark = scheme == .dark
         let ringColor = isDark
@@ -315,6 +291,11 @@ struct RadarView: View {
             CGPoint(x: 0, y: -0.65), CGPoint(x: 0, y: 0.65),
         ]
 
+        let safeMinX: CGFloat = 10
+        let safeMaxX: CGFloat = canvasSize.width - 10
+        let safeMinY: CGFloat = 56
+        let safeMaxY: CGFloat = canvasSize.height - 96
+
         let ringPairs: [(Double, String)] = [
             (rings.outerRadiusPt, rings.outerLabel.replacingOccurrences(of: " ", with: "\u{00A0}")),
             (rings.innerRadiusPt, rings.innerLabel.replacingOccurrences(of: " ", with: "\u{00A0}")),
@@ -336,18 +317,20 @@ struct RadarView: View {
                     .foregroundStyle(labelInk)
             )
             let textSize = resolvedText.measure(in: CGSize(width: 90, height: 20))
-            if let azimuthDeg = Self.ringLabelAzimuthDegrees(
-                stormBearingDegrees: stormBearingDegrees,
-                radius: r,
-                textSize: textSize,
-                center: center,
-                canvasSize: canvasSize
-            ) {
-                let rad = azimuthDeg * .pi / 180.0
-                let labelCenter = CGPoint(
-                    x: center.x + CGFloat(sin(rad)) * r,
-                    y: center.y - CGFloat(cos(rad)) * r
-                )
+            let offset = RadarRangeRings.labelOffset(radius: radius, azimuthDegrees: labelAzimuthDegrees)
+            let labelCenter = CGPoint(
+                x: center.x + CGFloat(offset.dx),
+                y: center.y + CGFloat(offset.dy)
+            )
+            let bounds = CGRect(
+                x: labelCenter.x - textSize.width / 2 - 2,
+                y: labelCenter.y - textSize.height / 2 - 2,
+                width: textSize.width + 4,
+                height: textSize.height + 4
+            )
+            if bounds.minX >= safeMinX && bounds.maxX <= safeMaxX
+                && bounds.minY >= safeMinY && bounds.maxY <= safeMaxY
+            {
                 // Borderless cartographic text halo matching macOS & Android radar parity.
                 let resolvedHalo = context.resolve(
                     Text(label)
@@ -364,6 +347,54 @@ struct RadarView: View {
                 context.draw(resolvedText, at: labelCenter, anchor: .center)
             }
         }
+    }
+
+    /// Crisp monochrome surface-wind vector emanating from the city marker toward the wind's travel bearing,
+    /// keeping a distinct visual voice from the accent-colored storm-motion vector.
+    private func drawWindVector(
+        in context: inout GraphicsContext,
+        wind: WindStream,
+        speedMs: Double,
+        center: CGPoint,
+        canvasSize: CGSize
+    ) {
+        guard !wind.isCalm, wind.x.isFinite, wind.y.isFinite else { return }
+        let safeSpeed = speedMs.isFinite ? min(max(speedMs, 0), 55.0) : 0
+        let t = (safeSpeed / 55.0).squareRoot()
+        let maxLen = max(min(canvasSize.width, canvasSize.height) * 0.18, 28)
+        let reach = min(24 + 18 * t, maxLen)
+        let startOffset: Double = 11.5
+        let start = CGPoint(x: center.x + CGFloat(wind.x * startOffset), y: center.y + CGFloat(wind.y * startOffset))
+        let end = CGPoint(x: center.x + CGFloat(wind.x * (startOffset + reach)), y: center.y + CGFloat(wind.y * (startOffset + reach)))
+
+        func barb(_ side: Double) -> CGPoint {
+            let angle = atan2(wind.y, wind.x) + .pi + side * 0.48
+            return CGPoint(x: end.x + CGFloat(cos(angle) * 7.5), y: end.y + CGFloat(sin(angle) * 7.5))
+        }
+
+        var arrow = Path()
+        arrow.move(to: start)
+        arrow.addLine(to: end)
+        arrow.move(to: barb(1))
+        arrow.addLine(to: end)
+        arrow.move(to: barb(-1))
+        arrow.addLine(to: end)
+
+        let isDark = scheme == .dark
+        let halo = isDark ? Color.black.opacity(0.78) : Color.white.opacity(0.94)
+        let ink = isDark
+            ? Color.white.opacity(contrast == .increased ? 1.0 : 0.94)
+            : Color(hex: 0x151B24, opacity: contrast == .increased ? 1.0 : 0.92)
+        context.stroke(
+            arrow,
+            with: .color(halo),
+            style: StrokeStyle(lineWidth: contrast == .increased ? 4.3 : 3.9, lineCap: .round, lineJoin: .round)
+        )
+        context.stroke(
+            arrow,
+            with: .color(ink),
+            style: StrokeStyle(lineWidth: contrast == .increased ? 2.1 : 1.85, lineCap: .round, lineJoin: .round)
+        )
     }
 
     private func drawStormTrackVector(in context: inout GraphicsContext, track: StormTrack, center: CGPoint) {
@@ -760,93 +791,234 @@ struct RadarView: View {
     // MARK: - Unified Frosted Map HUD & Floating Controls
 
     private var overlayControls: some View {
+        let _ = radar.tileRevision
         let strokeWidth: CGFloat = contrast == .increased ? 1.25 : 0.75
+        let hasTimeline = radar.timeline != nil
+        let hasFailed = radar.hasFailed
+        let hasLoadedMapTiles = radar.hasLoadedMapTiles
+        let showAttribution = RadarOverlayVisibility.showsAttribution(hasLoadedMapTiles: hasLoadedMapTiles)
+        let showWindBadge = RadarOverlayVisibility.showsWindBadge(
+            hasTimeline: hasTimeline,
+            hasFailed: hasFailed,
+            hasLoadedMapTiles: hasLoadedMapTiles
+        )
+        let showMapControls = RadarOverlayVisibility.showsMapControls(
+            hasTimeline: hasTimeline,
+            hasFailed: hasFailed,
+            hasLoadedMapTiles: hasLoadedMapTiles
+        )
 
-        return VStack(spacing: 0) {
-            HStack(alignment: .top, spacing: 10) {
-                unifiedTopLeftHUD(strokeWidth: strokeWidth)
-
-                Spacer(minLength: 0)
-
-                // Zoom & recenter controls (44pt minimum HIG hit targets with matched frosted hairline chrome)
-                VStack(spacing: 8) {
-                    Button { radar.recenter() } label: {
-                        Image(systemName: "location.fill")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
-                            .background(.regularMaterial, in: Circle())
-                            .background(hudTintFill, in: Circle())
-                            .overlay(Circle().strokeBorder(hudStroke, lineWidth: strokeWidth))
-                            .shadow(color: hudShadow, radius: 5, y: 1.5)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Recenter radar on \(store.city?.name ?? "city")")
-
-                    VStack(spacing: 0) {
-                        Button { radar.zoomStep(1) } label: {
-                            Image(systemName: "plus")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Zoom in radar")
-
-                        Rectangle()
-                            .fill(hudDivider)
-                            .frame(width: 26, height: IOSTheme.hairlineWidth(contrast))
-
-                        Button { radar.zoomStep(-1) } label: {
-                            Image(systemName: "minus")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(.primary)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Zoom out radar")
-                    }
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .background(hudTintFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(hudStroke, lineWidth: strokeWidth)
-                    )
-                    .shadow(color: hudShadow, radius: 5, y: 1.5)
+        return Group {
+            if !showMapControls && hasFailed {
+                VStack {
+                    Spacer(minLength: 0)
+                    emptyErrorRadarCard(strokeWidth: strokeWidth)
+                        .padding(.horizontal, isRegularWidth ? 24 : 20)
+                    Spacer(minLength: 0)
                 }
-                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-                .layoutPriority(1)
-            }
-            .padding(.horizontal, isRegularWidth ? 18 : 14)
-            .padding(.top, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(spacing: 0) {
+                    if showMapControls {
+                        HStack(alignment: .top, spacing: 10) {
+                            unifiedTopLeftHUD(strokeWidth: strokeWidth)
 
-            Spacer(minLength: 8)
+                            Spacer(minLength: 0)
 
-            VStack(spacing: 8) {
-                statusBannerIfNeeded(strokeWidth: strokeWidth)
-                    .padding(.horizontal, isRegularWidth ? 18 : 14)
+                            // Zoom & recenter controls (44pt minimum HIG hit targets with matched frosted hairline chrome)
+                            VStack(spacing: 8) {
+                                Button { radar.recenter() } label: {
+                                    Image(systemName: "location.fill")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .frame(width: 44, height: 44)
+                                        .background(.regularMaterial, in: Circle())
+                                        .background(hudTintFill, in: Circle())
+                                        .overlay(Circle().strokeBorder(hudStroke, lineWidth: strokeWidth))
+                                        .shadow(color: hudShadow, radius: 5, y: 1.5)
+                                        .contentShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Recenter radar on \(store.city?.name ?? "city")")
 
-                if let wind = store.surfaceWind {
-                    HStack {
-                        surfaceWindPill(wind: wind, strokeWidth: strokeWidth)
-                        Spacer(minLength: 0)
+                                VStack(spacing: 0) {
+                                    Button { radar.zoomStep(1) } label: {
+                                        Image(systemName: "plus")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Zoom in radar")
+
+                                    Rectangle()
+                                        .fill(hudDivider)
+                                        .frame(width: 26, height: IOSTheme.hairlineWidth(contrast))
+
+                                    Button { radar.zoomStep(-1) } label: {
+                                        Image(systemName: "minus")
+                                            .font(.footnote.weight(.semibold))
+                                            .foregroundStyle(.primary)
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Zoom out radar")
+                                }
+                                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .background(hudTintFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                        .strokeBorder(hudStroke, lineWidth: strokeWidth)
+                                )
+                                .shadow(color: hudShadow, radius: 5, y: 1.5)
+                            }
+                            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                            .layoutPriority(1)
+                        }
+                        .padding(.horizontal, isRegularWidth ? 18 : 14)
+                        .padding(.top, 12)
                     }
-                    .padding(.horizontal, isRegularWidth ? 18 : 14)
+
+                    Spacer(minLength: 8)
+
+                    VStack(spacing: 8) {
+                        statusBannerIfNeeded(strokeWidth: strokeWidth)
+                            .padding(.horizontal, isRegularWidth ? 18 : 14)
+
+                        if (showWindBadge && store.surfaceWind != nil) || showAttribution {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(alignment: .bottom, spacing: 8) {
+                                    if showWindBadge, let wind = store.surfaceWind {
+                                        surfaceWindPill(wind: wind, strokeWidth: strokeWidth)
+                                    }
+                                    Spacer(minLength: 8)
+                                    if showAttribution {
+                                        radarAttributionVeil
+                                    }
+                                }
+
+                                VStack(alignment: .trailing, spacing: 6) {
+                                    if showWindBadge, let wind = store.surfaceWind {
+                                        HStack {
+                                            surfaceWindPill(wind: wind, strokeWidth: strokeWidth)
+                                            Spacer(minLength: 0)
+                                        }
+                                    }
+                                    if showAttribution {
+                                        radarAttributionVeil
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, isRegularWidth ? 18 : 14)
+                        }
+                    }
+                    .padding(.bottom, 8)
+
+                    playbackHUD(strokeWidth: strokeWidth)
+                        .frame(maxWidth: isRegularWidth ? 620 : .infinity)
+                        .padding(.horizontal, isRegularWidth ? 20 : 12)
+                        .padding(.bottom, isRegularWidth ? 16 : 10)
                 }
             }
-            .padding(.bottom, 8)
-
-            playbackHUD(strokeWidth: strokeWidth)
-                .frame(maxWidth: isRegularWidth ? 620 : .infinity)
-                .padding(.horizontal, isRegularWidth ? 20 : 12)
-                .padding(.bottom, isRegularWidth ? 16 : 10)
         }
         // Keep floating cartographic HUDs scaled for legibility without crowding map rings,
         // city pins, zoom controls, or playback numerals at AX3–AX5.
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    /// Calm, borderless map-matched frosted attribution veil matching macOS & Android parity
+    /// (zero hard pill border or drop shadow; suppressed whenever zero basemap tiles are rendered).
+    private var radarAttributionVeil: some View {
+        let isDark = scheme == .dark
+        let increased = contrast == .increased
+        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
+
+        let textTint: Color = if increased {
+            isDark ? Color.white.opacity(0.94) : Color(hex: 0x11151C, opacity: 0.94)
+        } else {
+            isDark ? Color(hex: 0xE6EBF2, opacity: 0.84) : Color(hex: 0x1B2028, opacity: 0.78)
+        }
+
+        let veilTint: Color = if reduceTransparency {
+            isDark ? Color(hex: 0x0D141F, opacity: 0.88) : Color(hex: 0xEBF0F6, opacity: 0.90)
+        } else {
+            isDark ? Color(hex: 0x0E1521, opacity: 0.62) : Color(hex: 0xEDF1F6, opacity: 0.68)
+        }
+
+        return Text("© OpenStreetMap · RainViewer")
+            .font(.system(size: 10, weight: increased ? .medium : .regular))
+            .foregroundStyle(textTint)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3.5)
+            .background {
+                if reduceTransparency {
+                    shape.fill(veilTint)
+                } else {
+                    ZStack {
+                        shape.fill(.ultraThinMaterial)
+                        shape.fill(veilTint)
+                    }
+                }
+            }
+            .accessibilityLabel("Map data OpenStreetMap, radar data RainViewer")
+    }
+
+    /// Serene centered offline/error state rendered when zero basemap tiles and no radar timeline are available.
+    private func emptyErrorRadarCard(strokeWidth: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        return VStack(spacing: 10) {
+            Image(systemName: store.isOffline ? "wifi.slash" : "icloud.slash")
+                .font(.system(size: 24, weight: .light))
+                .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
+                .accessibilityHidden(true)
+
+            VStack(spacing: 4) {
+                Text(store.isOffline ? "Radar unavailable offline" : "Couldn't load radar")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                Text("Check your connection and try again.")
+                    .font(.footnote)
+                    .foregroundStyle(secondaryInk)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .accessibilityElement(children: .combine)
+
+            Button {
+                radar.reload()
+            } label: {
+                Label("Try Again", systemImage: "arrow.clockwise")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(IOSTheme.accent(scheme, contrast: contrast))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .background(
+                        Capsule().fill(IOSTheme.subtleFill(scheme, contrast: contrast))
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            contrast == .increased ? hudStroke : hudDivider,
+                            lineWidth: contrast == .increased ? 1.1 : 0.75
+                        )
+                    )
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Retry loading radar")
+        }
+        .padding(.horizontal, 22)
+        .padding(.vertical, 18)
+        .frame(maxWidth: 300)
+        .background(.regularMaterial, in: shape)
+        .background(hudTintFill, in: shape)
+        .overlay(shape.strokeBorder(hudStroke, lineWidth: strokeWidth))
+        .shadow(color: hudShadow, radius: 10, y: 3)
     }
 
     /// ONE calm frosted hairline-divided HUD capsule combining the calibrated intensity scale and storm track readout.
@@ -1171,12 +1343,6 @@ struct RadarView: View {
             onSelectFrame: { radar.selectFrame($0) }
         )
 
-        let attributionText = Text("RainViewer · OSM")
-            .font(.caption2)
-            .foregroundStyle(contrast == .increased ? secondaryInk : secondaryInk.opacity(0.85))
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-
         return Group {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 5) {
@@ -1189,23 +1355,14 @@ struct RadarView: View {
                     if frames.count > 1 {
                         scrubber
                     }
-                    attributionText
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            timelineMeta
-                            Spacer(minLength: 8)
-                            attributionText
-                        }
-
-                        VStack(alignment: .leading, spacing: 2) {
-                            timelineMeta
-                            attributionText
-                        }
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        timelineMeta
+                        Spacer(minLength: 0)
                     }
 
                     HStack(alignment: .center, spacing: 10) {
