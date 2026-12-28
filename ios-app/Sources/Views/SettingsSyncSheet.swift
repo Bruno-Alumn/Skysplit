@@ -153,7 +153,7 @@ struct SettingsSyncSheet: View {
         } header: {
             Text("Sync & Integrations")
         } footer: {
-            Text("Sync cities, units, and 30-day accuracy across devices, or connect Home Assistant on your private network.")
+            Text("Sync cities, units, and 30-day accuracy over Tailscale or LAN, or serve Home Assistant locally.")
                 .monospacedDigit()
                 .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
         }
@@ -534,7 +534,7 @@ private struct TailscaleSyncDetailView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 } footer: {
-                    Text("Encrypted device-to-device sync over your Tailscale network or Wi-Fi.")
+                    Text("Encrypted peer-to-peer sync over Tailscale or local Wi-Fi.")
                         .foregroundStyle(secondaryInk)
                 }
                 .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
@@ -595,17 +595,73 @@ private struct TailscaleSyncDetailView: View {
                     .contrastAwareToggleStyle()
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("AEMET OpenData Key (Spain)")
+                        let trimmedAEMET = aemetKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let aemetStatusText: String = store.hasInvalidAEMETKeyForCurrentCity
+                            ? "Rejected"
+                            : (trimmedAEMET.isEmpty ? "Optional · Spain" : "Configured")
+                        let aemetStatusColor: Color = store.hasInvalidAEMETKeyForCurrentCity
+                            ? IOSTheme.warning(scheme, contrast: contrast)
+                            : (trimmedAEMET.isEmpty ? secondaryInk : IOSTheme.color(for: .high, scheme: scheme))
+
+                        let aemetTitle = Text("AEMET OpenData Key")
                             .font(.subheadline.weight(.medium))
                             .fixedSize(horizontal: false, vertical: true)
-                        SecureField("Optional API key", text: $aemetKeyDraft)
+                        let aemetStatus = Text(aemetStatusText)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(aemetStatusColor)
+
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 2) {
+                                aemetTitle
+                                aemetStatus.fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 8) {
+                                    aemetTitle.fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 8)
+                                    aemetStatus.fixedSize(horizontal: true, vertical: false)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    aemetTitle
+                                    aemetStatus.fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+
+                        SecureField("Paste AEMET API key", text: $aemetKeyDraft)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .submitLabel(.done)
                             .onSubmit { commitAEMETKey() }
                             .modifier(SettingsInputFrame())
+
+                        if trimmedAEMET.isEmpty || store.hasInvalidAEMETKeyForCurrentCity {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Free AEMET OpenData key unlocks Spain's 1 h model.")
+                                    .font(.caption)
+                                    .foregroundStyle(secondaryInk)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if let portalURL = URL(string: "https://opendata.aemet.es/centrodedescargas/altaUsuario") {
+                                    Link(destination: portalURL) {
+                                        (
+                                            Text("Get key at opendata.aemet.es ")
+                                                + Text(Image(systemName: "arrow.up.right"))
+                                        )
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(accent)
+                                        .multilineTextAlignment(.leading)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
                     }
                     .padding(.vertical, 2)
+                    .id("aemet")
 
                     if let savedConfirmation {
                         Label(savedConfirmation, systemImage: "checkmark.circle.fill")
@@ -615,12 +671,12 @@ private struct TailscaleSyncDetailView: View {
                 } header: {
                     Text("Encryption & Regional Keys")
                 } footer: {
-                    Text("Changes save automatically.")
+                    Text("Stored in Keychain and saved automatically. API keys only sync over Tailscale or with a passphrase.")
                         .foregroundStyle(secondaryInk)
                 }
                 .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
 
-                Section("Devices") {
+                Section("Peers") {
                     let peerField = TextField("IP or hostname", text: $newPeerHost)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -663,7 +719,7 @@ private struct TailscaleSyncDetailView: View {
                     .alignmentGuide(.listRowSeparatorLeading) { d in d[.leading] }
 
                     if sync.peers.isEmpty {
-                        Text("No devices found yet. Enter a Tailscale IP or open Skysplit on the same Wi-Fi.")
+                        Text("No peers found. Add a Tailscale IP or open Skysplit on the same Wi-Fi.")
                             .font(.caption)
                             .foregroundStyle(secondaryInk)
                             .fixedSize(horizontal: false, vertical: true)
@@ -739,7 +795,7 @@ private struct TailscaleSyncDetailView: View {
                                 if sync.isSyncingAll {
                                     ProgressView().controlSize(.small)
                                 } else {
-                                    Text("Sync All Devices Now")
+                                    Text("Sync All Peers")
                                         .fontWeight(.semibold)
                                         .multilineTextAlignment(.center)
                                         .fixedSize(horizontal: false, vertical: true)
@@ -823,7 +879,9 @@ private struct TailscaleSyncDetailView: View {
         switch sync.listener {
         case .off: return "Off"
         case .starting: return "Starting…"
-        case .listening: return "Listening"
+        case .listening:
+            let n = sync.peers.count
+            return n > 0 ? "Listening · \(n) \(n == 1 ? "peer" : "peers")" : "Listening"
         case let .failed(msg): return sync.isLocalNetworkDenied ? "Permission needed" : msg
         }
     }
@@ -837,17 +895,18 @@ private struct TailscaleSyncDetailView: View {
     }
 
     private func peerSubtitle(_ peer: SyncPeer) -> String {
+        let addrPrefix = peer.address.map { "\($0) · " } ?? ""
         if let act = sync.activity[peer.id] {
             switch act {
-            case .testing: return "Checking…"
-            case .syncing: return "Syncing…"
-            case let .reachable(ms): return "Reachable (\(ms) ms)"
-            case let .synced(date): return "Synced \(store.localTimeLabels.time(date))"
-            case let .failed(err): return err
+            case .testing: return "\(addrPrefix)Checking…"
+            case .syncing: return "\(addrPrefix)Syncing…"
+            case let .reachable(ms): return "\(addrPrefix)Reachable (\(ms) ms)"
+            case let .synced(date): return "\(addrPrefix)Synced \(store.localTimeLabels.time(date))"
+            case let .failed(err): return "\(addrPrefix)\(err)"
             }
         }
         if let last = sync.lastSynced[peer.id] {
-            return "Last synced \(store.localTimeLabels.time(last))"
+            return "\(addrPrefix)Synced \(store.localTimeLabels.time(last))"
         }
         return peer.address ?? "Local network"
     }

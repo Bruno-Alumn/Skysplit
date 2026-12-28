@@ -137,7 +137,7 @@ struct MultiModelChartView: View {
             focusedModelID: scrubber.focusedModelID
         )
         if let hour = activeHour {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 readoutHeader(hour: hour)
                 ZStack {
                     MultiModelStaticCanvas(model: model)
@@ -215,8 +215,10 @@ struct MultiModelChartView: View {
         let consensus = comparison.consensus[hour]
         let env = consensus.envelopes[metric]
         let isScrubbing = scrubber.scrubbedHour != nil
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
 
-        let trailingBadge: AnyView = {
+        let focusedBadge: AnyView = {
             if let focusedID = scrubber.focusedModelID,
                let model = WeatherModel.named(focusedID),
                let delta = ConsensusEngine.modelDelta(in: comparison, modelID: focusedID, metric: metric, at: hour) {
@@ -230,35 +232,66 @@ struct MultiModelChartView: View {
                             .font(.caption.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                     }
-                )
-            } else if isScrubbing {
-                return AnyView(
-                    Button {
-                        scrubber.scrubbedHour = nil
-                    } label: {
-                        Text("Reset")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(IOSTheme.accent(scheme))
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reset chart scrubber to now")
                 )
             }
             return AnyView(EmptyView())
         }()
 
-        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-        let timeText = Text(isScrubbing ? labels.dayTime(time) : "Now · \(labels.time(time))")
-            .font(.footnote.weight(.semibold))
-            .foregroundStyle(isScrubbing ? IOSTheme.accent(scheme, contrast: contrast) : secondaryInk)
-            .monospacedDigit()
-            .lineLimit(1)
+        let scrubFillOpacity: Double = contrast == .increased
+            ? (scheme == .dark ? 0.24 : 0.16)
+            : (scheme == .dark ? 0.18 : 0.12)
 
-        let valueGroup = Group {
+        let timeLeading: AnyView = {
+            if isScrubbing {
+                return AnyView(
+                    Button {
+                        scrubber.scrubbedHour = nil
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(labels.dayTime(time))
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .imageScale(.small)
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(
+                            Capsule()
+                                .fill(accent.opacity(scrubFillOpacity))
+                        )
+                        .overlay(
+                            Capsule()
+                                .strokeBorder(
+                                    contrast == .increased ? accent.opacity(0.92) : Color.clear,
+                                    lineWidth: 1.25
+                                )
+                        )
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Inspecting \(labels.dayTime(time)). Double-tap to return to now.")
+                )
+            }
+            return AnyView(
+                Text("Now · \(labels.time(time))")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(secondaryInk)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            )
+        }()
+
+        let valueGroupSingleLine = Group {
             if let env, env.median.isFinite {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(formatter.detailed(env.median, metric: metric))
@@ -276,13 +309,47 @@ struct MultiModelChartView: View {
             }
         }
 
-        let stackedHeader = VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                timeText
-                Spacer(minLength: 4)
-                trailingBadge
+        let valueGroupAdaptive = Group {
+            if let env, env.median.isFinite {
+                let medianText = Text(formatter.detailed(env.median, metric: metric))
+                    .font(.headline.weight(.semibold))
+                    .monospacedDigit()
+                if env.count >= 2 && env.spread.isFinite && env.spread > 0.05 {
+                    let spreadText = Text(formatter.rangeText(min: env.min, max: env.max, metric: metric))
+                        .font(.footnote)
+                        .foregroundStyle(secondaryInk)
+                        .monospacedDigit()
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            medianText.fixedSize(horizontal: true, vertical: false)
+                            spreadText.fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            medianText.fixedSize(horizontal: false, vertical: true)
+                            spreadText.fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    medianText.fixedSize(horizontal: false, vertical: true)
+                }
             }
-            valueGroup
+        }
+
+        let stackedHeader = VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .center, spacing: 8) {
+                    timeLeading.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 4)
+                    focusedBadge.fixedSize(horizontal: true, vertical: false)
+                }
+                .frame(minHeight: 44)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    timeLeading
+                    focusedBadge
+                }
+            }
+            valueGroupAdaptive
         }
 
         return Group {
@@ -290,15 +357,16 @@ struct MultiModelChartView: View {
                 stackedHeader
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        timeText
+                    HStack(alignment: .center, spacing: 8) {
+                        timeLeading
                             .fixedSize(horizontal: true, vertical: false)
-                        valueGroup
+                        valueGroupSingleLine
                             .fixedSize(horizontal: true, vertical: false)
                         Spacer(minLength: 4)
-                        trailingBadge
+                        focusedBadge
                             .fixedSize(horizontal: true, vertical: false)
                     }
+                    .frame(minHeight: 44)
 
                     stackedHeader
                 }
@@ -765,7 +833,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
                     let resolved = context.resolve(
                         Text(str)
                             .font(.system(size: 10, weight: primary ? .semibold : .regular).monospacedDigit())
-                            .foregroundStyle(primary ? .primary : .secondary)
+                            .foregroundStyle(primary ? Color.primary : secondaryInk)
                     )
                     let width = resolved.measure(in: CGSize(width: 120, height: 24)).width
                     let minX = CGFloat(ChartLayout.clampedLabelX(
@@ -860,22 +928,40 @@ private struct MultiModelScrubCanvas: View {
             let sx: CGFloat = model.hourCount > 1
                 ? plotRect.minX + CGFloat(Double(scrub) / Double(model.hourCount - 1)) * plotRect.width
                 : plotRect.midX
+            let accent = IOSTheme.accent(model.scheme, contrast: model.contrast)
+            let range = max(model.scale.upper - model.scale.lower, 1e-6)
+            let halo = IOSTheme.canvasHalo(model.scheme)
 
             var guide = Path()
             guide.move(to: CGPoint(x: sx, y: plotRect.minY))
             guide.addLine(to: CGPoint(x: sx, y: plotRect.maxY))
-            context.stroke(guide, with: .color(IOSTheme.accent(model.scheme).opacity(0.75)), lineWidth: 1.1)
+            context.stroke(
+                guide,
+                with: .color(accent.opacity(model.contrast == .increased ? 0.95 : 0.78)),
+                lineWidth: model.contrast == .increased ? 1.5 : 1.15
+            )
+
+            if let focusedID = model.focusedModelID,
+               let focusedModel = WeatherModel.named(focusedID),
+               let raw = model.comparison.sample(focusedID, at: scrub)?[model.metric],
+               raw.isFinite {
+                let display = model.formatter.convert(raw, metric: model.metric)
+                if display.isFinite {
+                    let norm = min(max((display - model.scale.lower) / range, 0), 1)
+                    let fy = plotRect.maxY - CGFloat(norm) * plotRect.height
+                    context.fill(Path(ellipseIn: CGRect(x: sx - 5, y: fy - 5, width: 10, height: 10)), with: .color(halo))
+                    context.fill(Path(ellipseIn: CGRect(x: sx - 3.25, y: fy - 3.25, width: 6.5, height: 6.5)), with: .color(focusedModel.color(model.scheme)))
+                }
+            }
 
             if let median = model.comparison.consensus[scrub].envelopes[model.metric]?.median, median.isFinite {
                 let display = model.formatter.convert(median, metric: model.metric)
                 if display.isFinite {
-                    let range = max(model.scale.upper - model.scale.lower, 1e-6)
                     let norm = min(max((display - model.scale.lower) / range, 0), 1)
                     let sy = plotRect.maxY - CGFloat(norm) * plotRect.height
-                    let halo = IOSTheme.canvasHalo(model.scheme)
                     let ink = model.scheme == .dark ? Color.white : Color.black
-                    context.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(halo))
-                    context.fill(Path(ellipseIn: CGRect(x: sx - 3.5, y: sy - 3.5, width: 7, height: 7)), with: .color(ink))
+                    context.fill(Path(ellipseIn: CGRect(x: sx - 6, y: sy - 6, width: 12, height: 12)), with: .color(halo))
+                    context.fill(Path(ellipseIn: CGRect(x: sx - 3.75, y: sy - 3.75, width: 7.5, height: 7.5)), with: .color(ink))
                 }
             }
         }

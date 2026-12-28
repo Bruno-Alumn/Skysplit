@@ -125,6 +125,29 @@ struct SkysplitIOSApp: App {
             }
             return nil
         }()
+        let demoScrubHour: Int? = {
+            guard isDemo else { return nil }
+            if let idx = args.firstIndex(of: "-demo-scrub-hour"), idx + 1 < args.count {
+                return Int(args[idx + 1])
+            }
+            if let idx = args.firstIndex(of: "--demo-scrub-hour"), idx + 1 < args.count {
+                return Int(args[idx + 1])
+            }
+            if let raw = env["SKYSPLIT_DEMO_SCRUB_HOUR"] {
+                return Int(raw)
+            }
+            return nil
+        }()
+        let demoExpandPressure = isDemo && (
+            args.contains("-demo-expand-pressure")
+                || args.contains("--demo-expand-pressure")
+                || env["SKYSPLIT_DEMO_EXPAND_PRESSURE"] == "1"
+        )
+        let demoStressHero = isDemo && (
+            args.contains("-demo-stress-hero")
+                || args.contains("--demo-stress-hero")
+                || env["SKYSPLIT_DEMO_STRESS_HERO"] == "1"
+        )
         self.initialDemoScrollTarget = demoScrollTarget
         self.initialDemoShareStress = isDemo && (
             args.contains("-demo-share-stress")
@@ -148,7 +171,10 @@ struct SkysplitIOSApp: App {
             demoAccuracyScrubIndex: demoAccuracyScrubIndex,
             demoOffline: demoOffline,
             demoAccuracyEmpty: demoAccuracyEmpty,
-            demoExpandDayIndex: demoExpandDayIndex
+            demoExpandDayIndex: demoExpandDayIndex,
+            demoScrubHour: demoScrubHour,
+            demoExpandPressure: demoExpandPressure,
+            demoStressHero: demoStressHero
         )
         let syncService = IOSTailscaleSyncService(
             store: weatherStore,

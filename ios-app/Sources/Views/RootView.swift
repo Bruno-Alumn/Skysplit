@@ -26,6 +26,7 @@ struct RootView: View {
     private struct SettingsSheetRequest: Identifiable {
         let id = UUID()
         let destination: SettingsSyncSheet.Destination?
+        let scrollTarget: String?
     }
 
     private struct ShareSheetPayload: Identifiable {
@@ -65,7 +66,10 @@ struct RootView: View {
             try? await Task.sleep(nanoseconds: 150_000_000)
             guard !Task.isCancelled else { return }
             if initialShowSettings {
-                settingsSheetRequest = SettingsSheetRequest(destination: initialSettingsDestination)
+                settingsSheetRequest = SettingsSheetRequest(
+                    destination: initialSettingsDestination,
+                    scrollTarget: store.isDemoMode ? initialDemoScrollTarget : nil
+                )
             } else if initialShowCities {
                 showCitiesSheet = true
             }
@@ -79,7 +83,7 @@ struct RootView: View {
                 store: store,
                 sync: sync,
                 initialDestination: request.destination,
-                demoScrollTarget: store.isDemoMode ? initialDemoScrollTarget : nil
+                demoScrollTarget: request.scrollTarget
             )
             .pageSheetSizing()
         }
@@ -148,7 +152,7 @@ struct RootView: View {
                     store: store,
                     isRegularWidth: isWideSinglePane,
                     demoScrollTarget: initialDemoScrollTarget,
-                    onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) },
+                    onOpenAEMETSettings: { openSettings(destination: .tailscaleSync, scrollTarget: "aemet") },
                     onOpenCities: { showCitiesSheet = true }
                 )
             }
@@ -227,20 +231,24 @@ struct RootView: View {
                                 if store.followsLocation {
                                     Image(systemName: "location.fill")
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(IOSTheme.accent(scheme))
+                                        .foregroundStyle(IOSTheme.accent(scheme, contrast: contrast))
+                                        .fixedSize()
                                         .accessibilityHidden(true)
                                 }
                                 Text(store.city?.name ?? "Choose City")
                                     .font(.headline)
                                     .foregroundStyle(.primary)
                                     .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
+                                    .truncationMode(.tail)
+                                    .minimumScaleFactor(0.80)
+                                    .layoutPriority(1)
                                 Image(systemName: "chevron.down")
                                     .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+                                    .fixedSize()
                                     .accessibilityHidden(true)
                             }
-                            .padding(.horizontal, 8)
+                            .padding(.horizontal, 6)
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                         }
@@ -313,6 +321,8 @@ struct RootView: View {
     private var iPadLayout: some View {
         let effectiveDetailWidth = detailWidth > 0 ? detailWidth : 740
         let detailIsRegular = effectiveDetailWidth >= 560
+        let pickerWidth = min(max(effectiveDetailWidth * 0.34, 210), 270)
+        let titleMaxWidth = max(min((effectiveDetailWidth - pickerWidth) * 0.5 - 28, 300), 120)
 
         return NavigationSplitView(columnVisibility: $splitVisibility) {
             iPadSidebar
@@ -325,7 +335,7 @@ struct RootView: View {
                             store: store,
                             isRegularWidth: detailIsRegular,
                             demoScrollTarget: initialDemoScrollTarget,
-                            onOpenAEMETSettings: { openSettings(destination: .tailscaleSync) },
+                            onOpenAEMETSettings: { openSettings(destination: .tailscaleSync, scrollTarget: "aemet") },
                             onOpenCities: { showCitiesSheet = true }
                         )
                     case .radar:
@@ -346,12 +356,12 @@ struct RootView: View {
                 .toolbar {
                     if #available(iOS 26.0, *) {
                         ToolbarItem(placement: .topBarLeading) {
-                            iPadDetailCityTitle
+                            iPadDetailCityTitle(maxWidth: titleMaxWidth)
                         }
                         .sharedBackgroundVisibility(.hidden)
                     } else {
                         ToolbarItem(placement: .topBarLeading) {
-                            iPadDetailCityTitle
+                            iPadDetailCityTitle(maxWidth: titleMaxWidth)
                         }
                     }
 
@@ -362,7 +372,7 @@ struct RootView: View {
                             Text("Accuracy").tag(PopoverTab.accuracy)
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: min(max(effectiveDetailWidth * 0.36, 220), 280))
+                        .frame(width: pickerWidth)
                         .accessibilityLabel("Workspace section")
                     }
 
@@ -421,26 +431,35 @@ struct RootView: View {
         .tint(IOSTheme.accent(scheme))
     }
 
-    private var iPadDetailCityTitle: some View {
+    private func iPadDetailCityTitle(maxWidth: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 1) {
             Text(store.city?.name ?? "Skysplit")
                 .font(.headline)
                 .foregroundStyle(.primary)
-                .fixedSize(horizontal: true, vertical: false)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .minimumScaleFactor(0.84)
             if let subtitle = store.city?.subtitle, !subtitle.isEmpty {
                 Text(subtitle)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
         }
+        .frame(width: maxWidth, alignment: .leading)
         .padding(.leading, 4)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
     }
 
     private var iPadSidebar: some View {
-        VStack(spacing: 0) {
+        let footerInk = IOSTheme.sidebarFooterInk(scheme, contrast: contrast)
+        let selectedBorder = contrast == .increased
+            ? IOSTheme.controlBorder(scheme, contrast: contrast)
+            : IOSTheme.hairline(scheme, contrast: contrast)
+
+        return VStack(spacing: 0) {
             ScrollView {
                 VStack(spacing: 4) {
                     if store.cities.isEmpty {
@@ -450,7 +469,7 @@ struct RootView: View {
                                 .foregroundStyle(.primary)
                             Text("Tap + to search and add cities.")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
@@ -481,8 +500,8 @@ struct RootView: View {
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
                                         .strokeBorder(
-                                            isSelected ? IOSTheme.hairline(scheme, contrast: contrast) : Color.clear,
-                                            lineWidth: IOSTheme.hairlineWidth(contrast)
+                                            isSelected ? selectedBorder : Color.clear,
+                                            lineWidth: contrast == .increased ? 1.0 : IOSTheme.hairlineWidth(contrast)
                                         )
                                 )
                                 .contentShape(Rectangle())
@@ -495,19 +514,20 @@ struct RootView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.top, 8)
+                .padding(.bottom, dynamicTypeSize.isAccessibilitySize ? 28 : 16)
             }
 
             HairlineDivider()
 
-            VStack(spacing: 2) {
+            VStack(spacing: dynamicTypeSize.isAccessibilitySize ? 6 : 4) {
                 Button {
                     store.requestCurrentLocation()
                 } label: {
                     HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .firstTextBaseline : .center, spacing: 8) {
                         Image(systemName: store.followsLocation ? "location.fill" : "location")
                             .font(.footnote.weight(.medium))
-                            .foregroundStyle(store.followsLocation ? IOSTheme.accent(scheme) : .secondary)
+                            .foregroundStyle(store.followsLocation ? IOSTheme.accent(scheme, contrast: contrast) : footerInk)
                             .accessibilityHidden(true)
                         Text("Use Current Location")
                             .font(.subheadline.weight(.medium))
@@ -518,7 +538,7 @@ struct RootView: View {
                     }
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 12)
-                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
+                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 2)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
@@ -528,36 +548,39 @@ struct RootView: View {
                 Button {
                     openSettings()
                 } label: {
-                    HStack(alignment: .center, spacing: 8) {
+                    HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 8) {
                         Circle()
                             .fill(sidebarSyncDotColor)
-                            .frame(width: 7, height: 7)
+                            .frame(width: contrast == .increased ? 8 : 7, height: contrast == .increased ? 8 : 7)
+                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 14 : 0)
                             .accessibilityHidden(true)
                         Text(sidebarSyncText)
-                            .font(.footnote.weight(.medium))
+                            .font(.footnote.weight(contrast == .increased ? .semibold : .medium))
                             .monospacedDigit()
-                            .foregroundStyle(sync.isLocalNetworkDenied ? IOSTheme.warning(scheme) : .secondary)
+                            .foregroundStyle(sync.isLocalNetworkDenied ? IOSTheme.warning(scheme, contrast: contrast) : footerInk)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                             .fixedSize(horizontal: false, vertical: true)
                             .multilineTextAlignment(.leading)
-                        Spacer(minLength: 4)
+                        Spacer(minLength: 6)
                         Image(systemName: "slider.horizontal.3")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .font(.footnote.weight(contrast == .increased ? .semibold : .medium))
+                            .foregroundStyle(footerInk)
+                            .padding(.top, dynamicTypeSize.isAccessibilitySize ? 8 : 0)
                             .accessibilityHidden(true)
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 0)
+                    .padding(.vertical, dynamicTypeSize.isAccessibilitySize ? 6 : 2)
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(sync.isLocalNetworkDenied ? "Settings and Sync, Local Network access needed" : "Settings and Tailscale Sync, \(sync.peers.count) peers")
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 8)
+            .padding(.top, 10)
+            .padding(.bottom, 10)
         }
-        .background(IOSTheme.elevated(scheme))
+        .background(IOSTheme.elevated(scheme, contrast: contrast))
         .navigationTitle("Skysplit")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -589,6 +612,7 @@ struct RootView: View {
     @ViewBuilder
     private func sidebarCityLabel(city: City, detail: String, glance: CityGlance?, isSelected: Bool) -> some View {
         let isCachedOffline = store.isOffline
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let cachedCue = HStack(spacing: 3) {
             Image(systemName: "icloud.slash")
                 .font(.caption2)
@@ -596,7 +620,7 @@ struct RootView: View {
             Text("Cached")
                 .font(.caption2)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(secondaryInk)
         .accessibilityHidden(true)
 
         if dynamicTypeSize.isAccessibilitySize {
@@ -608,7 +632,7 @@ struct RootView: View {
                 if !detail.isEmpty {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let glance, let temp = glance.temperature {
@@ -616,12 +640,12 @@ struct RootView: View {
                         Image(systemName: glance.symbolName)
                             .symbolRenderingMode(.hierarchical)
                             .font(.subheadline)
-                            .foregroundStyle(isCachedOffline ? .tertiary : .secondary)
+                            .foregroundStyle(isCachedOffline ? secondaryInk.opacity(0.75) : secondaryInk)
                             .accessibilityHidden(true)
                         Text(store.formatter.temperature(temp.median))
                             .font(.headline.weight(.medium))
                             .monospacedDigit()
-                            .foregroundStyle(isCachedOffline ? .secondary : .primary)
+                            .foregroundStyle(isCachedOffline ? secondaryInk : .primary)
                             .fixedSize(horizontal: true, vertical: false)
                     }
                     if isCachedOffline {
@@ -632,16 +656,17 @@ struct RootView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
-            HStack(spacing: 10) {
+            HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(city.name)
                         .font(.subheadline.weight(isSelected ? .semibold : .medium))
                         .foregroundStyle(.primary)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                     if !detail.isEmpty {
                         Text(detail)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .lineLimit(1)
                     }
                 }
@@ -652,13 +677,14 @@ struct RootView: View {
                             Image(systemName: glance.symbolName)
                                 .symbolRenderingMode(.hierarchical)
                                 .font(.subheadline)
-                                .foregroundStyle(isCachedOffline ? .tertiary : .secondary)
+                                .foregroundStyle(isCachedOffline ? secondaryInk.opacity(0.75) : secondaryInk)
                                 .accessibilityHidden(true)
                             Text(store.formatter.temperature(temp.median))
                                 .font(.headline.weight(.medium))
                                 .monospacedDigit()
-                                .foregroundStyle(isCachedOffline ? .secondary : .primary)
+                                .foregroundStyle(isCachedOffline ? secondaryInk : .primary)
                                 .frame(minWidth: 34, alignment: .trailing)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         if isCachedOffline {
                             cachedCue
@@ -686,8 +712,10 @@ struct RootView: View {
     }
 
     private var sidebarSyncDotColor: Color {
-        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
-        return sync.listener == .listening ? IOSTheme.color(for: .high, scheme: scheme) : Color.secondary.opacity(0.4)
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme, contrast: contrast) }
+        return sync.listener == .listening
+            ? IOSTheme.color(for: .high, scheme: scheme)
+            : IOSTheme.sidebarFooterInk(scheme, contrast: contrast).opacity(0.6)
     }
 
     private var sidebarSyncText: String {
@@ -697,7 +725,7 @@ struct RootView: View {
         return "Tailscale Sync · \(n) \(n == 1 ? "peer" : "peers")"
     }
 
-    private func openSettings(destination: SettingsSyncSheet.Destination? = nil) {
-        settingsSheetRequest = SettingsSheetRequest(destination: destination)
+    private func openSettings(destination: SettingsSyncSheet.Destination? = nil, scrollTarget: String? = nil) {
+        settingsSheetRequest = SettingsSheetRequest(destination: destination, scrollTarget: scrollTarget)
     }
 }

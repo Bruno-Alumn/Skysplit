@@ -185,6 +185,9 @@ final class IOSWeatherStore: ObservableObject {
     private(set) var isDemoOffline = false
     private let demoAccuracyEmpty: Bool
     private let demoExpandDayIndex: Int?
+    private let demoScrubHour: Int?
+    let demoExpandPressure: Bool
+    private let demoStressHero: Bool
 
     private let preferences: Preferences
     private let cache: ForecastCache
@@ -239,7 +242,10 @@ final class IOSWeatherStore: ObservableObject {
         demoAccuracyScrubIndex: Int? = nil,
         demoOffline: Bool = false,
         demoAccuracyEmpty: Bool = false,
-        demoExpandDayIndex: Int? = nil
+        demoExpandDayIndex: Int? = nil,
+        demoScrubHour: Int? = nil,
+        demoExpandPressure: Bool = false,
+        demoStressHero: Bool = false
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
@@ -248,6 +254,9 @@ final class IOSWeatherStore: ObservableObject {
         self.isDemoOffline = isDemo && demoOffline
         self.demoAccuracyEmpty = isDemo && demoAccuracyEmpty
         self.demoExpandDayIndex = isDemo ? demoExpandDayIndex : nil
+        self.demoScrubHour = isDemo ? demoScrubHour : nil
+        self.demoExpandPressure = isDemo && demoExpandPressure
+        self.demoStressHero = isDemo && demoStressHero
 
         let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
@@ -1456,7 +1465,7 @@ final class IOSWeatherStore: ObservableObject {
             return "Skysplit Multi-Model Weather"
         }
         var lines = [
-            "\(city.name) — \(formatter.temperature(temp.median)) (\(formatter.temperature(temp.min))–\(formatter.temperature(temp.max)))",
+            "\(city.name) — \(formatter.temperature(temp.median)) (\(formatter.rangeText(min: temp.min, max: temp.max, metric: .temperature)))",
             "Agreement: \(summary.confidence?.label ?? "—") · \(temp.count) models",
         ]
         if let window = outdoorWindow {
@@ -1527,6 +1536,17 @@ final class IOSWeatherStore: ObservableObject {
 
     // MARK: - Deterministic Demo Seeder (-demo / SKYSPLIT_DEMO=1)
 
+    static let demoStressCity = City(
+        id: 3110044,
+        name: "San Sebastián de los Reyes",
+        region: "Madrid",
+        country: "Spain",
+        countryCode: "ES",
+        latitude: 40.5556,
+        longitude: -3.6273,
+        timeZoneID: "Europe/Madrid"
+    )
+
     static let demoCities: [City] = [
         City(id: 3117735, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", latitude: 40.4165, longitude: -3.7026, timeZoneID: "Europe/Madrid"),
         City(id: 5391959, name: "San Francisco", region: "California", country: "United States", countryCode: "US", latitude: 37.7749, longitude: -122.4194, timeZoneID: "America/Los_Angeles"),
@@ -1536,13 +1556,20 @@ final class IOSWeatherStore: ObservableObject {
     ]
 
     private func loadDemoData() {
-        cities = Self.demoCities
-        let madrid = Self.demoCities[0]
-        city = madrid
+        let initialCity: City
+        if demoStressHero {
+            cities = [Self.demoStressCity] + Self.demoCities
+            initialCity = Self.demoStressCity
+        } else {
+            cities = Self.demoCities
+            initialCity = Self.demoCities[0]
+        }
+        city = initialCity
         aemetAPIKey = demoNoAEMETKey ? nil : "demo-aemet-key"
 
         let now = Date()
         cityGlances = [
+            3110044: CityGlance(temperature: Envelope(median: -11.9, min: -14.2, max: -9.2, count: 7), confidence: .low, rainOutlook: RainAgreement(rainyModels: 6, totalModels: 7), rainStart: now.addingTimeInterval(3600), symbolName: "cloud.snow.fill", fetchedAt: now),
             3117735: CityGlance(temperature: Envelope(median: 19.2, min: 17.8, max: 20.6, count: 7), confidence: .high, rainOutlook: RainAgreement(rainyModels: 5, totalModels: 7), rainStart: now.addingTimeInterval(5 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
             5391959: CityGlance(temperature: Envelope(median: 15.6, min: 14.2, max: 17.5, count: 6), confidence: .medium, rainOutlook: RainAgreement(rainyModels: 1, totalModels: 6), rainStart: nil, symbolName: "cloud.sun.fill", fetchedAt: now),
             1850147: CityGlance(temperature: Envelope(median: 22.4, min: 21.6, max: 23.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 0, totalModels: 6), rainStart: nil, symbolName: "sun.max.fill", fetchedAt: now),
@@ -1550,9 +1577,9 @@ final class IOSWeatherStore: ObservableObject {
             2657896: CityGlance(temperature: Envelope(median: 13.8, min: 12.6, max: 15.1, count: 6), confidence: .high, rainOutlook: RainAgreement(rainyModels: 2, totalModels: 6), rainStart: now.addingTimeInterval(8 * 3600), symbolName: "cloud.sun.fill", fetchedAt: now),
         ]
 
-        seedDemoWeather(for: madrid)
+        seedDemoWeather(for: initialCity)
         if tab == .radar {
-            radar.activate(for: madrid, isDemo: true, demoOffline: isDemoOffline)
+            radar.activate(for: initialCity, isDemo: true, demoOffline: isDemoOffline)
         }
     }
 
@@ -1585,10 +1612,12 @@ final class IOSWeatherStore: ObservableObject {
             return
         }
 
+        let isStressScenario = demoStressHero && targetCity.id == Self.demoStressCity.id
         let baseStart = TimeGrid.starting(at: now, hours: 168).start
 
         let baseTemp: Double
         switch targetCity.id {
+        case 3110044: baseTemp = -11.8
         case 5391959: baseTemp = 15.5
         case 1850147: baseTemp = 22.0
         case 3143244: baseTemp = 8.0
@@ -1596,15 +1625,25 @@ final class IOSWeatherStore: ObservableObject {
         default: baseTemp = 19.0
         }
 
-        let modelSpecs: [(model: WeatherModel, tempBias: Double, phaseShift: Double, windBias: Double, rainFactor: Double, rainShift: Int)] = [
-            (.ecmwf, 0.2, 0.0, 0.0, 1.0, 0),
-            (.gfs, 1.3, 0.35, 1.2, 1.35, 1),
-            (.icon, -0.6, -0.25, -0.4, 0.85, 0),
-            (.meteoFrance, 0.5, 0.15, 0.3, 1.1, -1),
-            (.metNorway, -0.3, -0.1, 0.5, 0.9, 0),
-            (.gem, -1.1, 0.45, 0.9, 0.65, 2),
-            (.aemet, 0.1, -0.05, -0.2, 1.05, 0),
-        ]
+        let modelSpecs: [(model: WeatherModel, tempBias: Double, phaseShift: Double, windBias: Double, rainFactor: Double, rainShift: Int)] = isStressScenario
+            ? [
+                (.ecmwf, -0.1, 0.0, 0.0, 1.0, 0),
+                (.gfs, 2.7, 0.35, 1.4, 1.35, 0),
+                (.icon, -2.3, -0.25, -0.4, 0.95, 0),
+                (.meteoFrance, -0.8, 0.15, 0.3, 1.15, 0),
+                (.metNorway, 0.9, -0.1, 0.5, 0.85, 0),
+                (.gem, -1.6, 0.4, 1.0, 0.0, 1),
+                (.aemet, 0.4, -0.05, -0.2, 1.1, 0),
+            ]
+            : [
+                (.ecmwf, 0.2, 0.0, 0.0, 1.0, 0),
+                (.gfs, 1.3, 0.35, 1.2, 1.35, 1),
+                (.icon, -0.6, -0.25, -0.4, 0.85, 0),
+                (.meteoFrance, 0.5, 0.15, 0.3, 1.1, -1),
+                (.metNorway, -0.3, -0.1, 0.5, 0.9, 0),
+                (.gem, -1.1, 0.45, 0.9, 0.65, 2),
+                (.aemet, 0.1, -0.05, -0.2, 1.05, 0),
+            ]
 
         var seededForecasts: [String: ModelForecast] = [:]
         var seededStatuses: [String: ModelStatus] = [:]
@@ -1623,33 +1662,62 @@ final class IOSWeatherStore: ObservableObject {
                 let t = baseStart.addingTimeInterval(Double(h) * secondsPerHour)
                 let dayWave = sin(Double(h - 3) / 24.0 * 2.0 * .pi + spec.phaseShift)
                 let synoptic = cos(Double(h) / 56.0 * .pi) * 2.2
-                let divergence = (h >= 12 && h <= 36) ? (spec.tempBias * 1.45) : spec.tempBias
-                let temp = baseTemp + dayWave * 5.2 + synoptic + divergence
-                let wind = max(1.2, 4.1 + sin(Double(h) / 14.0 + spec.phaseShift) * 2.4 + spec.windBias)
-                let gust = wind * 1.55 + 1.4
-
-                // Afternoon passing shower around hours 5–9 and a second pulse around hours 28–33.
-                let shower1 = (h >= 5 + spec.rainShift && h <= 8 + spec.rainShift)
-                let shower2 = (h >= 28 + spec.rainShift && h <= 32 + spec.rainShift)
+                let temp: Double
+                let wind: Double
                 let precip: Double
-                if shower1 {
-                    let peak = 1.0 - abs(Double(h - (6 + spec.rainShift))) * 0.28
-                    precip = max(0, peak * 2.6 * spec.rainFactor)
-                } else if shower2 {
-                    let peak = 1.0 - abs(Double(h - (30 + spec.rainShift))) * 0.25
-                    precip = max(0, peak * 1.8 * spec.rainFactor)
+                if isStressScenario {
+                    // Cold front starts at −14.2° to −9.2° at h=0, warming steadily across zero to +8° over 48h
+                    // so negative-only ranges ("−14° to −9°") and zero-crossing ranges ("−4° to 6°") both appear.
+                    let thawProgress = min(Double(h) / 48.0, 1.0)
+                    let baseCurve = -11.9 + 17.5 * thawProgress + sin(Double(h) / 24.0 * 2.0 * .pi + spec.phaseShift) * 2.8
+                    let spreadBoost = (h >= 14 && h <= 30) ? 1.25 : 1.0
+                    temp = baseCurve + spec.tempBias * spreadBoost
+                    wind = (h >= 12 && h <= 20)
+                        ? max(1.8, 3.2 + spec.windBias * 0.5)
+                        : max(2.4, 7.6 + sin(Double(h) / 10.0 + spec.phaseShift) * 2.8 + spec.windBias)
+                    // Imminent rain/sleet approaching at h=1..4 across 6/7 models (triggers Rain Approaching nowcast!)
+                    let approaching = (h >= 1 && h <= 4 && spec.rainFactor > 0)
+                    let secondPulse = (h >= 24 && h <= 28 && spec.rainFactor > 0)
+                    if approaching {
+                        let peak = 1.0 - abs(Double(h - 2)) * 0.25
+                        precip = max(0, peak * 2.4 * spec.rainFactor)
+                    } else if secondPulse {
+                        let peak = 1.0 - abs(Double(h - 26)) * 0.25
+                        precip = max(0, peak * 1.9 * spec.rainFactor)
+                    } else {
+                        precip = 0
+                    }
                 } else {
-                    precip = 0
+                    let divergence = (h >= 12 && h <= 36) ? (spec.tempBias * 1.45) : spec.tempBias
+                    temp = baseTemp + dayWave * 5.2 + synoptic + divergence
+                    wind = max(1.2, 4.1 + sin(Double(h) / 14.0 + spec.phaseShift) * 2.4 + spec.windBias)
+
+                    // Afternoon passing shower around hours 5–9 and a second pulse around hours 28–33.
+                    let shower1 = (h >= 5 + spec.rainShift && h <= 8 + spec.rainShift)
+                    let shower2 = (h >= 28 + spec.rainShift && h <= 32 + spec.rainShift)
+                    if shower1 {
+                        let peak = 1.0 - abs(Double(h - (6 + spec.rainShift))) * 0.28
+                        precip = max(0, peak * 2.6 * spec.rainFactor)
+                    } else if shower2 {
+                        let peak = 1.0 - abs(Double(h - (30 + spec.rainShift))) * 0.25
+                        precip = max(0, peak * 1.8 * spec.rainFactor)
+                    } else {
+                        precip = 0
+                    }
                 }
-                let baseCloud: Double = (shower1 || shower2) ? 84.0 : 34.0
+                let gust = wind * 1.55 + 1.4
+                let baseCloud: Double = precip > 0.1 ? 84.0 : 34.0
                 let clouds = min(100.0, max(8.0, baseCloud + cos(Double(h) / 9.0 + spec.phaseShift) * 22.0))
                 let pressure = 1018.5 - Double(min(h, 24)) * 0.26 + sin(Double(h) / 18.0) * 1.8 + spec.tempBias * 0.4
                 let rainHum: Double = precip > 0.1 ? 26.0 : 0.0
                 let humidity = min(96.0, max(28.0, 56.0 + rainHum - dayWave * 14.0))
                 let dewPoint = temp - ((100.0 - humidity) / 5.0)
                 let uv = max(0.0, dayWave * 6.8 * (1.0 - clouds / 150.0))
-                let code: Int = precip >= 1.5 ? 63 : (precip >= 0.2 ? 61 : (clouds > 70 ? 3 : (clouds > 35 ? 2 : 1)))
-                let apparent = temp - (wind > 5.0 ? 1.1 : 0.3)
+                let code: Int = {
+                    if isStressScenario && precip >= 0.2 && h <= 3 { return 66 } // freezing rain
+                    return precip >= 1.5 ? 63 : (precip >= 0.2 ? 61 : (clouds > 70 ? 3 : (clouds > 35 ? 2 : 1)))
+                }()
+                let apparent = temp - (isStressScenario ? 3.2 : (wind > 5.0 ? 1.1 : 0.3))
                 let windDir = (235.0 + Double(h) * 2.5).truncatingRemainder(dividingBy: 360.0)
                 let precipProb: Double = precip > 0.1 ? min(95.0, 45.0 + precip * 18.0) : max(5.0, clouds * 0.15)
 
@@ -1674,6 +1742,26 @@ final class IOSWeatherStore: ObservableObject {
             let fc = ModelForecast(modelID: spec.model.id, fetchedAt: now, points: points)
             seededForecasts[spec.model.id] = fc
             seededStatuses[spec.model.id] = .loaded(fetchedAt: now, isStale: false)
+        }
+
+        if isStressScenario {
+            officialWarnings = [
+                WeatherAdvisory(
+                    id: "demo:aemet:cold",
+                    kind: .extremeCold,
+                    severity: .severe,
+                    title: "Extreme cold & black ice",
+                    summary: "Temps \(formatter.rangeText(min: -14, max: -9, metric: .temperature)) overnight with wind chill near \(formatter.temperature(-15))",
+                    description: "AEMET orange cold-wave warning for Comunidad de Madrid.",
+                    source: "AEMET",
+                    onset: now,
+                    expires: now.addingTimeInterval(14 * secondsPerHour),
+                    peakHourIndex: 0,
+                    isOfficial: true
+                ),
+            ]
+        } else {
+            officialWarnings = []
         }
 
         forecasts = seededForecasts
@@ -1715,6 +1803,10 @@ final class IOSWeatherStore: ObservableObject {
         rebuild()
         if let expandIdx = demoExpandDayIndex, days.indices.contains(expandIdx) {
             expandedDayIndex = expandIdx
+        }
+        if let scrubIdx = demoScrubHour, let comp = activeChartComparison {
+            let maxIdx = max(min(comp.grid.size, comp.consensus.count) - 1, 0)
+            scrubber.scrubbedHour = min(max(scrubIdx, 0), maxIdx)
         }
     }
 

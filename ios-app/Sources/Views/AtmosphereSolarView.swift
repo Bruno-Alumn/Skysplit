@@ -14,11 +14,11 @@ struct AtmosphereSolarView: View {
     @ObservedObject private var scrubber: IOSScrubber
 
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.layoutDirection) private var layoutDirection
 
-    @State private var showPressureChart = false
+    @State private var showPressureChart: Bool
     @State private var containerWidth: CGFloat = 0
     @State private var solarArcWidth: CGFloat = 0
     @State private var pressureChartWidth: CGFloat = 0
@@ -32,6 +32,7 @@ struct AtmosphereSolarView: View {
     init(store: IOSWeatherStore) {
         self.store = store
         self._scrubber = ObservedObject(wrappedValue: store.scrubber)
+        self._showPressureChart = State(initialValue: store.demoExpandPressure)
     }
 
     private var gridColumnCount: Int {
@@ -115,6 +116,7 @@ struct AtmosphereSolarView: View {
                     airQualitySection(aq)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .id("solar")
             } else {
                 if let solar = activeSolar {
                     HairlineDivider()
@@ -143,7 +145,7 @@ struct AtmosphereSolarView: View {
 
     @ViewBuilder
     private func scrubbedTimestampChip(_ date: Date) -> some View {
-        let accent = IOSTheme.accent(scheme)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let fillOpacity: Double = contrast == .increased
             ? (scheme == .dark ? 0.24 : 0.16)
             : (scheme == .dark ? 0.18 : 0.12)
@@ -155,6 +157,8 @@ struct AtmosphereSolarView: View {
                 Text(store.timeLabels.dayTime(date))
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
                 Image(systemName: "xmark")
                     .font(.caption2.weight(.bold))
                     .imageScale(.small)
@@ -170,8 +174,8 @@ struct AtmosphereSolarView: View {
             .overlay(
                 Capsule()
                     .strokeBorder(
-                        contrast == .increased ? accent.opacity(0.90) : Color.clear,
-                        lineWidth: 1.2
+                        contrast == .increased ? accent.opacity(0.92) : Color.clear,
+                        lineWidth: 1.25
                     )
             )
             .frame(minWidth: 44, minHeight: 44)
@@ -191,10 +195,12 @@ struct AtmosphereSolarView: View {
         isInspecting: Bool,
         hourDate: Date?
     ) -> some View {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let accent = IOSTheme.accent(scheme, contrast: contrast)
         let cols = Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .topLeading), count: gridColumnCount)
         let titleView = Text("Atmosphere")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
@@ -263,7 +269,7 @@ struct AtmosphereSolarView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         let pressureTitle = Text("Pressure")
                             .font(.caption.weight(.medium))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(secondaryInk)
                             .lineLimit(1)
                         let pressureAction = Group {
                             if hasPressureHistory {
@@ -276,7 +282,7 @@ struct AtmosphereSolarView: View {
                                         .imageScale(.small)
                                         .accessibilityHidden(true)
                                 }
-                                .foregroundStyle(IOSTheme.accent(scheme))
+                                .foregroundStyle(accent)
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                             }
@@ -305,7 +311,7 @@ struct AtmosphereSolarView: View {
                         if let trend = pressureTrend {
                             Text("\(trend.direction.label) \(store.formatter.pressureDelta(trend.deltaHpa, includeUnit: true))")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(secondaryInk)
                                 .monospacedDigit()
                                 .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                                 .minimumScaleFactor(0.85)
@@ -333,6 +339,7 @@ struct AtmosphereSolarView: View {
                     activeHour: activeHour,
                     isInspecting: isInspecting
                 )
+                .id("pressure")
             }
         }
     }
@@ -354,10 +361,11 @@ struct AtmosphereSolarView: View {
         subtitle: String?,
         accessibilityLabelOverride: String? = nil
     ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        return VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
             Text(value)
                 .font(.headline.weight(.semibold))
                 .monospacedDigit()
@@ -368,7 +376,7 @@ struct AtmosphereSolarView: View {
             if let subtitle {
                 Text(subtitle)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .lineLimit(dynamicTypeSize >= .xxLarge ? nil : 1)
                     .minimumScaleFactor(0.85)
                     .fixedSize(horizontal: false, vertical: true)
@@ -391,7 +399,8 @@ struct AtmosphereSolarView: View {
         let maxP = safeMax + 1
         let span = max(maxP - minP, 1)
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
-        let accentColor = IOSTheme.accent(scheme)
+        let accentColor = IOSTheme.accent(scheme, contrast: contrast)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let isRTL = layoutDirection == .rightToLeft
         let activePoint = validPoints.first(where: { $0.hourIndex == activeHour })
             ?? validPoints.min(by: { abs($0.hourIndex - activeHour) < abs($1.hourIndex - activeHour) })
@@ -399,7 +408,7 @@ struct AtmosphereSolarView: View {
         let titleString = store.selectedDayIndex == nil ? "48h Barometric Pressure" : "Barometric Pressure"
         let chartTitle = Text(titleString)
             .font(.caption.weight(.medium))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
         let trailingReadout: Text = {
             if isInspecting, let pt = activePoint {
                 return Text("\(store.formatter.pressure(pt.medianHpa)) · \(store.timeLabels.dayTime(pt.time))")
@@ -410,7 +419,7 @@ struct AtmosphereSolarView: View {
             return Text("Net \(store.formatter.pressureDelta(history.netChangeHpa, includeUnit: true))")
                 .font(.caption.weight(.medium))
                 .monospacedDigit()
-                .foregroundStyle(history.hasRapidDrop ? IOSTheme.warning(scheme) : .secondary)
+                .foregroundStyle(history.hasRapidDrop ? IOSTheme.warning(scheme, contrast: contrast) : secondaryInk)
         }()
 
         let accessibilitySummary: String = {
@@ -441,7 +450,7 @@ struct AtmosphereSolarView: View {
             Canvas { context, size in
                 let pts = history.points
                 let padX: CGFloat = 6
-                let padY: CGFloat = 8
+                let padY: CGFloat = 9
                 let plotW = max(size.width - padX * 2, 1)
                 let plotH = max(size.height - padY * 2, 1)
                 guard size.width > 16, size.height > 18, !validPoints.isEmpty else { return }
@@ -544,15 +553,19 @@ struct AtmosphereSolarView: View {
                 // Active / scrubbed hour vertical hairline + haloed white active marker dot
                 if isInspecting, let pt = activePoint {
                     let ax = x(forHour: pt.hourIndex)
-                    let ay = y(pt.medianHpa)
+                    let ay = min(max(y(pt.medianHpa), 8), size.height - 8)
                     var guide = Path()
-                    guide.move(to: CGPoint(x: ax, y: max(padY - 4, 2)))
-                    guide.addLine(to: CGPoint(x: ax, y: min(size.height - padY + 4, size.height - 2)))
-                    context.stroke(guide, with: .color(accentColor.opacity(0.75)), lineWidth: 1.1)
+                    guide.move(to: CGPoint(x: ax, y: max(padY - 5, 2)))
+                    guide.addLine(to: CGPoint(x: ax, y: min(size.height - padY + 5, size.height - 2)))
+                    context.stroke(
+                        guide,
+                        with: .color(accentColor.opacity(contrast == .increased ? 0.95 : 0.78)),
+                        lineWidth: contrast == .increased ? 1.5 : 1.15
+                    )
 
                     context.fill(
                         Path(ellipseIn: CGRect(x: ax - 7, y: ay - 7, width: 14, height: 14)),
-                        with: .color(accentColor.opacity(scheme == .dark ? 0.28 : 0.22))
+                        with: .color(accentColor.opacity(scheme == .dark ? 0.30 : 0.22))
                     )
                     context.fill(
                         Path(ellipseIn: CGRect(x: ax - 5, y: ay - 5, width: 10, height: 10)),
@@ -659,7 +672,11 @@ struct AtmosphereSolarView: View {
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(IOSTheme.elevated(scheme))
+                .fill(IOSTheme.elevated(scheme, contrast: contrast))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(IOSTheme.controlBorder(scheme, contrast: contrast), lineWidth: 1)
         )
     }
 
@@ -706,9 +723,10 @@ struct AtmosphereSolarView: View {
         hourDate: Date?
     ) -> some View {
         let isRTL = layoutDirection == .rightToLeft
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let titleView = Text("Daylight & Moon")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
@@ -733,7 +751,7 @@ struct AtmosphereSolarView: View {
                     Text(statusText)
                         .font(.caption.weight(.medium))
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(secondaryInk)
                 )
             }
             return AnyView(EmptyView())
@@ -759,12 +777,12 @@ struct AtmosphereSolarView: View {
         let moonBadge = HStack(alignment: .firstTextBaseline, spacing: 5) {
             Image(systemName: moonSymbol(moon.kind))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
                 .accessibilityHidden(true)
             Text("\(moon.kind.label) · \(moon.illuminationPct)%")
                 .font(.caption)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(secondaryInk)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .ignore)
@@ -926,7 +944,7 @@ struct AtmosphereSolarView: View {
             if !footerParts.isEmpty {
                 Text(footerParts.joined(separator: " · "))
                     .font(.caption.weight(solar.activeLightPhase == .goldenHour ? .semibold : .regular))
-                    .foregroundStyle(solar.activeLightPhase == .goldenHour ? .primary : .secondary)
+                    .foregroundStyle(solar.activeLightPhase == .goldenHour ? Color.primary : secondaryInk)
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1040,8 +1058,17 @@ struct AtmosphereSolarView: View {
     ) -> some View {
         let horizonColor = IOSTheme.hairline(scheme, contrast: contrast)
         let sunColor = Color(hex: scheme == .dark ? 0xF5BE41 : 0xD9820B)
-        let nightArcColor = Color.secondary.opacity(scheme == .dark ? 0.34 : 0.28)
-        let accentColor = IOSTheme.accent(scheme)
+        let nightArcColor: Color = {
+            if contrast == .increased {
+                return scheme == .dark ? Color.white.opacity(0.46) : Color.black.opacity(0.42)
+            }
+            return Color.secondary.opacity(scheme == .dark ? 0.34 : 0.28)
+        }()
+        let accentColor = IOSTheme.accent(scheme, contrast: contrast)
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let guideColor = accentColor.opacity(contrast == .increased ? 0.95 : 0.78)
+        let guideWidth: CGFloat = contrast == .increased ? 1.5 : 1.15
+        let horizonWidth: CGFloat = contrast == .increased ? 1.1 : 0.75
 
         return Canvas { context, size in
             guard size.width > 16, size.height > 18 else { return }
@@ -1080,7 +1107,7 @@ struct AtmosphereSolarView: View {
                 var horizon = Path()
                 horizon.move(to: CGPoint(x: padX, y: horizonY))
                 horizon.addLine(to: CGPoint(x: size.width - padX, y: horizonY))
-                context.stroke(horizon, with: .color(horizonColor), lineWidth: 0.75)
+                context.stroke(horizon, with: .color(horizonColor), lineWidth: horizonWidth)
 
                 // Daylight area fill + Day/Night arc curves
                 var dayArc = Path()
@@ -1164,13 +1191,16 @@ struct AtmosphereSolarView: View {
                     var guide = Path()
                     guide.move(to: CGPoint(x: sx, y: max(padTop - 4, 2)))
                     guide.addLine(to: CGPoint(x: sx, y: min(size.height - padBottom + 4, size.height - 2)))
-                    context.stroke(guide, with: .color(accentColor.opacity(0.75)), lineWidth: 1.1)
+                    context.stroke(guide, with: .color(guideColor), lineWidth: guideWidth)
                 }
 
-                if solar.isDaylight {
+                let activeDotColor: Color = solar.isDaylight
+                    ? sunColor
+                    : (isInspecting ? accentColor : secondaryInk)
+                if solar.isDaylight || isInspecting {
                     context.fill(
                         Path(ellipseIn: CGRect(x: sx - 8, y: sy - 8, width: 16, height: 16)),
-                        with: .color(sunColor.opacity(scheme == .dark ? 0.28 : 0.22))
+                        with: .color(activeDotColor.opacity(scheme == .dark ? 0.28 : 0.22))
                     )
                 }
                 context.fill(
@@ -1179,7 +1209,7 @@ struct AtmosphereSolarView: View {
                 )
                 context.fill(
                     Path(ellipseIn: CGRect(x: sx - 4, y: sy - 4, width: 8, height: 8)),
-                    with: .color(solar.isDaylight ? sunColor : .secondary)
+                    with: .color(activeDotColor)
                 )
             } else {
                 // Fallback cosine curve if elevation curve is unavailable
@@ -1188,7 +1218,7 @@ struct AtmosphereSolarView: View {
                 var horizon = Path()
                 horizon.move(to: CGPoint(x: padX, y: horizonY))
                 horizon.addLine(to: CGPoint(x: size.width - padX, y: horizonY))
-                context.stroke(horizon, with: .color(horizonColor), lineWidth: 0.75)
+                context.stroke(horizon, with: .color(horizonColor), lineWidth: horizonWidth)
 
                 let steps = 72
                 var dayArc = Path()
@@ -1225,10 +1255,13 @@ struct AtmosphereSolarView: View {
                     var guide = Path()
                     guide.move(to: CGPoint(x: sx, y: 2))
                     guide.addLine(to: CGPoint(x: sx, y: size.height - 2))
-                    context.stroke(guide, with: .color(accentColor.opacity(0.75)), lineWidth: 1.1)
+                    context.stroke(guide, with: .color(guideColor), lineWidth: guideWidth)
                 }
+                let activeDotColor: Color = solar.isDaylight
+                    ? sunColor
+                    : (isInspecting ? accentColor : secondaryInk)
                 context.fill(Path(ellipseIn: CGRect(x: sx - 5.5, y: sy - 5.5, width: 11, height: 11)), with: .color(IOSTheme.canvasHalo(scheme)))
-                context.fill(Path(ellipseIn: CGRect(x: sx - 4, y: sy - 4, width: 8, height: 8)), with: .color(solar.isDaylight ? sunColor : .secondary))
+                context.fill(Path(ellipseIn: CGRect(x: sx - 4, y: sy - 4, width: 8, height: 8)), with: .color(activeDotColor))
             }
         }
         .environment(\.layoutDirection, .leftToRight)
@@ -1253,10 +1286,11 @@ struct AtmosphereSolarView: View {
         let scale = point.resolvedScale(preferring: store.aqiScale)
         let aqi = point.aqiValue(for: scale)
         let pollen = point.pollenSummary
+        let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
 
         let titleView = Text("Air Quality")
             .font(.footnote.weight(.semibold))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(secondaryInk)
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
@@ -1293,7 +1327,7 @@ struct AtmosphereSolarView: View {
             if pollen.isAvailable, let dominant = pollen.dominantType {
                 Text("\(dominant) pollen · \(pollen.level.label)")
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(secondaryInk)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -1370,7 +1404,7 @@ struct AtmosphereSolarView: View {
         VStack(alignment: .leading, spacing: 1) {
             Text(label)
                 .font(.caption2.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
             Text(value)
                 .font(.footnote.weight(.medium))
                 .monospacedDigit()

@@ -188,8 +188,8 @@ struct ModelsView: View {
             }
             .padding(.horizontal, 2)
             .padding(.top, 2)
-            .padding(.bottom, 4)
-            .frame(minHeight: 32, alignment: .leading)
+            .padding(.bottom, 2)
+            .frame(minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -270,7 +270,7 @@ struct ModelsView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 // Condition + Today H / L (single line when it fits, clean 2-line break at large Dynamic Type)
-                let conditionLead = HStack(spacing: 6) {
+                let conditionLeadSingleLine = HStack(spacing: 6) {
                     Image(systemName: summary.symbolName)
                         .symbolRenderingMode(.hierarchical)
                         .font(.body)
@@ -281,32 +281,47 @@ struct ModelsView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                 }
+                let conditionLeadWrapped = HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Image(systemName: summary.symbolName)
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.body)
+                        .foregroundStyle(.primary)
+                        .accessibilityHidden(true)
+                    Text(condition)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if let hi = todayHigh, let lo = todayLow, hi.isFinite, lo.isFinite {
                     let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-                    let hlText = Text("H \(store.formatter.temperature(hi))  L \(store.formatter.temperature(lo))")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(secondaryInk)
-                        .lineLimit(1)
+                    let hlString = "H \(store.formatter.temperature(hi))  L \(store.formatter.temperature(lo))"
 
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 6) {
-                            conditionLead
+                            conditionLeadSingleLine
                             Text("·")
                                 .foregroundStyle(secondaryInk)
                                 .accessibilityHidden(true)
-                            hlText
+                            Text(hlString)
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(secondaryInk)
+                                .lineLimit(1)
                         }
                         .fixedSize(horizontal: true, vertical: false)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            conditionLead
-                            hlText
+                            conditionLeadWrapped
+                            Text(hlString)
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(secondaryInk)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 } else {
-                    conditionLead
+                    conditionLeadWrapped
                 }
 
                 // Agreement + model spread & count
@@ -317,13 +332,13 @@ struct ModelsView: View {
                     Text("\(nowcast.intensityTier.label) rain \(countdown) · \(nowcast.rainyModels)/\(nowcast.totalModels) models")
                         .font(.footnote.weight(.medium))
                         .monospacedDigit()
-                        .foregroundStyle(IOSTheme.rain(scheme))
+                        .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
                         .fixedSize(horizontal: false, vertical: true)
                 } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
                     Text(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in next 12h")
                         .font(.footnote)
                         .monospacedDigit()
-                        .foregroundStyle(IOSTheme.rain(scheme))
+                        .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -344,30 +359,24 @@ struct ModelsView: View {
         let confView = Group {
             if let conf = summary.confidence {
                 let confColor = IOSTheme.color(for: conf, scheme: scheme)
-                HStack(spacing: 5) {
+                let dotSize: CGFloat = dynamicTypeSize.isAccessibilitySize
+                    ? (contrast == .increased ? 10 : 9)
+                    : (contrast == .increased ? 7.5 : 6.5)
+                HStack(alignment: .center, spacing: dynamicTypeSize.isAccessibilitySize ? 7 : 5) {
                     Circle()
                         .fill(confColor)
-                        .frame(width: 6.5, height: 6.5)
+                        .frame(width: dotSize, height: dotSize)
                         .accessibilityHidden(true)
                     Text("\(conf.label) agreement")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(confColor)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, contrast == .increased ? 8 : 0)
-                .padding(.vertical, contrast == .increased ? 2 : 0)
-                .background(
-                    Capsule()
-                        .fill(contrast == .increased ? confColor.opacity(scheme == .dark ? 0.16 : 0.10) : Color.clear)
-                )
-                .overlay(
-                    Capsule()
-                        .strokeBorder(contrast == .increased ? confColor : Color.clear, lineWidth: 1)
-                )
             }
         }
 
         if let temp = summary.temperature, temp.count >= 2 {
-            let rangeText = "\(store.formatter.temperature(temp.min))–\(store.formatter.temperature(temp.max))"
+            let rangeText = store.formatter.rangeText(min: temp.min, max: temp.max, metric: .temperature)
             let countText = "\(temp.count) models"
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
@@ -395,6 +404,7 @@ struct ModelsView: View {
                         .font(.footnote.weight(.medium))
                         .monospacedDigit()
                         .foregroundStyle(secondaryInk)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         } else {
@@ -404,6 +414,7 @@ struct ModelsView: View {
                     Text("Weighted by local accuracy")
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(accent)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -498,14 +509,16 @@ struct ModelsView: View {
 
     private func biggestSplitRow(split: PeakDivergence, high: WeatherModel, low: WeatherModel) -> some View {
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
+        let isAX = dynamicTypeSize.isAccessibilitySize
         return Button {
             store.scrubber.scrubbedHour = split.index
         } label: {
-            HStack(spacing: 10) {
+            HStack(alignment: isAX ? .top : .center, spacing: 10) {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(IOSTheme.warning(scheme))
+                    .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
                     .frame(width: 20)
+                    .padding(.top, isAX ? 2 : 0)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Biggest split · \(store.timeLabels.dayTime(split.time))")
@@ -523,6 +536,7 @@ struct ModelsView: View {
                 Image(systemName: "scope")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(secondaryInk)
+                    .padding(.top, isAX ? 2 : 0)
                     .accessibilityHidden(true)
             }
             .padding(.vertical, 10)
@@ -635,49 +649,60 @@ struct ModelsView: View {
     // MARK: - Severe Advisory Strip
 
     private func advisoryBanner(_ advisory: WeatherAdvisory) -> some View {
-        let tint = IOSTheme.severityColor(advisory.severity, scheme: scheme)
+        let tint = IOSTheme.severityColor(advisory.severity, scheme: scheme, contrast: contrast)
         let extraCount = max(store.advisories.count - 1, 0)
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .font(.subheadline)
-                .foregroundStyle(tint)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("\(advisory.isOfficial ? advisory.source : advisory.severity.label) · \(advisory.title)")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(tint)
+        let headerSuffix = extraCount > 0 ? " · +\(extraCount)" : ""
+        let headerText = "\(advisory.isOfficial ? advisory.source : advisory.severity.label) · \(advisory.title)\(headerSuffix)"
+
+        return Group {
+            if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 4) {
+                    (
+                        Text(Image(systemName: "exclamationmark.triangle.fill"))
+                            + Text(" ")
+                            + Text(headerText)
+                    )
+                    .font(.subheadline.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(tint)
+                    .fixedSize(horizontal: false, vertical: true)
+                    Text(advisory.summary)
+                        .font(.footnote)
+                        .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
-                    if extraCount > 0 {
-                        Text("+\(extraCount)")
-                            .font(.caption2.weight(.semibold))
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(tint)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(headerText)
+                            .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(tint)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 1.5)
-                            .background(Capsule().fill(tint.opacity(scheme == .dark ? 0.22 : 0.14)))
-                            .overlay(
-                                Capsule()
-                                    .strokeBorder(contrast == .increased ? tint : Color.clear, lineWidth: 1)
-                            )
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(advisory.summary)
+                            .font(.footnote)
+                            .foregroundStyle(.primary)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Spacer(minLength: 0)
                 }
-                Text(advisory.summary)
-                    .font(.footnote)
-                    .foregroundStyle(.primary)
-                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 3)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 0)
         }
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(tint.opacity(scheme == .dark ? 0.14 : 0.09))
+                .fill(tint.opacity(scheme == .dark ? (contrast == .increased ? 0.18 : 0.14) : (contrast == .increased ? 0.11 : 0.08)))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(tint.opacity(contrast == .increased ? 0.6 : 0.35), lineWidth: contrast == .increased ? 1 : 0.75)
+                .strokeBorder(tint.opacity(contrast == .increased ? 0.78 : 0.35), lineWidth: contrast == .increased ? 1.25 : 0.75)
         )
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(ChartLayout.severeAdvisorySummary(advisories: store.advisories, timeLabels: store.timeLabels))
@@ -832,8 +857,8 @@ private struct ModelChipsBar: View {
         let hasFocus = scrubber.focusedModelID != nil
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         WrappingFlowLayout(
-            horizontalSpacing: contrast == .increased ? 8 : 12,
-            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? 2 : (contrast == .increased ? -4 : -10)
+            horizontalSpacing: 12,
+            verticalSpacing: dynamicTypeSize.isAccessibilitySize ? 0 : -10
         ) {
             ForEach(store.applicableModels) { model in
                 let isEnabled = store.isModelEnabled(model.id)
@@ -860,7 +885,7 @@ private struct ModelChipsBar: View {
                         Circle()
                             .strokeBorder(model.color(scheme), lineWidth: 1.5)
                             .background(Circle().fill(model.color(scheme).opacity(isEnabled ? 1 : 0)))
-                            .frame(width: 6.5, height: 6.5)
+                            .frame(width: contrast == .increased ? 7.5 : 6.5, height: contrast == .increased ? 7.5 : 6.5)
                             .accessibilityHidden(true)
                         Text(model.shortName)
                             .font(.caption.weight(isFocused ? .semibold : .medium))
@@ -880,30 +905,30 @@ private struct ModelChipsBar: View {
                         } else if case .failed(.invalidKey) = status {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 9.5, weight: .medium))
-                                .foregroundStyle(IOSTheme.warning(scheme))
+                                .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
                                 .accessibilityHidden(true)
                         } else if case .loading = status {
                             ProgressView()
                                 .controlSize(.mini)
                         }
                     }
-                    .padding(.horizontal, isFocused ? 8 : (contrast == .increased ? 7 : 2))
+                    .padding(.horizontal, isFocused ? 8 : 2)
                     .padding(.vertical, 4)
                     .background(
                         Capsule()
                             .fill(
                                 isFocused
-                                    ? model.color(scheme).opacity(scheme == .dark ? 0.22 : 0.14)
-                                    : (contrast == .increased ? IOSTheme.subtleFill(scheme, contrast: contrast) : Color.clear)
+                                    ? model.color(scheme).opacity(scheme == .dark ? 0.24 : 0.14)
+                                    : Color.clear
                             )
                     )
                     .overlay(
                         Capsule()
                             .strokeBorder(
                                 isFocused
-                                    ? model.color(scheme).opacity(contrast == .increased ? 0.92 : (scheme == .dark ? 0.50 : 0.35))
-                                    : IOSTheme.controlBorder(scheme, contrast: contrast),
-                                lineWidth: isFocused ? (contrast == .increased ? 1.25 : 0.75) : (contrast == .increased ? 1 : 0)
+                                    ? model.color(scheme).opacity(contrast == .increased ? 0.95 : (scheme == .dark ? 0.50 : 0.35))
+                                    : Color.clear,
+                                lineWidth: isFocused ? (contrast == .increased ? 1.25 : 0.75) : 0
                             )
                     )
                     .frame(minHeight: 44)

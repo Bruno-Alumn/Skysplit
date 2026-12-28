@@ -92,6 +92,15 @@ enum IOSTheme {
         return scheme == .dark ? Color(hex: 0xCDD3DC) : Color(hex: 0x363C45)
     }
 
+    /// Crisp contrast-aware ink for the pinned iPad sidebar footer (`Tailscale Sync · N peers` + icon)
+    /// so Dark and Increase Contrast modes remain unmistakably legible on elevated sidebar chrome.
+    static func sidebarFooterInk(_ scheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        if contrast == .increased {
+            return scheme == .dark ? Color(hex: 0xDCE2EB) : Color(hex: 0x242A33)
+        }
+        return scheme == .dark ? Color(hex: 0xB4BCC8) : Color(hex: 0x4B525E)
+    }
+
     static func accent(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
         if contrast == .increased {
             return scheme == .dark ? Color(hex: 0x6EBCFF) : Color(hex: 0x0B46BA)
@@ -126,19 +135,32 @@ enum IOSTheme {
         )
     }
 
-    static func rain(_ scheme: ColorScheme) -> Color {
-        Color(hex: scheme == .dark ? 0x52A8FF : 0x1C64D1)
+    static func rain(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            return Color(hex: scheme == .dark ? 0x6EBCFF : 0x1149A8)
+        }
+        return Color(hex: scheme == .dark ? 0x52A8FF : 0x1C64D1)
     }
 
     static func snow(_ scheme: ColorScheme) -> Color {
         Color(hex: scheme == .dark ? 0xB8DCFF : 0x2563A8)
     }
 
-    static func warning(_ scheme: ColorScheme) -> Color {
-        color(for: .medium, scheme: scheme)
+    static func warning(_ scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            return Color(hex: scheme == .dark ? 0xF7C95E : 0x7D4F00)
+        }
+        return color(for: .medium, scheme: scheme)
     }
 
-    static func severityColor(_ severity: WeatherAdvisorySeverity, scheme: ColorScheme) -> Color {
+    static func severityColor(_ severity: WeatherAdvisorySeverity, scheme: ColorScheme, contrast: ColorSchemeContrast = .standard) -> Color {
+        if contrast == .increased {
+            switch severity {
+            case .extreme: return Color(hex: scheme == .dark ? 0xFF8A80 : 0xB31919)
+            case .severe: return Color(hex: scheme == .dark ? 0xFFB066 : 0x9A4200)
+            case .moderate: return warning(scheme, contrast: contrast)
+            }
+        }
         switch severity {
         case .extreme: return color(for: .low, scheme: scheme)
         case .severe: return Color(hex: scheme == .dark ? 0xFF9F43 : 0xC95B00)
@@ -311,12 +333,18 @@ extension UnitFormatter {
         }
     }
 
-    /// Formatted spread range with consistent units (e.g. `"16°–20°"`, `"12–19 km/h"`, `"0–2.4 mm"`, `"25%–70%"`).
-    func rangeText(min lo: Double, max hi: Double, metric: Metric) -> String {
+    /// Formatted spread range with consistent units.
+    /// Renders `"−14° to −9°"` / `"−4° to 6°"` whenever either formatted temperature bound is negative
+    /// (eliminating double-minus `"−14°–−9°"`), keeping compact `"16°–20°"` when both are non-negative.
+    func rangeText(min lo: Double, max hi: Double, metric: Metric, temperatureDecimals: Int = 0) -> String {
         guard lo.isFinite, hi.isFinite else { return "–" }
         switch metric {
         case .temperature:
-            return "\(temperature(lo))–\(temperature(hi))"
+            let loText = temperature(lo, decimals: temperatureDecimals)
+            let hiText = temperature(hi, decimals: temperatureDecimals)
+            let hasNegative = loText.hasPrefix("−") || loText.hasPrefix("-")
+                || hiText.hasPrefix("−") || hiText.hasPrefix("-")
+            return hasNegative ? "\(loText) to \(hiText)" : "\(loText)–\(hiText)"
         case .wind:
             return "\(compact(lo, metric: .wind))–\(compact(hi, metric: .wind)) \(wind.symbol)"
         case .rain:
