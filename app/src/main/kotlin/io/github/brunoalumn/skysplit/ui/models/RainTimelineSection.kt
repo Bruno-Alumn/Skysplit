@@ -215,8 +215,8 @@ fun RainTimelineSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -242,9 +242,10 @@ fun RainTimelineSection(
                     val label = "${formatClockTime(h.epochMillis, comparison.city.timeZoneId, use24Hour)} · ${h.rainyModelCount}/${h.rainReportingModelCount} rain"
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
-                        maxLines = 1,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -365,8 +366,13 @@ private fun PrecipitationTotalsSplitBar(
             )
             Text(
                 text = if (rangeText != null) "$totalText $rangeText" else totalText,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 
@@ -446,7 +452,7 @@ private fun PrecipitationTotalsSplitBar(
                     )
                     Text(
                         text = rainText,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
                     )
                 }
@@ -464,7 +470,7 @@ private fun PrecipitationTotalsSplitBar(
                     )
                     Text(
                         text = snowText,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
                     )
                 }
@@ -550,10 +556,14 @@ private fun RainStripsBlock(
     val currentIsRtl by rememberUpdatedState(isRtl)
     val currentOnSelect by rememberUpdatedState(onSelectHour)
 
-    val axisStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
+    val axisStyle = MaterialTheme.typography.labelSmall.copy(
+        color = colors.softInk,
+        fontFeatureSettings = "tnum",
+    )
     val dayAxisStyle = MaterialTheme.typography.labelSmall.copy(
         fontWeight = FontWeight.SemiBold,
         color = colors.ink,
+        fontFeatureSettings = "tnum",
     )
     val axisHeightDp = remember(axisStyle, density) {
         with(density) { (textMeasurer.measure("Now", axisStyle).size.height + 6).toDp() }
@@ -727,7 +737,7 @@ private fun RainStripsBlock(
             ) {
                 if (size.width <= 1f || size.height <= 1f) return@Canvas
                 val colW = size.width / hourCount
-                val gapPx = 4.dp.toPx()
+                val gapPx = 6.dp.toPx()
                 var lastDrawnEdge = if (isRtl) Float.POSITIVE_INFINITY else Float.NEGATIVE_INFINITY
                 for (i in 0 until hourCount) {
                     val measured = measuredAxisLabels[i] ?: continue

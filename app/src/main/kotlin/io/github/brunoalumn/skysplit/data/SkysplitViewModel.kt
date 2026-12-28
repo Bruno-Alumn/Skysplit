@@ -1230,7 +1230,26 @@ class SkysplitViewModel(
         if (!BuildConfig.DEBUG) return
         config.themeMode?.let(::setThemeMode)
 
-        if (config.cityPreset.equals("madrid", ignoreCase = true)) {
+        if (config.cityPreset.equals("stress", ignoreCase = true)) {
+            citySwitchJob?.cancel()
+            forecastRefreshJob?.cancel()
+            missingModelsJob?.cancel()
+            recomputeJob?.cancel()
+            val stressComp = DebugDemoSeeding.buildStressComparison(System.currentTimeMillis())
+            val stressCity = stressComp.city
+            _uiState.update { state ->
+                state.copy(
+                    activeCity = stressCity,
+                    savedCities = (listOf(stressCity) + state.savedCities).distinctBy { it.id },
+                    isUsingCurrentLocation = false,
+                    comparisonData = stressComp,
+                    isRefreshing = false,
+                    errorMessage = null,
+                    selectedDayIndex = 0,
+                    selectedHourIndex = null,
+                )
+            }
+        } else if (config.cityPreset.equals("madrid", ignoreCase = true)) {
             val madrid = DebugDemoSeeding.MADRID
             val demoSaved = listOf(madrid, DebugDemoSeeding.LONDON, DebugDemoSeeding.TOKYO)
             val mergedSaved = (demoSaved + _uiState.value.savedCities).distinctBy { it.id }
@@ -1382,6 +1401,25 @@ class SkysplitViewModel(
                         comparison = comp,
                         metric = state.selectedMetric,
                         selectedDayIndex = state.selectedDayIndex,
+                        settings = state.settings,
+                        isDark = dark,
+                        use24Hour = true,
+                    )
+                    java.io.FileOutputStream(java.io.File(outDir, name)).use { out ->
+                        bmp.compress(Bitmap.CompressFormat.PNG, 95, out)
+                    }
+                    bmp.recycle()
+                }
+                val stressComp = DebugDemoSeeding.buildStressComparison(System.currentTimeMillis())
+                for ((name, dark) in listOf(
+                    "demo-share-stress-light.png" to false,
+                    "demo-share-stress-dark.png" to true,
+                )) {
+                    val bmp = io.github.brunoalumn.skysplit.ui.models.ShareCardRenderer.renderBitmap(
+                        context = appContext,
+                        comparison = stressComp,
+                        metric = MetricKind.TEMP,
+                        selectedDayIndex = 0,
                         settings = state.settings,
                         isDark = dark,
                         use24Hour = true,

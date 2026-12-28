@@ -258,9 +258,16 @@ class AccuracyScrubAndAemetCtaTest {
 
     @Test
     fun `accuracyTabEdgeFadeAlphas and shouldStackAemetInlineCta handle 2x font-scale edge cases cleanly`() {
-        // No overflow -> zero fade on both ends
+        // No overflow or unmeasured initial ScrollState -> zero fade on both ends
         assertEquals(0f to 0f, accuracyTabEdgeFadeAlphas(scrollValue = 0, maxScrollValue = 0))
+        assertEquals(0f to 0f, accuracyTabEdgeFadeAlphas(scrollValue = 0, maxScrollValue = Int.MAX_VALUE))
         assertEquals(0f to 0f, accuracyTabEdgeFadeAlphas(scrollValue = 10, maxScrollValue = -4))
+
+        // Overflow fade width expands cleanly at 2.0x font scale so trailing labels dissolve before clip edge
+        assertEquals(38f, accuracyTabFadeWidthDp(fontScale = 1.0f, compactHorizontalPadding = false), 1e-4f)
+        assertEquals(48f, accuracyTabFadeWidthDp(fontScale = 2.0f, compactHorizontalPadding = false), 1e-4f)
+        assertEquals(44f, accuracyTabFadeWidthDp(fontScale = 2.0f, compactHorizontalPadding = true), 1e-4f)
+        assertEquals(38f, accuracyTabFadeWidthDp(fontScale = Float.NaN, compactHorizontalPadding = false), 1e-4f)
 
         // At start of overflow -> end fade only
         assertEquals(0f to 1f, accuracyTabEdgeFadeAlphas(scrollValue = 0, maxScrollValue = 120))

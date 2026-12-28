@@ -3,7 +3,12 @@ package io.github.brunoalumn.skysplit.data
 import io.github.brunoalumn.skysplit.core.engine.AccuracyBucket
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.City
+import io.github.brunoalumn.skysplit.core.model.ComparisonData
+import io.github.brunoalumn.skysplit.core.model.ForecastPoint
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -67,6 +72,134 @@ internal object DebugDemoSeeding {
         longitude = 139.6503,
         timeZoneId = "Asia/Tokyo",
     )
+
+    val SAN_SEBASTIAN_DE_LOS_REYES: City = City(
+        id = "es-ss-reyes-stress",
+        name = "San Sebastián de los Reyes",
+        region = "Madrid",
+        country = "Spain",
+        countryCode = "ES",
+        latitude = 40.5556,
+        longitude = -3.6273,
+        timeZoneId = "Europe/Madrid",
+    )
+
+    /**
+     * Builds a deterministic 7-day multi-model stress comparison for `"San Sebastián de los Reyes"`
+     * spanning `-12°` to `+14°` (with `−14.2°` model reading at hour 0), active 12h/24h rain across
+     * 5/6 models, and a wide frontal temperature split for verifying Share Card print craft and
+     * lower Models sections (Rain Timeline, Days Ahead, Hourly Matrix) without network flake.
+     */
+    fun buildStressComparison(nowMillis: Long): ComparisonData {
+        val hourMs = ForecastAligner.HOUR_MILLIS
+        val startEpoch = (nowMillis / hourMs) * hourMs
+        val models = listOf(
+            WeatherModel.ECMWF,
+            WeatherModel.GFS,
+            WeatherModel.ICON,
+            WeatherModel.METEO_FRANCE,
+            WeatherModel.MET_NORWAY,
+            WeatherModel.GEM,
+        )
+        // Hour-0 offsets around -12.0°C median so ECMWF reads −14.2° and models spread cleanly
+        val baseOffsets = mapOf(
+            WeatherModel.ECMWF to -2.2,
+            WeatherModel.ICON to -1.1,
+            WeatherModel.MET_NORWAY to -0.3,
+            WeatherModel.METEO_FRANCE to 0.3,
+            WeatherModel.GEM to 1.4,
+            WeatherModel.GFS to 2.8,
+        )
+        val splitWeights = mapOf(
+            WeatherModel.ECMWF to -5.8,
+            WeatherModel.ICON to -3.6,
+            WeatherModel.MET_NORWAY to -1.2,
+            WeatherModel.METEO_FRANCE to 1.8,
+            WeatherModel.GEM to 4.1,
+            WeatherModel.GFS to 6.4,
+        )
+        val rainScales = mapOf(
+            WeatherModel.ECMWF to 1.35,
+            WeatherModel.GFS to 0.95,
+            WeatherModel.ICON to 1.15,
+            WeatherModel.METEO_FRANCE to 0.75,
+            WeatherModel.MET_NORWAY to 1.05,
+            WeatherModel.GEM to 0.0, // 5/6 models see rain
+        )
+
+        val forecasts = LinkedHashMap<WeatherModel, ModelForecast>(models.size)
+        for (model in models) {
+            val offset = baseOffsets[model] ?: 0.0
+            val splitW = splitWeights[model] ?: 0.0
+            val rainScale = rainScales[model] ?: 1.0
+            val points = ArrayList<ForecastPoint>(168)
+            for (h in 0 until 168) {
+                val ep = startEpoch + h * hourMs
+                // Smooth warm-up from -12°C at h=0 across a winter cold front to +14°C on day 2
+                val warmingTrend = -12.0 + 21.0 * (1.0 - kotlin.math.exp(-h / 26.0))
+                val diurnal = 4.2 * sin(2.0 * PI * (h - 6.0) / 24.0)
+                // Frontal split peaking around hour 38 (~12.2° model spread)
+                val splitEnvelope = kotlin.math.exp(-((h - 38.0) * (h - 38.0)) / 36.0)
+                val baseTemp = if (h == 0) {
+                    -12.0 + offset
+                } else {
+                    (warmingTrend + diurnal + offset * 0.55 + splitW * splitEnvelope).coerceIn(-16.0, 16.0)
+                }
+
+                // Active frontal rain band hours 2..15 + secondary showers days 2-4
+                val primaryRain = if (h in 2..14) {
+                    val peak = kotlin.math.exp(-((h - 7.5) * (h - 7.5)) / 12.0)
+                    (3.8 * peak * rainScale).takeIf { it >= 0.12 } ?: 0.0
+                } else if (h in 52..62 || h in 102..110) {
+                    (1.9 * rainScale).takeIf { it >= 0.12 } ?: 0.0
+                } else {
+                    0.0
+                }
+                val windMs = (5.5 + 6.5 * kotlin.math.exp(-((h - 9.0) * (h - 9.0)) / 40.0) + 1.4 * cos(h / 4.0) + offset * 0.35)
+                    .coerceIn(1.5, 22.0)
+                val windDir = ((235.0 + h * 4.5 + offset * 8.0) % 360.0 + 360.0) % 360.0
+                val clouds = if (primaryRain > 0.1) 88.0 else (35.0 + 30.0 * sin(h / 6.0)).coerceIn(10.0, 95.0)
+                val humidity = if (primaryRain > 0.1) 86.0 else (58.0 + 16.0 * cos(h / 7.0)).coerceIn(32.0, 96.0)
+                val pressureHpa = 1018.0 - 11.0 * kotlin.math.exp(-((h - 10.0) * (h - 10.0)) / 48.0) + 0.04 * h
+                val code = when {
+                    primaryRain >= 2.0 && baseTemp <= 0.5 -> 73
+                    primaryRain >= 2.0 -> 63
+                    primaryRain >= 0.1 -> 61
+                    clouds >= 75.0 -> 3
+                    else -> 2
+                }
+                points.add(
+                    ForecastPoint(
+                        epochMillis = ep,
+                        temperatureC = baseTemp,
+                        apparentTemperatureC = baseTemp - 2.4,
+                        dewPointC = baseTemp - 3.0,
+                        precipitationMm = primaryRain,
+                        windSpeedMs = windMs,
+                        windGustsMs = windMs * 1.45,
+                        windDirectionDeg = windDir,
+                        cloudCoverPct = clouds,
+                        humidityPct = humidity,
+                        pressureHpa = pressureHpa,
+                        uvIndex = if (h % 24 in 10..16) 3.4 else 0.0,
+                        weatherCode = code,
+                    ),
+                )
+            }
+            forecasts[model] = ModelForecast(
+                model = model,
+                fetchedAtMillis = startEpoch,
+                points = points,
+            )
+        }
+
+        return ConsensusEngine.compute(
+            city = SAN_SEBASTIAN_DE_LOS_REYES,
+            modelForecasts = forecasts,
+            enabledModels = models.toSet(),
+            nowMillis = startEpoch,
+        )
+    }
 
     private data class ModelProfile(
         val model: WeatherModel,

@@ -138,7 +138,7 @@ object ShareCardRenderer {
             style = Paint.Style.STROKE
         }
 
-        // Header: City (ellipsized cleanly to never collide with wordmark) + tracked Skysplit wordmark
+        // Header: City (auto-scaled + word-boundary fitted so it never collides with wordmark or clips mid-word)
         softPaint.textSize = 24f
         softPaint.typeface = mediumTypeface
         softPaint.letterSpacing = 0.14f
@@ -148,11 +148,20 @@ object ShareCardRenderer {
         softPaint.textAlign = Paint.Align.LEFT
         softPaint.letterSpacing = 0f
 
-        val maxCityWidth = (WIDTH - pad * 2f - wordmarkWidth - 36f).coerceAtLeast(160f)
-        inkPaint.textSize = 52f
+        val maxCityWidth = (WIDTH - pad * 2f - wordmarkWidth - 44f).coerceAtLeast(160f)
         inkPaint.typeface = boldTypeface
-        val fittedCity = ellipsizeToWidth(comparison.city.name, inkPaint, maxCityWidth)
-        canvas.drawText(fittedCity, pad, 118f, inkPaint)
+        val fittedCity = fitPosterText(
+            rawText = comparison.city.name,
+            maxWidthPx = maxCityWidth,
+            baseTextSizePx = 52f,
+            minTextSizePx = 32f,
+            stepPx = 2f,
+        ) { text, sizePx ->
+            inkPaint.textSize = sizePx
+            inkPaint.measureText(text)
+        }
+        inkPaint.textSize = fittedCity.textSizePx
+        canvas.drawText(fittedCity.text, pad, 118f, inkPaint)
 
         val tzId = comparison.city.timeZoneId
         val updatedLabel = formatDayAndTime(comparison.lastUpdatedMillis, tzId, use24Hour)
@@ -160,12 +169,18 @@ object ShareCardRenderer {
         softPaint.typeface = baseTypeface
         softPaint.textSize = 26f
         val subtitleRaw = "${metric.label} · ${unitLabel(metric, settings)} · $updatedLabel$weightedSuffix"
-        canvas.drawText(
-            ellipsizeToWidth(subtitleRaw, softPaint, WIDTH - pad * 2f),
-            pad,
-            162f,
-            softPaint,
-        )
+        val fittedSubtitle = fitPosterText(
+            rawText = subtitleRaw,
+            maxWidthPx = WIDTH - pad * 2f,
+            baseTextSizePx = 26f,
+            minTextSizePx = 21f,
+            stepPx = 1f,
+        ) { text, sizePx ->
+            softPaint.textSize = sizePx
+            softPaint.measureText(text)
+        }
+        softPaint.textSize = fittedSubtitle.textSizePx
+        canvas.drawText(fittedSubtitle.text, pad, 162f, softPaint)
 
         canvas.drawLine(pad, 200f, WIDTH - pad, 200f, linePaint)
 
@@ -200,7 +215,7 @@ object ShareCardRenderer {
             if (spreadStr != null) {
                 softPaint.textSize = 25f
                 val maxSpreadW = (WIDTH * 0.52f)
-                val fittedSpread = ellipsizeToWidth(spreadStr, softPaint, maxSpreadW)
+                val fittedSpread = ellipsizeAtWordBoundary(spreadStr, softPaint, maxSpreadW)
                 val spreadW = softPaint.measureText(fittedSpread)
                 softPaint.textAlign = Paint.Align.RIGHT
                 canvas.drawText(fittedSpread, rightEdge, 334f, softPaint)
@@ -260,13 +275,14 @@ object ShareCardRenderer {
         softPaint.typeface = baseTypeface
 
         val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-        val colWidth = (WIDTH - pad * 2) / 2f
+        val gridCols = computePosterModelGridColumns(width = WIDTH.toFloat(), pad = pad, gutter = 56f)
         val rowPitch = if (hasFourModelRows) 56f else 66f
         val firstRowY = dividerY + 98f
         comparison.models.take(8).forEachIndexed { idx, model ->
             val col = idx % 2
             val row = idx / 2
-            val x = pad + col * colWidth
+            val x = if (col == 0) gridCols.col0Left else gridCols.col1Left
+            val colRight = if (col == 0) gridCols.col0Right else gridCols.col1Right
             val y = firstRowY + row * rowPitch
             dotPaint.color = colors.modelColor(model).toArgb()
             canvas.drawCircle(x + 11f, y - 9f, 8.5f, dotPaint)
@@ -277,27 +293,35 @@ object ShareCardRenderer {
             inkPaint.textSize = if (hasFourModelRows) 27f else 29f
             inkPaint.typeface = boldTypeface
             val valWidth = inkPaint.measureText(valText)
-            val colRight = if (col == 0) x + colWidth - 40f else WIDTH - pad
             inkPaint.textAlign = Paint.Align.RIGHT
             canvas.drawText(valText, colRight, y, inkPaint)
             inkPaint.textAlign = Paint.Align.LEFT
 
             inkPaint.typeface = baseTypeface
-            val maxNameW = (colRight - (x + 34f) - valWidth - 16f).coerceAtLeast(80f)
-            canvas.drawText(ellipsizeToWidth(model.displayName, inkPaint, maxNameW), x + 34f, y, inkPaint)
+            val maxNameW = (colRight - (x + 34f) - valWidth - 20f).coerceAtLeast(80f)
+            canvas.drawText(ellipsizeAtWordBoundary(model.displayName, inkPaint, maxNameW), x + 34f, y, inkPaint)
         }
 
         // Editorial rain outlook + biggest-split footer (1:1 parity with macOS & iOS Share Cards)
         canvas.drawLine(pad, 1218f, WIDTH - pad, 1218f, linePaint)
-        softPaint.textSize = 25f
         val footerRaw = buildPosterFooter(
             comparison = comparison,
             metric = metric,
             settings = settings,
             use24Hour = use24Hour,
         )
-        val fittedFooter = ellipsizeToWidth(footerRaw, softPaint, WIDTH - pad * 2f)
-        canvas.drawText(fittedFooter, pad, 1274f, softPaint)
+        val fittedFooter = fitPosterText(
+            rawText = footerRaw,
+            maxWidthPx = WIDTH - pad * 2f,
+            baseTextSizePx = 25f,
+            minTextSizePx = 19f,
+            stepPx = 1f,
+        ) { text, sizePx ->
+            softPaint.textSize = sizePx
+            softPaint.measureText(text)
+        }
+        softPaint.textSize = fittedFooter.textSizePx
+        canvas.drawText(fittedFooter.text, pad, 1274f, softPaint)
 
         return bitmap
     }
@@ -521,14 +545,101 @@ object ShareCardRenderer {
         )
     }
 
-    private fun ellipsizeToWidth(text: String, paint: Paint, maxWidthPx: Float): String {
-        if (text.isEmpty() || paint.measureText(text) <= maxWidthPx) return text
+    internal data class FittedPosterText(
+        val text: String,
+        val textSizePx: Float,
+        val wasTruncated: Boolean,
+    )
+
+    internal data class PosterModelGridColumns(
+        val col0Left: Float,
+        val col0Right: Float,
+        val col1Left: Float,
+        val col1Right: Float,
+    )
+
+    internal fun computePosterModelGridColumns(
+        width: Float,
+        pad: Float,
+        gutter: Float = 56f,
+    ): PosterModelGridColumns {
+        val usable = (width - pad * 2f).coerceAtLeast(160f)
+        val safeGutter = gutter.coerceIn(16f, usable * 0.25f)
+        val colW = (usable - safeGutter) / 2f
+        return PosterModelGridColumns(
+            col0Left = pad,
+            col0Right = pad + colW,
+            col1Left = pad + colW + safeGutter,
+            col1Right = width - pad,
+        )
+    }
+
+    internal fun computePosterYAxisMarginPx(
+        widestTickPx: Float,
+        chartWidthPx: Float,
+    ): Float {
+        val safeTick = if (widestTickPx.isFinite()) widestTickPx.coerceAtLeast(0f) else 0f
+        val safeChartW = if (chartWidthPx.isFinite()) chartWidthPx.coerceAtLeast(120f) else 936f
+        return maxOf(74f, safeTick + 22f).coerceAtMost(safeChartW * 0.28f)
+    }
+
+    /**
+     * Fits editorial poster text (city title, subtitle, or footer) within [maxWidthPx] by first
+     * scaling typography down smoothly from [baseTextSizePx] to [minTextSizePx], and only then
+     * truncating cleanly at a whole-word boundary (never mid-word unless a single token exceeds
+     * [maxWidthPx]).
+     */
+    internal fun fitPosterText(
+        rawText: String,
+        maxWidthPx: Float,
+        baseTextSizePx: Float,
+        minTextSizePx: Float,
+        stepPx: Float = 2f,
+        measureWidth: (text: String, textSizePx: Float) -> Float,
+    ): FittedPosterText {
+        val clean = rawText.trim().replace(Regex("\\s+"), " ")
+        val safeBase = baseTextSizePx.coerceAtLeast(1f)
+        val safeMin = minTextSizePx.coerceIn(1f, safeBase)
+        val safeStep = stepPx.coerceAtLeast(0.5f)
+        if (clean.isEmpty() || !maxWidthPx.isFinite() || maxWidthPx <= 0f) {
+            return FittedPosterText(text = clean, textSizePx = safeBase, wasTruncated = false)
+        }
+        var size = safeBase
+        while (size >= safeMin - 1e-3f) {
+            val clampedSize = size.coerceAtLeast(safeMin)
+            if (measureWidth(clean, clampedSize) <= maxWidthPx) {
+                return FittedPosterText(text = clean, textSizePx = clampedSize, wasTruncated = false)
+            }
+            if (clampedSize <= safeMin + 1e-3f) break
+            size -= safeStep
+        }
         val ellipsis = "…"
-        var end = text.length - 1
-        while (end > 1 && paint.measureText(text.substring(0, end) + ellipsis) > maxWidthPx) {
+        val words = clean.split(' ')
+        if (words.size > 1) {
+            for (count in (words.size - 1) downTo 1) {
+                val candidate = words.take(count).joinToString(" ").trimEnd(' ', ',', '·', '-', '–', '/') + ellipsis
+                if (measureWidth(candidate, safeMin) <= maxWidthPx) {
+                    return FittedPosterText(text = candidate, textSizePx = safeMin, wasTruncated = true)
+                }
+            }
+        }
+        var end = clean.length - 1
+        while (end > 1 && measureWidth(clean.substring(0, end).trimEnd() + ellipsis, safeMin) > maxWidthPx) {
             end--
         }
-        return text.substring(0, end.coerceAtLeast(1)).trimEnd() + ellipsis
+        val fallback = clean.substring(0, end.coerceAtLeast(1)).trimEnd() + ellipsis
+        return FittedPosterText(text = fallback, textSizePx = safeMin, wasTruncated = true)
+    }
+
+    private fun ellipsizeAtWordBoundary(text: String, paint: Paint, maxWidthPx: Float): String {
+        val fitted = fitPosterText(
+            rawText = text,
+            maxWidthPx = maxWidthPx,
+            baseTextSizePx = paint.textSize,
+            minTextSizePx = paint.textSize,
+            stepPx = 1f,
+        ) { candidate, _ -> paint.measureText(candidate) }
+        return fitted.text
     }
 
     private fun drawPosterChart(
@@ -556,6 +667,10 @@ object ShareCardRenderer {
             color = colors.hairline.toArgb()
             strokeWidth = 2f
         }
+        val zeroGridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colors.strongLine.copy(alpha = if (colors.isDark) 0.55f else 0.48f).toArgb()
+            strokeWidth = 2.2f
+        }
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = colors.softInk.toArgb()
             textSize = 23f
@@ -564,10 +679,10 @@ object ShareCardRenderer {
             textAlign = Paint.Align.RIGHT
         }
 
-        // Dynamic left margin so wide labels (-40, 122, 200, 8.00) never clip or overlap the plot
+        // Dynamic left margin so wide labels (−40, −15, 122, 200, 8.00) never clip or overlap the plot
         val formattedTicks = scale.ticks.map { it to formatPosterTick(it, scale.decimals) }
         val widestTick = formattedTicks.maxOfOrNull { labelPaint.measureText(it.second) } ?: 56f
-        val leftMargin = maxOf(84f, widestTick + 24f).coerceAtMost(rect.width() * 0.32f)
+        val leftMargin = computePosterYAxisMarginPx(widestTickPx = widestTick, chartWidthPx = rect.width())
         val plot = RectF(rect.left + leftMargin, rect.top + 20f, rect.right, rect.bottom - 36f)
         if (plot.width() <= 1f || plot.height() <= 1f) return
 
@@ -580,6 +695,7 @@ object ShareCardRenderer {
             i > 0 && isChartTimeGap(data.epochMillis[i - 1], data.epochMillis[i])
 
         // Gridlines & unit-aware non-overlapping Y labels
+        val crossesZero = metric == MetricKind.TEMP && minV < -0.5 && maxV > 0.5
         var lastLabelBottom = Float.NEGATIVE_INFINITY
         val minBottomLabelTop = if (formattedTicks.size >= 2) {
             val bottomTick = formattedTicks[0].first
@@ -592,7 +708,8 @@ object ShareCardRenderer {
             val (tick, label) = formattedTicks[idx]
             val rawY = plot.bottom - (plot.height() * ((tick - minV) / span)).toFloat()
             if (rawY < plot.top - 4f || rawY > plot.bottom + 4f) continue
-            canvas.drawLine(plot.left, rawY, plot.right, rawY, gridPaint)
+            val isZeroLine = crossesZero && abs(tick) < 1e-4
+            canvas.drawLine(plot.left, rawY, plot.right, rawY, if (isZeroLine) zeroGridPaint else gridPaint)
             val labelTop = rawY - 12f
             val fitsBelowPrev = labelTop >= lastLabelBottom + 6f
             val fitsAboveBottom = idx == 0 || (rawY + 12f + 6f <= minBottomLabelTop)

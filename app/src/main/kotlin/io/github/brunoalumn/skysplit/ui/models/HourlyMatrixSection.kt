@@ -234,11 +234,28 @@ fun HourlyMatrixSection(
         }
     }
 
-    val dayStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold, color = colors.ink)
-    val hourStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk)
-    val consensusValStyle = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, color = colors.ink)
-    val modelValStyle = MaterialTheme.typography.labelSmall.copy(color = colors.ink)
-    val mutedValStyle = MaterialTheme.typography.labelSmall.copy(color = colors.softInk.copy(alpha = 0.55f))
+    val dayStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        color = colors.ink,
+        fontFeatureSettings = "tnum",
+    )
+    val hourStyle = MaterialTheme.typography.labelSmall.copy(
+        color = colors.softInk,
+        fontFeatureSettings = "tnum",
+    )
+    val consensusValStyle = MaterialTheme.typography.labelMedium.copy(
+        fontWeight = FontWeight.SemiBold,
+        color = colors.ink,
+        fontFeatureSettings = "tnum",
+    )
+    val modelValStyle = MaterialTheme.typography.labelSmall.copy(
+        color = colors.ink,
+        fontFeatureSettings = "tnum",
+    )
+    val mutedValStyle = MaterialTheme.typography.labelSmall.copy(
+        color = colors.softInk.copy(alpha = 0.55f),
+        fontFeatureSettings = "tnum",
+    )
 
     // Precompute & pre-measure every column and cell once per data/style change so the Canvas draw
     // loop performs zero string formatting, zero calendar lookups, and zero map allocations.
@@ -389,19 +406,19 @@ fun HourlyMatrixSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Section header + compact 1 h / 3 h toggle (28dp visual pill inside 48dp touch boxes)
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Column(
                 modifier = Modifier.padding(end = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
                     text = stringResource(R.string.hourly_matrix).uppercase(),
@@ -414,7 +431,7 @@ fun HourlyMatrixSection(
                     modifier = Modifier.semantics { heading() },
                 )
                 Text(
-                    text = "${metric.label} ($unitStr)",
+                    text = metric.label,
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.softInk,
                     maxLines = 1,
@@ -473,6 +490,7 @@ fun HourlyMatrixSection(
                                     text = "$step h",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        fontFeatureSettings = "tnum",
                                     ),
                                     color = if (active) colors.ink else colors.softInk,
                                     maxLines = 1,
@@ -732,18 +750,50 @@ fun HourlyMatrixSection(
                     }
                 }
                 }
-                if (scrollState.canScrollForward) {
-                    val fadeColors = if (isRtl) {
-                        listOf(colors.paper, Color.Transparent)
+                if (scrollState.canScrollBackward) {
+                    val startStops = if (isRtl) {
+                        arrayOf(
+                            0.00f to Color.Transparent,
+                            0.55f to colors.paper.copy(alpha = 0.65f),
+                            1.00f to colors.paper,
+                        )
                     } else {
-                        listOf(Color.Transparent, colors.paper)
+                        arrayOf(
+                            0.00f to colors.paper,
+                            0.45f to colors.paper.copy(alpha = 0.65f),
+                            1.00f to Color.Transparent,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(18.dp)
+                            .height(totalHeight)
+                            .background(Brush.horizontalGradient(colorStops = startStops)),
+                    )
+                }
+                if (scrollState.canScrollForward) {
+                    val endStops = if (isRtl) {
+                        arrayOf(
+                            0.00f to colors.paper,
+                            0.18f to colors.paper,
+                            0.58f to colors.paper.copy(alpha = 0.60f),
+                            1.00f to Color.Transparent,
+                        )
+                    } else {
+                        arrayOf(
+                            0.00f to Color.Transparent,
+                            0.42f to colors.paper.copy(alpha = 0.60f),
+                            0.82f to colors.paper,
+                            1.00f to colors.paper,
+                        )
                     }
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .width(24.dp)
+                            .width(30.dp)
                             .height(totalHeight)
-                            .background(Brush.horizontalGradient(fadeColors)),
+                            .background(Brush.horizontalGradient(colorStops = endStops)),
                     )
                 }
             }

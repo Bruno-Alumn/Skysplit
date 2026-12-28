@@ -934,4 +934,120 @@ class ExtremeDataChartCraftTest {
         val rowH2x = computeRainStripRowHeightDp(measuredLabelHeightDp = 34f, fontScale = 2.0f)
         assertEquals(40f, rowH2x, 1e-3f)
     }
+
+    @Test
+    fun `ShareCardRenderer fitPosterText scales long multi-word city names cleanly and truncates at word boundaries`() {
+        // Approximate proportional typeface width (~0.56 * fontSize per glyph)
+        val approxMeasure: (String, Float) -> Float = { text, sizePx -> text.length * sizePx * 0.56f }
+        val maxCityWidth = 730f // 1080 - 144 margins - ~160 SKYSPLIT - 44 gap
+
+        // Short city keeps full 52px display size
+        val madrid = ShareCardRenderer.fitPosterText(
+            rawText = "Madrid",
+            maxWidthPx = maxCityWidth,
+            baseTextSizePx = 52f,
+            minTextSizePx = 32f,
+            stepPx = 2f,
+            measureWidth = approxMeasure,
+        )
+        assertEquals("Madrid", madrid.text)
+        assertEquals(52f, madrid.textSizePx, 1e-4f)
+        assertFalse(madrid.wasTruncated)
+
+        // Long multi-word city ("San Sebastián de los Reyes") auto-scales smoothly in full without clipping!
+        val ssReyes = ShareCardRenderer.fitPosterText(
+            rawText = "San Sebastián de los Reyes",
+            maxWidthPx = maxCityWidth,
+            baseTextSizePx = 52f,
+            minTextSizePx = 32f,
+            stepPx = 2f,
+            measureWidth = approxMeasure,
+        )
+        assertEquals("San Sebastián de los Reyes", ssReyes.text)
+        assertFalse(ssReyes.wasTruncated, "26-char city should fit completely by scaling down instead of clipping")
+        assertTrue(ssReyes.textSizePx in 32f..50f, "Expected gentle scale-down, got ${ssReyes.textSizePx}")
+        assertTrue(approxMeasure(ssReyes.text, ssReyes.textSizePx) <= maxCityWidth)
+
+        // Extreme multi-word city exceeding minTextSizePx truncates ONLY at a whole-word boundary (never mid-word!)
+        val ultraLong = ShareCardRenderer.fitPosterText(
+            rawText = "San Francisco de Borja de la Sierra Nevada de los Andes",
+            maxWidthPx = maxCityWidth,
+            baseTextSizePx = 52f,
+            minTextSizePx = 32f,
+            stepPx = 2f,
+            measureWidth = approxMeasure,
+        )
+        assertTrue(ultraLong.wasTruncated)
+        assertEquals(32f, ultraLong.textSizePx, 1e-4f)
+        assertTrue(ultraLong.text.endsWith("…"))
+        assertTrue(approxMeasure(ultraLong.text, ultraLong.textSizePx) <= maxCityWidth)
+        // Verify prefix before ellipsis consists exclusively of complete original words
+        val originalWords = "San Francisco de Borja de la Sierra Nevada de los Andes".split(' ')
+        val keptWords = ultraLong.text.removeSuffix("…").split(' ')
+        assertEquals(originalWords.take(keptWords.size), keptWords, "Must not clip mid-word: ${ultraLong.text}")
+    }
+
+    @Test
+    fun `ShareCardRenderer stress layout handles negative double-digit temperatures, symmetric model grid, and rain plus split footer`() {
+        val original = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.US)
+            val stressComp = io.github.brunoalumn.skysplit.data.DebugDemoSeeding.buildStressComparison(baseEpoch)
+            assertEquals("San Sebastián de los Reyes", stressComp.city.name)
+            assertEquals(6, stressComp.models.size)
+
+            // Hero value is clean integer negative temperature using true minus sign (−12°)
+            val hero = ShareCardRenderer.formatPosterHeroValue(stressComp, MetricKind.TEMP, AppSettings(tempUnit = TempUnit.CELSIUS))
+            assertEquals("\u221212°", hero)
+
+            // Model readings include −14.2° formatted cleanly with true minus
+            val ecmwfNow = stressComp.current!!.modelValues[WeatherModel.ECMWF]!!.temperatureC!!
+            assertEquals("\u221214.2°", formatMetricValue(ecmwfNow, MetricKind.TEMP, AppSettings(tempUnit = TempUnit.CELSIUS)))
+
+            // Chart scale spans negative to positive temperatures cleanly including 0°C freezing tick
+            val chartData = ShareCardRenderer.buildPosterChartData(stressComp, MetricKind.TEMP, 0, AppSettings())
+            assertTrue(chartData.scale.lower <= -12.0, "Lower bound ${chartData.scale.lower} must cover -12°C")
+            assertTrue(chartData.scale.upper >= 12.0, "Upper bound ${chartData.scale.upper} must cover +12°C")
+            assertTrue(chartData.scale.ticks.any { kotlin.math.abs(it) < 1e-6 }, "Expected 0°C tick in ${chartData.scale.ticks}")
+            assertTrue(chartData.maxRainMm >= 1.0, "Stress fixture must exercise rain capsules")
+
+            // Dynamic Y-axis margin expands cleanly for wide negative ticks (−15 / −40) without collapsing plot
+            val normalMargin = ShareCardRenderer.computePosterYAxisMarginPx(widestTickPx = 42f, chartWidthPx = 936f)
+            val wideNegMargin = ShareCardRenderer.computePosterYAxisMarginPx(widestTickPx = 76f, chartWidthPx = 936f)
+            assertEquals(74f, normalMargin, 1e-4f)
+            assertEquals(98f, wideNegMargin, 1e-4f)
+            assertTrue(wideNegMargin <= 936f * 0.28f)
+
+            // Symmetric 2-column model grid centers the 56px gutter squarely on the 1080px poster
+            val cols = ShareCardRenderer.computePosterModelGridColumns(width = 1080f, pad = 72f, gutter = 56f)
+            assertEquals(72f, cols.col0Left, 1e-4f)
+            assertEquals(512f, cols.col0Right, 1e-4f)
+            assertEquals(568f, cols.col1Left, 1e-4f)
+            assertEquals(1008f, cols.col1Right, 1e-4f)
+            assertEquals(cols.col0Right - cols.col0Left, cols.col1Right - cols.col1Left, 1e-4f)
+            assertEquals(56f, cols.col1Left - cols.col0Right, 1e-4f)
+
+            // Editorial footer includes both 5/6 rain outlook AND large biggest-split callout
+            val footer = ShareCardRenderer.buildPosterFooter(stressComp, MetricKind.TEMP, AppSettings(), use24Hour = true)
+            assertTrue(footer.contains("5/6 models see rain (12 h)"), "Expected 5/6 rain outlook in: $footer")
+            assertTrue(footer.contains("Biggest split"), "Expected Biggest split callout in: $footer")
+            assertTrue(footer.contains("°"), "Expected split temperature delta in: $footer")
+
+            // Footer auto-scales cleanly inside 936px poster width even with long 12h rain+split callout
+            val approxMeasure: (String, Float) -> Float = { text, sizePx -> text.length * sizePx * 0.56f }
+            val fittedFooter = ShareCardRenderer.fitPosterText(
+                rawText = "5/6 models see rain (12 h) · Biggest split Wed 3:00 PM · 12.8°",
+                maxWidthPx = 936f,
+                baseTextSizePx = 25f,
+                minTextSizePx = 19f,
+                stepPx = 1f,
+                measureWidth = approxMeasure,
+            )
+            assertFalse(fittedFooter.wasTruncated, "Long rain+split footer must fit without clipping split delta")
+            assertTrue(fittedFooter.text.endsWith("12.8°"))
+            assertTrue(approxMeasure(fittedFooter.text, fittedFooter.textSizePx) <= 936f)
+        } finally {
+            Locale.setDefault(original)
+        }
+    }
 }

@@ -744,18 +744,32 @@ private fun AccuracyEditorialHeader(
 
 /**
  * Computes subtle leading/trailing edge-fade opacities for the single-row Accuracy metric tab strip.
- * Returns `(0f, 0f)` whenever all 4 tabs fit without horizontal scrolling.
+ * Returns `(0f, 0f)` whenever all 4 tabs fit without horizontal scrolling or before initial layout.
  */
 internal fun accuracyTabEdgeFadeAlphas(
     scrollValue: Int,
     maxScrollValue: Int,
     fadeRampPx: Float = 24f,
 ): Pair<Float, Float> {
-    if (maxScrollValue <= 0 || fadeRampPx <= 0f) return 0f to 0f
+    if (maxScrollValue <= 0 || maxScrollValue == Int.MAX_VALUE || fadeRampPx <= 0f) return 0f to 0f
     val clamped = scrollValue.coerceIn(0, maxScrollValue)
     val startAlpha = (clamped / fadeRampPx).coerceIn(0f, 1f)
     val endAlpha = ((maxScrollValue - clamped) / fadeRampPx).coerceIn(0f, 1f)
     return startAlpha to endAlpha
+}
+
+/**
+ * Width (in dp) of the smooth overflow edge-fade scrim on the Accuracy metric tab strip.
+ * Expands slightly at large font scales so overflowing labels (e.g. `Wind` at 360dp 2.0x)
+ * dissolve completely into the paper surface before the clip edge.
+ */
+internal fun accuracyTabFadeWidthDp(
+    fontScale: Float,
+    compactHorizontalPadding: Boolean,
+): Float {
+    val safeFont = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.5f) else 1f
+    val base = if (compactHorizontalPadding) 34f else 38f
+    return (base + (safeFont - 1f) * 10f).coerceIn(34f, 48f)
 }
 
 @Composable
@@ -768,10 +782,14 @@ private fun AccuracyMetricTabs(
     val density = LocalDensity.current
     val scrollState = rememberScrollState()
     val tabPadX = when {
-        compactHorizontalPadding -> 9.dp
-        density.fontScale >= 1.5f -> 10.dp
+        compactHorizontalPadding -> 8.dp
+        density.fontScale >= 1.5f -> 8.dp
         else -> 12.dp
     }
+    val fadeWidthDp = accuracyTabFadeWidthDp(
+        fontScale = density.fontScale,
+        compactHorizontalPadding = compactHorizontalPadding,
+    ).dp
     Column {
         Box(
             modifier = Modifier
@@ -782,18 +800,28 @@ private fun AccuracyMetricTabs(
                         scrollValue = scrollState.value,
                         maxScrollValue = scrollState.maxValue,
                     )
-                    val fadeW = 24.dp.toPx().coerceAtMost(size.width * 0.25f)
+                    val fadeW = fadeWidthDp.toPx().coerceAtMost(size.width * 0.28f)
                     val isRtl = layoutDirection == LayoutDirection.Rtl
                     if (startAlpha > 0.01f) {
                         val leftX = if (isRtl) size.width - fadeW else 0f
-                        val startColors = if (isRtl) {
-                            listOf(Color.Transparent, colors.paper.copy(alpha = startAlpha))
+                        val startStops = if (isRtl) {
+                            arrayOf(
+                                0.00f to Color.Transparent,
+                                0.45f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                0.84f to colors.paper.copy(alpha = startAlpha),
+                                1.00f to colors.paper.copy(alpha = startAlpha),
+                            )
                         } else {
-                            listOf(colors.paper.copy(alpha = startAlpha), Color.Transparent)
+                            arrayOf(
+                                0.00f to colors.paper.copy(alpha = startAlpha),
+                                0.16f to colors.paper.copy(alpha = startAlpha),
+                                0.55f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                1.00f to Color.Transparent,
+                            )
                         }
                         drawRect(
                             brush = Brush.horizontalGradient(
-                                colors = startColors,
+                                colorStops = startStops,
                                 startX = leftX,
                                 endX = leftX + fadeW,
                             ),
@@ -803,14 +831,24 @@ private fun AccuracyMetricTabs(
                     }
                     if (endAlpha > 0.01f) {
                         val leftX = if (isRtl) 0f else size.width - fadeW
-                        val endColors = if (isRtl) {
-                            listOf(colors.paper.copy(alpha = endAlpha), Color.Transparent)
+                        val endStops = if (isRtl) {
+                            arrayOf(
+                                0.00f to colors.paper.copy(alpha = endAlpha),
+                                0.16f to colors.paper.copy(alpha = endAlpha),
+                                0.55f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                1.00f to Color.Transparent,
+                            )
                         } else {
-                            listOf(Color.Transparent, colors.paper.copy(alpha = endAlpha))
+                            arrayOf(
+                                0.00f to Color.Transparent,
+                                0.45f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                0.84f to colors.paper.copy(alpha = endAlpha),
+                                1.00f to colors.paper.copy(alpha = endAlpha),
+                            )
                         }
                         drawRect(
                             brush = Brush.horizontalGradient(
-                                colors = endColors,
+                                colorStops = endStops,
                                 startX = leftX,
                                 endX = leftX + fadeW,
                             ),
@@ -1051,7 +1089,7 @@ private fun AccuracyLeaderHighlight(
         }
         Text(
             text = subline,
-            style = MaterialTheme.typography.bodySmall,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = colors.softInk,
         )
     }
@@ -1110,6 +1148,7 @@ private fun AccuracyModelRow(
     compactDensity: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
     val modelColor = colors.modelColor(score.model)
     val metricScore = score.scoreFor(selectedMetric)?.takeIf { it.isFinite() }
     val normalizedBar = ((metricScore ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
@@ -1119,6 +1158,7 @@ private fun AccuracyModelRow(
     val spokenRow = remember(rank, score, selectedMetric, settings) {
         buildAccuracyRowA11ySummary(rank, score, selectedMetric, settings)
     }
+    val rankMinWidth = 24.dp * density.fontScale.coerceIn(1f, 1.35f)
 
     Column(
         modifier = Modifier
@@ -1126,30 +1166,34 @@ private fun AccuracyModelRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = spokenRow
             }
-            .padding(vertical = if (compactDensity) 10.dp else 14.dp),
-        verticalArrangement = Arrangement.spacedBy(if (compactDensity) 6.dp else 8.dp),
+            .padding(vertical = if (compactDensity) 10.dp else 13.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compactDensity) 6.dp else 7.dp),
     ) {
-        // Top line: rank + model dot + name + numeric score
-        FlowRow(
+        // Top line: strictly aligned #rank + model dot + name + right-aligned tabular score
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier.padding(end = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = rank?.toString() ?: "—",
-                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    text = rank?.let { "#$it" } ?: "—",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = colors.softInk,
-                    modifier = Modifier.widthIn(min = 18.dp),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = rankMinWidth),
                 )
                 Box(
                     modifier = Modifier
-                        .size(9.dp)
+                        .size(8.5.dp)
                         .clip(CircleShape)
                         .background(modelColor),
                 )
@@ -1157,6 +1201,8 @@ private fun AccuracyModelRow(
                     text = score.model.displayName,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
                     color = colors.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
 
@@ -1167,6 +1213,8 @@ private fun AccuracyModelRow(
                     fontFeatureSettings = "tnum",
                 ),
                 color = if (metricScore != null) colors.ink else colors.softInk,
+                maxLines = 1,
+                softWrap = false,
             )
         }
 
@@ -1174,7 +1222,7 @@ private fun AccuracyModelRow(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(4.dp)
+                .height(3.5.dp)
                 .clip(CircleShape)
                 .background(colors.wash),
         ) {
@@ -1189,8 +1237,8 @@ private fun AccuracyModelRow(
             }
         }
 
-        // Key quantitative metrics & check count (wraps cleanly up to 2x font scale)
-        val metricPills = remember(score, selectedMetric, settings) {
+        // Key quantitative metrics & check count (wraps cleanly up to 2x font scale, zero pills)
+        val metricStats = remember(score, selectedMetric, settings) {
             buildList {
                 if (selectedMetric == AccuracyMetric.OVERALL || selectedMetric == AccuracyMetric.TEMPERATURE) {
                     score.temperatureMaeC?.takeIf { it.isFinite() }?.let { maeC ->
@@ -1214,9 +1262,9 @@ private fun AccuracyModelRow(
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            metricPills.forEach { stat ->
+            metricStats.forEach { stat ->
                 Text(
                     text = stat,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
@@ -1229,25 +1277,27 @@ private fun AccuracyModelRow(
         if (biasNote != null) {
             Text(
                 text = biasNote,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.ink,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.softInk,
             )
         }
 
-        // Optional lead-time breakdown (6h / 12h / 24h)
+        // Optional lead-time breakdown (+6h / +12h / +24h)
         val validLeads = remember(score.leadScores) {
             score.leadScores.filter { it.score?.isFinite() == true && it.sampleCount > 0 }
         }
         if (validLeads.isNotEmpty()) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 validLeads.forEach { lead ->
                     Text(
-                        text = "${lead.leadHours}h ${lead.score?.roundToInt()}",
+                        text = "+${lead.leadHours}h ${lead.score?.roundToInt()}",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.softInk,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
             }
@@ -1709,7 +1759,7 @@ private fun AccuracyTrendSparklineCard(
         }
 
         // Interactive multi-model monotone cubic Canvas + clamped floating tabular tooltip
-        val sparklineHeight = 136.dp * density.fontScale.coerceIn(1f, 1.45f)
+        val sparklineHeight = 136.dp * density.fontScale.coerceIn(1f, 1.65f)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1751,7 +1801,7 @@ private fun AccuracyTrendSparklineCard(
             Column(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .widthIn(min = 24.dp),
+                    .widthIn(min = 26.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End,
             ) {
@@ -1760,18 +1810,21 @@ private fun AccuracyTrendSparklineCard(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
                     maxLines = 1,
+                    softWrap = false,
                 )
                 Text(
                     text = ((domainMin + domainMax) / 2.0).roundToInt().toString(),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
                     maxLines = 1,
+                    softWrap = false,
                 )
                 Text(
                     text = domainMin.roundToInt().toString(),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
                     maxLines = 1,
+                    softWrap = false,
                 )
             }
 
@@ -1875,7 +1928,7 @@ private fun AccuracyTrendSparklineCard(
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     if (size.width <= 1f || size.height <= 1f) return@Canvas
-                    val padY = 6.dp.toPx().coerceAtMost(size.height * 0.25f)
+                    val padY = (8.dp * fontScale.coerceIn(1f, 1.85f)).toPx().coerceAtMost(size.height * 0.22f)
                     val padX = 5.dp.toPx().coerceAtMost(size.width * 0.25f)
                     val w = (size.width - padX * 2f).coerceAtLeast(1f)
                     val h = (size.height - padY * 2f).coerceAtLeast(1f)

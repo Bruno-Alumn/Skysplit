@@ -113,37 +113,22 @@ fun DaysAheadSection(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+            .padding(vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-            itemVerticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text = stringResource(R.string.days_ahead).uppercase(),
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 0.8.sp,
-                ),
-                color = colors.softInk,
-                maxLines = 1,
-                modifier = Modifier
-                    .padding(end = 12.dp)
-                    .semantics { heading() },
-            )
-            Text(
-                text = stringResource(R.string.days_ahead_tap_to_expand),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.softInk,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = stringResource(R.string.days_ahead).uppercase(),
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.8.sp,
+            ),
+            color = colors.softInk,
+            maxLines = 1,
+            modifier = Modifier.semantics { heading() },
+        )
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val useTwoLineLayout = maxWidth < 340.dp || density.fontScale >= 1.35f
+            val useTwoLineLayout = maxWidth < 300.dp || density.fontScale >= 1.35f
 
             Column(modifier = Modifier.fillMaxWidth()) {
                 days.forEachIndexed { idx, day ->
@@ -204,6 +189,7 @@ private fun DayOutlookRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val density = LocalDensity.current
     val dayName = if (isToday) "Today" else formatWeekday(day.startMillis, timeZoneId, short = true)
     val lowStr = day.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
     val highStr = day.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) } ?: "–"
@@ -217,10 +203,15 @@ private fun DayOutlookRow(
         }
         if (isChartFocused) append(", focused in main chart")
     }
+    val tempColWidth = if (twoLine) {
+        38.dp * density.fontScale.coerceIn(1f, 1.55f)
+    } else {
+        38.dp
+    }
 
     val rowModifier = Modifier
         .fillMaxWidth()
-        .heightIn(min = 52.dp)
+        .heightIn(min = 48.dp)
         .background(if (isExpanded || isChartFocused) colors.wash else Color.Transparent)
         .clickable(role = Role.Button, onClick = onClick)
         .semantics(mergeDescendants = true) {
@@ -228,19 +219,20 @@ private fun DayOutlookRow(
             stateDescription = if (isExpanded) "Expanded" else "Collapsed"
             contentDescription = rowA11yDescription
         }
-        .padding(vertical = 10.dp, horizontal = 4.dp)
+        .padding(vertical = 9.dp, horizontal = 4.dp)
 
     if (twoLine) {
         Column(
             modifier = rowModifier,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
+                    modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -251,6 +243,7 @@ private fun DayOutlookRow(
                         ),
                         color = colors.ink,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Box(
                         modifier = Modifier
@@ -262,7 +255,7 @@ private fun DayOutlookRow(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (day.totalModelCount > 0) {
                         Row(
@@ -276,9 +269,10 @@ private fun DayOutlookRow(
                             )
                             Text(
                                 text = "${day.rainyModelCount}/${day.totalModelCount}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = if (hasRain) colors.rainColor else colors.softInk,
                                 maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -297,9 +291,12 @@ private fun DayOutlookRow(
             ) {
                 Text(
                     text = lowStr,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = colors.softInk,
+                    textAlign = TextAlign.End,
                     maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = tempColWidth),
                 )
                 ThermalRangeBar(
                     day = day,
@@ -310,9 +307,15 @@ private fun DayOutlookRow(
                 )
                 Text(
                     text = highStr,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
                     color = colors.ink,
+                    textAlign = TextAlign.Start,
                     maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.widthIn(min = tempColWidth),
                 )
             }
         }
@@ -320,7 +323,7 @@ private fun DayOutlookRow(
         Row(
             modifier = rowModifier,
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = dayName,
@@ -330,7 +333,7 @@ private fun DayOutlookRow(
                 color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(56.dp),
+                modifier = Modifier.width(50.dp),
             )
 
             Box(
@@ -341,7 +344,7 @@ private fun DayOutlookRow(
             )
 
             Row(
-                modifier = Modifier.widthIn(min = 42.dp),
+                modifier = Modifier.width(40.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -353,7 +356,7 @@ private fun DayOutlookRow(
                     )
                     Text(
                         text = "${day.rainyModelCount}/${day.totalModelCount}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = if (hasRain) colors.rainColor else colors.softInk,
                         maxLines = 1,
                         softWrap = false,
@@ -363,12 +366,12 @@ private fun DayOutlookRow(
 
             Text(
                 text = lowStr,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                 color = colors.softInk,
                 textAlign = TextAlign.End,
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier.widthIn(min = 40.dp),
+                modifier = Modifier.width(tempColWidth),
             )
 
             ThermalRangeBar(
@@ -381,12 +384,15 @@ private fun DayOutlookRow(
 
             Text(
                 text = highStr,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = colors.ink,
                 textAlign = TextAlign.Start,
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier.widthIn(min = 40.dp),
+                modifier = Modifier.width(tempColWidth),
             )
 
             ChevronDisclosureGlyph(
@@ -1027,16 +1033,21 @@ private fun DayModelPill(
         )
         Text(
             text = "$lo/$hi",
-            style = MaterialTheme.typography.labelSmall,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
             color = colors.softInk,
             maxLines = 1,
+            softWrap = false,
         )
         if (rainPart != null) {
             Text(
                 text = rainPart,
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = colors.rainColor,
                 maxLines = 1,
+                softWrap = false,
             )
         }
     }
