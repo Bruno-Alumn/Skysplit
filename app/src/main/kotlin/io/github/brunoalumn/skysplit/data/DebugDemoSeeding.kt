@@ -49,6 +49,7 @@ internal data class DebugDemoLaunchConfig(
     val offlineCached: Boolean = false,
     val emptyState: Boolean = false,
     val cityQuery: String? = null,
+    val stormBearingDeg: Double? = null,
 )
 
 /**
@@ -142,7 +143,10 @@ internal object DebugDemoSeeding {
      * over -2h + 3 forecast scans through +30m, paused on live "Now"), paired with `42 mph NW`
      * wind (`18.78 m/s`, `315°`), a NE-moving storm track (`25 mph`), and approaching-rain nowcast.
      */
-    fun buildImperialRadarState(nowMillis: Long): RadarState {
+    fun buildImperialRadarState(
+        nowMillis: Long,
+        stormBearingDeg: Double = 55.0,
+    ): RadarState {
         val tenMinSec = 600L
         val latestPastSec = (nowMillis / 1000L / tenMinSec) * tenMinSec
         val frames = buildList(16) {
@@ -169,7 +173,7 @@ internal object DebugDemoSeeding {
             windSpeedMs = 18.78, // 42 mph
             windDirectionDeg = 315.0, // NW
             stormTrack = StormTrackInfo(
-                bearingToDegrees = 55.0, // NE
+                bearingToDegrees = stormBearingDeg,
                 speedMs = 11.18, // 25 mph
             ),
             radarNowcastStartMillis = nowMillis + 25L * 60_000L,

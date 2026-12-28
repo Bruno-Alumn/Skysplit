@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -157,17 +158,18 @@ fun CitySheet(
         bodySpacing = 14.dp,
         bottomPadding = 24.dp,
     ) {
-            // Instant search input with clear button & progress indicator
+            // Calm borderless soft-wash search input matching SettingsSheet aesthetic
             MinimalTextField(
                 value = state.citySearchQuery,
                 onValueChange = onUpdateQuery,
                 placeholder = "Search city or region…",
+                borderless = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 onKeyboardAction = { onRetrySearch() },
                 leading = {
                     SearchGlyph(
-                        color = colors.softInk,
-                        size = 18.dp,
+                        color = LocalContentColor.current,
+                        size = if (useStackedGlance) 20.dp else 18.dp,
                     )
                 },
                 trailing = {
@@ -193,7 +195,7 @@ fun CitySheet(
                             ) {
                                 CloseGlyph(
                                     color = colors.softInk,
-                                    size = 16.dp,
+                                    size = if (useStackedGlance) 18.dp else 16.dp,
                                 )
                             }
                         }

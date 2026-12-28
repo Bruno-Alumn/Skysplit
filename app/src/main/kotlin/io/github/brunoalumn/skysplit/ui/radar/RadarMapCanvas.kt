@@ -654,6 +654,12 @@ internal fun RadarMapCanvas(
                     Color.White.copy(alpha = 0.94f)
                 }
 
+                val activeStormBearing = if (radarState.showRangeRings) radarState.stormTrack?.bearingToDegrees else null
+                val ringLabelAzimuthDeg = RadarMath.rangeRingLabelAzimuthDegrees(activeStormBearing)
+                val ringAzimuthRad = ringLabelAzimuthDeg * PI / 180.0
+                val ringDirX = sin(ringAzimuthRad).toFloat()
+                val ringDirY = (-cos(ringAzimuthRad)).toFloat()
+
                 fun drawRing(
                     radiusPx: Float,
                     label: androidx.compose.ui.text.TextLayoutResult?,
@@ -662,8 +668,8 @@ internal fun RadarMapCanvas(
                     drawCircle(color = ringHaloColor, radius = radiusPx, center = pos, style = ringHaloStroke)
                     drawCircle(color = ringStrokeColor, radius = radiusPx, center = pos, style = ringStroke)
                     if (label != null) {
-                        val lx = mx - label.size.width / 2f
-                        val ly = my - radiusPx - label.size.height / 2f
+                        val lx = mx + radiusPx * ringDirX - label.size.width / 2f
+                        val ly = my + radiusPx * ringDirY - label.size.height / 2f
                         if (lx in 4f..(size.width - label.size.width - 4f) &&
                             ly in 4f..(size.height - label.size.height - 4f)
                         ) {
@@ -683,9 +689,7 @@ internal fun RadarMapCanvas(
                     }
                 }
 
-                val placePinAbove = RadarMath.shouldPlacePinLabelAbove(
-                    if (radarState.showRangeRings) radarState.stormTrack?.bearingToDegrees else null,
-                )
+                val placePinAbove = RadarMath.shouldPlacePinLabelAbove(activeStormBearing)
                 val pinTopClearancePx = if (placePinAbove && measuredPinReadout != null) {
                     7.4.dp.toPx() + 6.dp.toPx() + measuredPinReadout.size.height.toFloat()
                 } else {

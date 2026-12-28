@@ -970,4 +970,34 @@ class RadarMathTest {
         )
         assertTrue(pinsNearRightControl.isEmpty(), "Pin overlapping right-edge control pills must be skipped: $pinsNearRightControl")
     }
+
+    @Test
+    fun `rangeRingLabelAzimuthDegrees rotates cleanly away from northward storm vectors`() {
+        // Default / non-colliding bearings keep ring labels cleanly at due North (0°)
+        assertEquals(0.0, RadarMath.rangeRingLabelAzimuthDegrees(null), 1e-6)
+        assertEquals(0.0, RadarMath.rangeRingLabelAzimuthDegrees(Double.NaN), 1e-6)
+        assertEquals(0.0, RadarMath.rangeRingLabelAzimuthDegrees(Double.POSITIVE_INFINITY), 1e-6)
+        assertEquals(0.0, RadarMath.rangeRingLabelAzimuthDegrees(40.0), 1e-6)
+        assertEquals(0.0, RadarMath.rangeRingLabelAzimuthDegrees(55.0), 1e-6)
+        assertEquals(0.0, RadarMath.rangeRingLabelAzimuthDegrees(180.0), 1e-6)
+        assertEquals(0.0, RadarMath.rangeRingLabelAzimuthDegrees(320.0), 1e-6)
+
+        // Due North and NNE storm vectors (< 40° East of North) rotate labels to NW (315°)
+        assertEquals(315.0, RadarMath.rangeRingLabelAzimuthDegrees(0.0), 1e-6)
+        assertEquals(315.0, RadarMath.rangeRingLabelAzimuthDegrees(360.0), 1e-6)
+        assertEquals(315.0, RadarMath.rangeRingLabelAzimuthDegrees(15.0), 1e-6)
+        assertEquals(315.0, RadarMath.rangeRingLabelAzimuthDegrees(39.0), 1e-6)
+
+        // NNW storm vectors (< 40° West of North) rotate labels to NE (45°)
+        assertEquals(45.0, RadarMath.rangeRingLabelAzimuthDegrees(321.0), 1e-6)
+        assertEquals(45.0, RadarMath.rangeRingLabelAzimuthDegrees(345.0), 1e-6)
+        assertEquals(45.0, RadarMath.rangeRingLabelAzimuthDegrees(-10.0), 1e-6)
+
+        // Exhaustive check: across all 360 integer storm bearings, angular separation is always >= 40°
+        for (deg in 0 until 360) {
+            val azimuth = RadarMath.rangeRingLabelAzimuthDegrees(deg.toDouble())
+            val diff = kotlin.math.abs(azimuth - deg.toDouble()).let { d -> minOf(d, 360.0 - d) }
+            assertTrue(diff >= 40.0 - 1e-6, "Bearing $deg° collided with ring label azimuth $azimuth° (sep=$diff°)")
+        }
+    }
 }

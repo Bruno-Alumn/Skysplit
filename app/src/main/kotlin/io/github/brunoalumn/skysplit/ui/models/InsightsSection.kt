@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -40,6 +42,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -135,6 +140,7 @@ fun InsightsSection(
             use24Hour = use24Hour,
         )
 
+        val isLargeInsightFont = LocalDensity.current.fontScale >= 1.5f
         InsightRow(
             eyebrow = stringResource(R.string.biggest_split),
             headline = splitValue,
@@ -142,7 +148,7 @@ fun InsightsSection(
             spokenDescription = splitSpoken,
             isSelected = splitHourIndex != null && selectedGlobalHourIndex == splitHourIndex,
             enabled = splitHourIndex != null,
-            leadingGlyph = { SplitGlyph(color = colors.softInk, size = 14.dp) },
+            leadingGlyph = { SplitGlyph(color = colors.softInk, size = if (isLargeInsightFont) 18.dp else 14.dp) },
             onClick = { splitHourIndex?.let(onJumpToHour) },
         )
 
@@ -484,6 +490,43 @@ private fun OutdoorWindowInsightBlock(
     val isNonDefaultPreset = selectedPreset != OutdoorPreset.GENERAL
     val triggerLabel = compactPresetTriggerLabel(selectedPreset)
     val useReflowHeader = density.fontScale >= 1.35f
+    val isLargeFont = density.fontScale >= 1.5f
+    val eyebrowLineHeightDp = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
+    val outdoorGlyphSize = if (isLargeFont) 18.dp else 14.dp
+    val accentDotSize = if (isLargeFont) 7.5.dp else 6.dp
+    val glyphTopPad = if (isLargeFont) ((eyebrowLineHeightDp - outdoorGlyphSize) / 2f).coerceAtLeast(0.dp) else 0.dp
+    val dotPlaceholderSp = with(density) { accentDotSize.toSp() }
+    val inlineDotText = remember(eyebrow, accentDotColor) {
+        buildAnnotatedString {
+            append(eyebrow.uppercase())
+            if (accentDotColor != null) {
+                append("\u00A0\u00A0")
+                appendInlineContent("agreement_dot")
+            }
+        }
+    }
+    val inlineDotContent = remember(accentDotColor, accentDotSize, dotPlaceholderSp) {
+        if (accentDotColor == null) {
+            emptyMap()
+        } else {
+            mapOf(
+                "agreement_dot" to InlineTextContent(
+                    Placeholder(
+                        width = dotPlaceholderSp,
+                        height = dotPlaceholderSp,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                    ),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(accentDotSize)
+                            .clip(CircleShape)
+                            .background(accentDotColor),
+                    )
+                },
+            )
+        }
+    }
 
     if (useReflowHeader) {
         Column(
@@ -500,12 +543,15 @@ private fun OutdoorWindowInsightBlock(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = if (isLargeFont) Alignment.Top else Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 8.dp else 6.dp),
                 ) {
-                    OutdoorGlyph(color = colors.softInk, size = 14.dp)
+                    Box(modifier = Modifier.padding(top = glyphTopPad)) {
+                        OutdoorGlyph(color = colors.softInk, size = outdoorGlyphSize)
+                    }
                     Text(
-                        text = eyebrow.uppercase(),
+                        text = inlineDotText,
+                        inlineContent = inlineDotContent,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.SemiBold,
                             letterSpacing = 0.7.sp,
@@ -516,14 +562,6 @@ private fun OutdoorWindowInsightBlock(
                             .weight(1f, fill = false)
                             .semantics { heading() },
                     )
-                    if (accentDotColor != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(accentDotColor),
-                        )
-                    }
                 }
 
                 Box {
@@ -536,9 +574,9 @@ private fun OutdoorWindowInsightBlock(
                                 contentDescription = "Outdoor activity preset: ${selectedPreset.label}. Tap to change."
                                 stateDescription = selectedPreset.label
                             }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                            .padding(end = 8.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 6.dp else 4.dp),
                     ) {
                         Text(
                             text = triggerLabel,
@@ -551,7 +589,7 @@ private fun OutdoorWindowInsightBlock(
                         )
                         ChevronDownGlyph(
                             color = if (isNonDefaultPreset) colors.ink else colors.softInk,
-                            size = 11.dp,
+                            size = if (isLargeFont) 14.dp else 11.dp,
                         )
                     }
                     OutdoorPresetDropdownMenu(
@@ -599,7 +637,7 @@ private fun OutdoorWindowInsightBlock(
                 if (enabled) {
                     ChevronRightGlyph(
                         color = if (isSelected) colors.ink else colors.strongLine,
-                        size = 14.dp,
+                        size = if (isLargeFont) 17.dp else 14.dp,
                     )
                 }
             }
@@ -813,7 +851,14 @@ private fun InsightRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
-    val fontScale = LocalDensity.current.fontScale
+    val density = LocalDensity.current
+    val fontScale = density.fontScale
+    val isLargeFont = fontScale >= 1.5f
+    val eyebrowLineHeightDp = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
+    val glyphTopPad = if (isLargeFont) ((eyebrowLineHeightDp - 18.dp) / 2f).coerceAtLeast(0.dp) else 0.dp
+    val accentDotSize = if (isLargeFont) 7.5.dp else 6.dp
+    val dotTopPad = if (isLargeFont) ((eyebrowLineHeightDp - accentDotSize) / 2f).coerceAtLeast(0.dp) else 0.dp
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -833,10 +878,12 @@ private fun InsightRow(
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = if (isLargeFont) Alignment.Top else Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 8.dp else 6.dp),
             ) {
-                leadingGlyph()
+                Box(modifier = Modifier.padding(top = glyphTopPad)) {
+                    leadingGlyph()
+                }
                 Text(
                     text = eyebrow.uppercase(),
                     style = MaterialTheme.typography.labelSmall.copy(
@@ -852,7 +899,8 @@ private fun InsightRow(
                 if (accentDotColor != null) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .padding(top = dotTopPad)
+                            .size(accentDotSize)
                             .clip(CircleShape)
                             .background(accentDotColor),
                     )
@@ -863,7 +911,7 @@ private fun InsightRow(
                 text = headline,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.ink,
-                maxLines = if (fontScale >= 1.5f) 3 else 2,
+                maxLines = if (isLargeFont) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
@@ -871,7 +919,7 @@ private fun InsightRow(
                 text = detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.softInk,
-                maxLines = if (fontScale >= 1.5f) 3 else 2,
+                maxLines = if (isLargeFont) 3 else 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -879,7 +927,7 @@ private fun InsightRow(
         if (enabled) {
             ChevronRightGlyph(
                 color = if (isSelected) colors.ink else colors.strongLine,
-                size = 14.dp,
+                size = if (isLargeFont) 17.dp else 14.dp,
             )
         }
     }

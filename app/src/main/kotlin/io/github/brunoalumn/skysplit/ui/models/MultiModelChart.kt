@@ -590,6 +590,7 @@ fun SelectedDayBanner(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.5f
     FlowRow(
         modifier = modifier
             .fillMaxWidth()
@@ -600,11 +601,11 @@ fun SelectedDayBanner(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 10.dp else 8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(if (isLargeFont) 8.5.dp else 7.dp)
                     .clip(CircleShape)
                     .background(colors.ink),
             )
@@ -631,7 +632,7 @@ fun SelectedDayBanner(
                     .border(0.75.dp, colors.hairline, CircleShape)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 7.dp else 5.dp),
             ) {
                 Text(
                     text = stringResource(R.string.back_to_48h),
@@ -639,7 +640,7 @@ fun SelectedDayBanner(
                     color = colors.ink,
                     maxLines = 1,
                 )
-                CloseGlyph(color = colors.softInk, size = 10.dp)
+                CloseGlyph(color = colors.softInk, size = if (isLargeFont) 13.dp else 10.dp)
             }
         }
     }
@@ -1443,6 +1444,7 @@ fun MultiModelChart(
 
         // Minimal inline gust legend badge (trailing top corner inside plot — never collides with Y-axis in LTR or RTL)
         if (metric == MetricKind.WIND && chartData.hasGusts) {
+            val isLargeFont = density.fontScale >= 1.5f
             val legendDiamond = remember { Path() }
             Row(
                 modifier = Modifier
@@ -1450,20 +1452,28 @@ fun MultiModelChart(
                     .padding(end = 10.dp, top = 2.dp)
                     .clip(CircleShape)
                     .background(colors.paper.copy(alpha = 0.85f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(
+                        horizontal = if (isLargeFont) 8.dp else 6.dp,
+                        vertical = if (isLargeFont) 3.dp else 2.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 7.dp else 5.dp),
             ) {
-                Canvas(modifier = Modifier.size(width = 14.dp, height = 8.dp)) {
+                Canvas(
+                    modifier = Modifier.size(
+                        width = if (isLargeFont) 20.dp else 14.dp,
+                        height = if (isLargeFont) 12.dp else 8.dp,
+                    ),
+                ) {
                     val cy = size.height / 2f
                     drawLine(
                         color = colors.softInk.copy(alpha = 0.7f),
                         start = Offset(0f, cy),
                         end = Offset(size.width, cy),
-                        strokeWidth = 1.25.dp.toPx(),
+                        strokeWidth = (if (isLargeFont) 1.5.dp else 1.25.dp).toPx(),
                         pathEffect = legendDashEffect,
                     )
-                    val r = 2.6.dp.toPx()
+                    val r = (if (isLargeFont) 3.5.dp else 2.6.dp).toPx()
                     val cx = size.width / 2f
                     legendDiamond.rewind()
                     legendDiamond.moveTo(cx, cy - r)
@@ -1656,6 +1666,9 @@ fun ChartThumbControls(
         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
         // Quick Models filter + Share actions (48dp touch targets; wraps cleanly at 2x font)
+        val isLargeActionFont = density.fontScale >= 1.5f
+        val actionGlyphSize = if (isLargeActionFont) 19.dp else 15.dp
+        val actionGlyphGap = if (isLargeActionFont) 9.dp else 7.dp
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1669,9 +1682,9 @@ fun ChartThumbControls(
                     .clickable(role = Role.Button, onClick = onOpenModels)
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(actionGlyphGap),
             ) {
-                SlidersGlyph(color = colors.ink, size = 15.dp)
+                SlidersGlyph(color = colors.ink, size = actionGlyphSize)
                 val countSuffix = if (activeModelCount in 1 until enabledModelCount) {
                     "$activeModelCount/$enabledModelCount"
                 } else {
@@ -1692,9 +1705,9 @@ fun ChartThumbControls(
                     .clickable(role = Role.Button, onClick = onShare)
                     .padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(actionGlyphGap),
             ) {
-                ShareGlyph(color = colors.softInk, size = 15.dp)
+                ShareGlyph(color = colors.softInk, size = actionGlyphSize)
                 Text(
                     text = stringResource(R.string.action_share),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),

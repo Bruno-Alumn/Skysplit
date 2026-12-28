@@ -63,14 +63,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -89,6 +87,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
@@ -106,6 +106,7 @@ import io.github.brunoalumn.skysplit.core.model.StormTrackInfo
 import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.glass.GlassSurface
 import io.github.brunoalumn.skysplit.ui.glass.captureGlassBackdrop
+import io.github.brunoalumn.skysplit.ui.glass.isGlassBlurSupported
 import io.github.brunoalumn.skysplit.ui.glass.rememberOptionalGlassBackdrop
 import io.github.brunoalumn.skysplit.ui.models.CityPinsGlyph
 import io.github.brunoalumn.skysplit.ui.models.MinusGlyph
@@ -735,12 +736,13 @@ fun RadarTab(
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                // Discreet map-corner attribution & span caption outside the bottom HUD card
+                // Discreet map-corner attribution & span caption with subtle map-matched frosted veil
                 RadarAttributionCornerCaption(
                     radarState = state.radarState,
+                    backdrop = mapBackdrop,
                     modifier = Modifier
                         .align(Alignment.End)
-                        .padding(end = 4.dp),
+                        .padding(end = 2.dp),
                 )
 
                 if (state.radarState.errorMessage != null) {
@@ -1882,6 +1884,7 @@ internal fun formatRadarAttributionLines(
 @Composable
 private fun RadarAttributionCornerCaption(
     radarState: RadarState,
+    backdrop: Backdrop?,
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
@@ -1909,35 +1912,47 @@ private fun RadarAttributionCornerCaption(
         fontFeatureSettings = "tnum",
         textAlign = TextAlign.End,
     )
-    val haloWidthPx = with(density) { 2.8.dp.toPx() }
-    val haloColor = if (colors.isDark) Color(0xFF0A0D12).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.90f)
-    val inkColor = if (colors.isDark) Color(0xFFE6EBF2).copy(alpha = 0.78f) else colors.ink.copy(alpha = 0.72f)
+    // Calm, borderless map-matched frosted veil so dashed 60 mi range rings never slice behind bare text.
+    val scrimShape = RoundedCornerShape(10.dp)
+    val useBlurBackdrop = backdrop != null && isGlassBlurSupported()
+    val scrimTint = if (colors.isDark) {
+        Color(0xFF0B1017).copy(alpha = if (useBlurBackdrop) 0.78f else 0.86f)
+    } else {
+        Color(0xFFF0F4F8).copy(alpha = if (useBlurBackdrop) 0.82f else 0.88f)
+    }
+    val inkColor = if (colors.isDark) Color(0xFFE6EBF2).copy(alpha = 0.82f) else colors.ink.copy(alpha = 0.76f)
+    val scrimModifier = if (backdrop != null && isGlassBlurSupported()) {
+        Modifier
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { scrimShape },
+                effects = { blur(8.dp.toPx()) },
+                highlight = null,
+                shadow = null,
+                onDrawSurface = { drawRect(scrimTint) },
+            )
+            .clip(scrimShape)
+    } else {
+        Modifier
+            .clip(scrimShape)
+            .background(scrimTint)
+    }
 
     Column(
-        modifier = modifier,
+        modifier = modifier
+            .then(scrimModifier)
+            .padding(horizontal = 8.dp, vertical = 3.dp),
         horizontalAlignment = Alignment.End,
         verticalArrangement = Arrangement.spacedBy(1.dp),
     ) {
         captionLines.forEach { line ->
-            Box {
-                Text(
-                    text = line,
-                    style = textStyle.copy(
-                        drawStyle = Stroke(width = haloWidthPx, join = StrokeJoin.Round),
-                    ),
-                    color = haloColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clearAndSetSemantics {},
-                )
-                Text(
-                    text = line,
-                    style = textStyle,
-                    color = inkColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                text = line,
+                style = textStyle,
+                color = inkColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

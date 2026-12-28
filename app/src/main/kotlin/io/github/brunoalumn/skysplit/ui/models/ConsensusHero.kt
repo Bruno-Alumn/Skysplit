@@ -453,15 +453,16 @@ private fun AemetInlineKeyCta(
             }
             .padding(vertical = if (stackTwoLines) 6.dp else 0.dp),
         verticalAlignment = if (stackTwoLines) Alignment.Top else Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (stackTwoLines) 8.dp else 6.dp),
     ) {
+        val ctaGlyphSize = if (stackTwoLines) 16.dp else 13.dp
         Box(
-            modifier = Modifier.padding(top = if (stackTwoLines) 4.dp else 0.dp),
+            modifier = Modifier.padding(top = if (stackTwoLines) 5.dp else 0.dp),
         ) {
             if (isInvalid) {
-                AlertTriangleGlyph(color = colors.caution, size = 13.dp)
+                AlertTriangleGlyph(color = colors.caution, size = ctaGlyphSize)
             } else {
-                KeyGlyph(color = colors.softInk, size = 13.dp)
+                KeyGlyph(color = colors.softInk, size = ctaGlyphSize)
             }
         }
         if (stackTwoLines) {
@@ -715,6 +716,8 @@ private fun FocusedModelDeltaStrip(
     onClear: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
+    val fontScale = LocalDensity.current.fontScale
+    val isLargeFont = fontScale >= 1.5f
     val modelColor = colors.modelColor(model)
     val modelVal = hour.modelValues[model]?.valueFor(metric)
     val consensusVal = hour.envelopeFor(metric)?.median
@@ -752,12 +755,12 @@ private fun FocusedModelDeltaStrip(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 8.dp else 6.dp),
                 modifier = Modifier.weight(1f),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(7.dp)
+                        .size(if (isLargeFont) 8.5.dp else 7.dp)
                         .clip(CircleShape)
                         .background(modelColor),
                 )
@@ -769,7 +772,7 @@ private fun FocusedModelDeltaStrip(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            CloseGlyph(color = colors.softInk, size = 11.dp)
+            CloseGlyph(color = colors.softInk, size = if (isLargeFont) 14.dp else 11.dp)
         }
     }
 }
@@ -794,13 +797,17 @@ private fun ModelValuesStrip(
         else -> Int.MAX_VALUE
     }
 
+    val isLargeFont = fontScale >= 1.5f
+    val modelDotSize = if (isLargeFont) 8.dp else 6.5.dp
+    val innerSpacing = if (isLargeFont) 6.dp else 4.5.dp
+
     FlowRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(vertical = 0.dp),
         maxItemsInEachRow = maxPerRow,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(if (fontScale >= 1.5f) (-4).dp else (-14).dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 16.dp else 12.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isLargeFont) 0.dp else (-14).dp),
     ) {
         comparison.models.forEach { model ->
             key(model) {
@@ -847,11 +854,11 @@ private fun ModelValuesStrip(
                                 vertical = 3.dp,
                             ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(innerSpacing),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(6.5.dp)
+                                .size(modelDotSize)
                                 .clip(CircleShape)
                                 .background(modelColor.copy(alpha = contentAlpha)),
                         )
@@ -899,6 +906,7 @@ private fun AgreementBadge(
     prefix: String?,
 ) {
     val colors = LocalSkysplitColors.current
+    val isLargeFont = LocalDensity.current.fontScale >= 1.5f
     val tint = colors.agreementColor(level)
     val label = agreementLabel(level)
     val text = if (prefix != null) "$prefix · $label" else "$label ${stringResource(R.string.agreement_suffix)}"
@@ -908,11 +916,11 @@ private fun AgreementBadge(
         modifier = Modifier
             .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 7.dp else 5.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(6.5.dp)
+                .size(if (isLargeFont) 8.dp else 6.5.dp)
                 .clip(CircleShape)
                 .background(tint),
         )
@@ -1042,13 +1050,14 @@ private fun RainOutlookBadge(
         use24Hour = use24Hour,
     )
 
+    val isLargeFont = LocalDensity.current.fontScale >= 1.5f
     Row(
         modifier = Modifier
             .semantics(mergeDescendants = true) { contentDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (isLargeFont) 6.dp else 4.dp),
     ) {
-        RainDropGlyph(color = accent, filled = isWet, size = 10.dp)
+        RainDropGlyph(color = accent, filled = isWet, size = if (isLargeFont) 13.dp else 10.dp)
         Text(
             text = bindNonBreakingWeatherUnits(label),
             style = MaterialTheme.typography.labelSmall.copy(

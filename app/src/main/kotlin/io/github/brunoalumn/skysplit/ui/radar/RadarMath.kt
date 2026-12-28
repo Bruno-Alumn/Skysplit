@@ -1427,6 +1427,20 @@ object RadarMath {
         return normalized in 145.0..215.0
     }
 
+    /**
+     * Selects the compass azimuth (in degrees, `0° = North`, clockwise) for range-ring distance
+     * labels (`30 mi` / `60 mi`, `50 km` / `100 km`). Defaults to due North (`0°`), and rotates
+     * cleanly to an upper-quadrant shoulder (`315°` NW or `45°` NE) whenever a northward
+     * storm-track vector (`within 40° of North`) would otherwise slice through the labels.
+     */
+    fun rangeRingLabelAzimuthDegrees(stormTrackBearingDeg: Double?): Double {
+        if (stormTrackBearingDeg == null || !stormTrackBearingDeg.isFinite()) return 0.0
+        val normalized = ((stormTrackBearingDeg % 360.0) + 360.0) % 360.0
+        val distFromNorth = minOf(normalized, 360.0 - normalized)
+        if (distFromNorth >= 40.0) return 0.0
+        return if (normalized < 180.0) 315.0 else 45.0
+    }
+
     /** Selects a clean geographic graticule degree spacing for [zoom] (~4–8 lines across viewport). */
     fun graticuleStepDegrees(zoom: Double): Double {
         val z = clampZoom(zoom)

@@ -134,6 +134,7 @@ class MainActivity : ComponentActivity() {
         private const val DEBUG_EXTRA_DEMO_OFFLINE_CACHED: String = "skysplit_demo_offline_cached"
         private const val DEBUG_EXTRA_DEMO_EMPTY: String = "skysplit_demo_empty"
         private const val DEBUG_EXTRA_DEMO_CITY_QUERY: String = "skysplit_demo_city_query"
+        private const val DEBUG_EXTRA_DEMO_STORM_BEARING: String = "skysplit_demo_storm_bearing"
 
         internal fun consumeDebugDemoConfig(intent: Intent?): DebugDemoLaunchConfig? {
             if (!BuildConfig.DEBUG || intent == null) return null
@@ -169,6 +170,8 @@ class MainActivity : ComponentActivity() {
             val offlineCached = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_OFFLINE_CACHED, false) }.getOrDefault(false)
             val emptyState = runCatching { intent.getBooleanExtra(DEBUG_EXTRA_DEMO_EMPTY, false) }.getOrDefault(false)
             val cityQuery = runCatching { intent.getStringExtra(DEBUG_EXTRA_DEMO_CITY_QUERY) }.getOrNull()
+            val stormBearingRaw = runCatching { intent.getFloatExtra(DEBUG_EXTRA_DEMO_STORM_BEARING, Float.NaN) }.getOrDefault(Float.NaN)
+            val stormBearingDeg = stormBearingRaw.takeIf { it.isFinite() }?.toDouble()
 
             val hasAny = seedAccuracy ||
                 scrubIndex != null ||
@@ -190,7 +193,8 @@ class MainActivity : ComponentActivity() {
                 offlineError ||
                 offlineCached ||
                 emptyState ||
-                !cityQuery.isNullOrBlank()
+                !cityQuery.isNullOrBlank() ||
+                stormBearingDeg != null
             if (!hasAny) return null
             return DebugDemoLaunchConfig(
                 seedAccuracy = seedAccuracy,
@@ -214,6 +218,7 @@ class MainActivity : ComponentActivity() {
                 offlineCached = offlineCached,
                 emptyState = emptyState,
                 cityQuery = cityQuery,
+                stormBearingDeg = stormBearingDeg,
             )
         }
 

@@ -7,6 +7,8 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -37,14 +39,17 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -558,6 +563,7 @@ internal fun MinimalTextField(
     singleLine: Boolean = true,
     isSecret: Boolean = false,
     revealSecret: Boolean = false,
+    borderless: Boolean = false,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     onKeyboardAction: KeyboardActionHandler? = null,
     leading: (@Composable () -> Unit)? = null,
@@ -565,6 +571,8 @@ internal fun MinimalTextField(
 ) {
     val colors = LocalSkysplitColors.current
     val textFieldState = rememberTextFieldState(initialText = value)
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
     val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
 
@@ -582,21 +590,55 @@ internal fun MinimalTextField(
         }
     }
 
-    val fieldBg = if (colors.isDark) colors.strongWash else colors.wash
-    val fieldBorder = if (colors.isDark) colors.strongLine.copy(alpha = 0.65f) else colors.hairline
+    val shape = RoundedCornerShape(if (borderless) 12.dp else 14.dp)
+    val targetBg = when {
+        borderless && isFocused -> if (colors.isDark) Color(0xFF22262C) else colors.strongWash
+        colors.isDark -> colors.strongWash
+        else -> colors.wash
+    }
+    val fieldBg by animateColorAsState(
+        targetValue = targetBg,
+        animationSpec = tween(durationMillis = 140),
+        label = "minimalFieldBg",
+    )
+    val targetBorder = when {
+        borderless && !isFocused -> Color.Transparent
+        borderless && isFocused -> colors.strongLine.copy(alpha = if (colors.isDark) 0.72f else 0.55f)
+        colors.isDark -> colors.strongLine.copy(alpha = 0.65f)
+        else -> colors.hairline
+    }
+    val fieldBorder by animateColorAsState(
+        targetValue = targetBorder,
+        animationSpec = tween(durationMillis = 140),
+        label = "minimalFieldBorder",
+    )
+    val leadingTint by animateColorAsState(
+        targetValue = if (isFocused) colors.ink else colors.softInk,
+        animationSpec = tween(durationMillis = 140),
+        label = "minimalFieldLeadingTint",
+    )
+
     Row(
         modifier = modifier
             .fillMaxWidth()
             .sizeIn(minHeight = 48.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(shape)
             .background(fieldBg)
-            .border(1.dp, fieldBorder, RoundedCornerShape(14.dp))
+            .then(
+                if (fieldBorder != Color.Transparent) {
+                    Modifier.border(1.dp, fieldBorder, shape)
+                } else {
+                    Modifier
+                },
+            )
             .padding(start = 14.dp, end = if (trailing != null) 4.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (leading != null) {
-            leading()
+            CompositionLocalProvider(LocalContentColor provides leadingTint) {
+                leading()
+            }
         }
         Box(
             modifier = Modifier
@@ -625,6 +667,7 @@ internal fun MinimalTextField(
                     cursorBrush = SolidColor(colors.ink),
                     keyboardOptions = keyboardOptions,
                     onKeyboardAction = onKeyboardAction,
+                    interactionSource = interactionSource,
                     modifier = Modifier.fillMaxWidth(),
                 )
             } else {
@@ -639,6 +682,7 @@ internal fun MinimalTextField(
                     cursorBrush = SolidColor(colors.ink),
                     keyboardOptions = keyboardOptions,
                     onKeyboardAction = onKeyboardAction,
+                    interactionSource = interactionSource,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }

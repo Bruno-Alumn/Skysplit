@@ -1288,7 +1288,10 @@ class SkysplitViewModel(
             val seededRadarState = if (seedImperialRadar) {
                 radarRefreshJob?.cancel()
                 radarManifestFetchedAtMillis = nowMillis
-                val radar = DebugDemoSeeding.buildImperialRadarState(nowMillis)
+                val radar = DebugDemoSeeding.buildImperialRadarState(
+                    nowMillis = nowMillis,
+                    stormBearingDeg = config.stormBearingDeg ?: 55.0,
+                )
                 seedDemoRadarEchoTiles(radar)
                 radar
             } else {
