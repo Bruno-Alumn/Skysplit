@@ -2,8 +2,9 @@
 import SwiftUI
 
 /// Interactive Radar canvas with pinch-to-zoom, drag-to-pan, OSM + RainViewer tiles,
-/// dark cartographic basemap filtering, soft radial precipitation cells in demo mode,
-/// range rings, storm track vector + explanatory badge, saved-city pins, and unified playback transport.
+/// balanced Light & Dark cartographic basemap styling, soft radial precipitation cells in demo mode,
+/// haloed range rings & regional labels, storm track vector, unified frosted HUD chrome,
+/// saved-city pins, and precision instrument timeline scrubber.
 struct RadarView: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var radar: IOSRadarStore
@@ -11,12 +12,16 @@ struct RadarView: View {
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var lastDragTranslation: CGSize = .zero
     @State private var lastPinchScale: CGFloat = 1.0
     @GestureState private var isPanning = false
     @GestureState private var isPinching = false
+
+    private static let darkMapMatrix = buildMapMatrix(.dark)
+    private static let lightMapMatrix = buildMapMatrix(.light)
 
     private var useImperial: Bool {
         store.windUnit == .mph || store.temperatureUnit == .fahrenheit
@@ -30,12 +35,10 @@ struct RadarView: View {
 
             ZStack {
                 radarCanvas
+                    .ignoresSafeArea(edges: .bottom)
                 overlayControls
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-
-            playbackFooter
         }
         .background(IOSTheme.background(scheme))
         .onAppear {
@@ -56,11 +59,35 @@ struct RadarView: View {
         }
     }
 
+    // MARK: - Frosted Instrument Chrome Tokens
+
+    private var hudTintFill: Color {
+        if scheme == .dark {
+            return Color(hex: 0x101620, opacity: reduceTransparency ? 0.96 : 0.64)
+        }
+        return Color.white.opacity(reduceTransparency ? 0.96 : 0.78)
+    }
+
+    private var hudStroke: Color {
+        if contrast == .increased {
+            return scheme == .dark ? Color.white.opacity(0.42) : Color(hex: 0x0D1014).opacity(0.36)
+        }
+        return scheme == .dark ? Color.white.opacity(0.18) : Color(hex: 0x0D1014).opacity(0.14)
+    }
+
+    private var hudDivider: Color {
+        scheme == .dark ? Color.white.opacity(0.14) : Color(hex: 0x0D1014).opacity(0.11)
+    }
+
+    private var hudShadow: Color {
+        Color.black.opacity(scheme == .dark ? 0.46 : 0.13)
+    }
+
     // MARK: - Nowcast Banner
 
     private func nowcastBanner(_ nowcast: RainNowcast) -> some View {
         let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
-        let primaryInfo = HStack(spacing: 6) {
+        return HStack(spacing: 6) {
             Image(systemName: "cloud.rain.fill")
                 .font(.footnote)
                 .foregroundStyle(IOSTheme.rain(scheme))
@@ -71,33 +98,10 @@ struct RadarView: View {
             Text("· \(nowcast.rainyModels)/\(nowcast.totalModels) models")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-        }
-
-        let trackInfo = Group {
-            if let track = radar.stormTrack {
-                let speed = store.formatter.detailed(track.speedMs, metric: .wind)
-                Text("Moving \(track.compassDirection) · \(speed)")
-                    .font(.caption.weight(.medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-        }
-
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                primaryInfo.fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 6)
-                trackInfo.fixedSize(horizontal: true, vertical: false)
-            }
-
-            VStack(alignment: .leading, spacing: 3) {
-                primaryInfo
-                trackInfo
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, isRegularWidth ? 24 : 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 9)
         .background(IOSTheme.elevated(scheme))
         .overlay(alignment: .bottom) { HairlineDivider() }
         .accessibilityElement(children: .combine)
@@ -114,7 +118,7 @@ struct RadarView: View {
                 guard canvasSize.width > 10, canvasSize.height > 10 else { return }
 
                 // Clean cartographic base tone
-                let baseBg = scheme == .dark ? Color(hex: 0x0B111A) : Color(hex: 0xE8EEF4)
+                let baseBg = scheme == .dark ? Color(hex: 0x0B111A) : Color(hex: 0xE7EDF4)
                 context.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(baseBg))
 
                 let cityOffset = radar.camera.offset(of: radar.cityPoint, tileSize: Double(RadarTimeline.tileSize))
@@ -127,123 +131,31 @@ struct RadarView: View {
                     drawLiveTiles(in: &context, size: canvasSize)
                 }
 
-                // 25 / 50 km (or 15 / 30 mi) range rings around active city
+                // 25 / 50 km (or 15 / 30 mi) haloed range rings around active city
                 if let rings = radar.camera.rangeRings(
                     for: radar.cityPoint,
                     tileSize: Double(RadarTimeline.tileSize),
                     useImperial: useImperial
                 ) {
-                    let ringColor = (scheme == .dark ? Color.white : Color.black).opacity(contrast == .increased ? 0.38 : 0.22)
-                    for (radius, label) in [(rings.innerRadiusPt, rings.innerLabel), (rings.outerRadiusPt, rings.outerLabel)] {
-                        let r = CGFloat(radius)
-                        guard r > 12, r < max(canvasSize.width, canvasSize.height) * 1.4 else { continue }
-                        let rect = CGRect(x: cx - r, y: cy - r, width: r * 2, height: r * 2)
-                        context.stroke(Path(ellipseIn: rect), with: .color(ringColor), style: StrokeStyle(lineWidth: 0.85, dash: [4, 4]))
-                        let txt = context.resolve(
-                            Text(label)
-                                .font(.system(size: 10, weight: .medium).monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        )
-                        context.draw(txt, at: CGPoint(x: cx, y: cy - r + 10), anchor: .center)
-                    }
+                    drawRangeRings(
+                        in: &context,
+                        rings: rings,
+                        center: CGPoint(x: cx, y: cy),
+                        canvasSize: canvasSize
+                    )
                 }
 
-                // Storm track vector arrow
+                // Storm track vector arrow (starts cleanly outside city marker dot)
                 if let track = radar.stormTrack {
-                    let rad = (track.bearingToDegrees - 90.0) * .pi / 180.0
-                    let length: CGFloat = 46
-                    let endPt = CGPoint(x: cx + CGFloat(cos(rad)) * length, y: cy + CGFloat(sin(rad)) * length)
-                    var shaft = Path()
-                    shaft.move(to: CGPoint(x: cx, y: cy))
-                    shaft.addLine(to: endPt)
-                    let halo = IOSTheme.canvasHalo(scheme).opacity(0.65)
-                    let arrowColor = IOSTheme.accent(scheme)
-                    context.stroke(shaft, with: .color(halo), style: StrokeStyle(lineWidth: 4.2, lineCap: .round))
-                    context.stroke(shaft, with: .color(arrowColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    let headLen: CGFloat = 9
-                    for side in [-1.0, 1.0] {
-                        let a = rad + .pi - side * 0.45
-                        var wing = Path()
-                        wing.move(to: endPt)
-                        wing.addLine(to: CGPoint(x: endPt.x + CGFloat(cos(a)) * headLen, y: endPt.y + CGFloat(sin(a)) * headLen))
-                        context.stroke(wing, with: .color(halo), style: StrokeStyle(lineWidth: 4.0, lineCap: .round))
-                        context.stroke(wing, with: .color(arrowColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    }
+                    drawStormTrackVector(in: &context, track: track, center: CGPoint(x: cx, y: cy))
                 }
 
-                // Active city marker + crisp city pill label
-                context.fill(Path(ellipseIn: CGRect(x: cx - 7, y: cy - 7, width: 14, height: 14)), with: .color(IOSTheme.canvasHalo(scheme)))
-                context.fill(Path(ellipseIn: CGRect(x: cx - 4.5, y: cy - 4.5, width: 9, height: 9)), with: .color(IOSTheme.accent(scheme)))
-
-                if let cityName = store.city?.name {
-                    let tempSuffix = store.summary?.temperature.map { " " + store.formatter.temperature($0.median) } ?? ""
-                    let resolvedCity = context.resolve(
-                        Text(cityName + tempSuffix)
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.primary)
-                    )
-                    let citySize = resolvedCity.measure(in: CGSize(width: 180, height: 24))
-                    let pillCenter = CGPoint(x: cx, y: cy + 20)
-                    let pillRect = CGRect(
-                        x: pillCenter.x - citySize.width / 2 - 8,
-                        y: pillCenter.y - citySize.height / 2 - 3.5,
-                        width: citySize.width + 16,
-                        height: citySize.height + 7
-                    )
-                    context.fill(
-                        Path(roundedRect: pillRect, cornerRadius: 8),
-                        with: .color(IOSTheme.background(scheme).opacity(scheme == .dark ? 0.86 : 0.92))
-                    )
-                    context.stroke(
-                        Path(roundedRect: pillRect, cornerRadius: 8),
-                        with: .color(IOSTheme.hairline(scheme, contrast: contrast)),
-                        lineWidth: 0.75
-                    )
-                    context.draw(resolvedCity, at: pillCenter, anchor: .center)
-                }
+                // Active city marker + high-contrast city pill label
+                drawActiveCityMarker(in: &context, at: CGPoint(x: cx, y: cy))
 
                 // Saved-city temperature pins
                 if radar.showCityPins {
-                    let candidates = radar.cityPins.filter { !$0.isSelected }.map { pin in
-                        RadarCityPinCandidate(
-                            id: pin.id,
-                            point: WorldPoint(latitude: pin.latitude, longitude: pin.longitude),
-                            payload: pin
-                        )
-                    }
-                    let placed = radar.camera.placeCityPins(
-                        candidates,
-                        activeLocation: radar.cityPoint,
-                        viewportWidth: Double(canvasSize.width),
-                        viewportHeight: Double(canvasSize.height),
-                        tileSize: Double(RadarTimeline.tileSize)
-                    )
-                    for pin in placed {
-                        let pt = CGPoint(x: pin.x, y: pin.y)
-                        let pillText = "\(pin.payload.name) \(pin.payload.temperatureText)"
-                        let resolved = context.resolve(
-                            Text(pillText)
-                                .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                                .foregroundStyle(.primary)
-                        )
-                        let textSize = resolved.measure(in: CGSize(width: 180, height: 24))
-                        let pillRect = CGRect(
-                            x: pt.x - textSize.width / 2 - 7,
-                            y: pt.y - textSize.height / 2 - 4,
-                            width: textSize.width + 14,
-                            height: textSize.height + 8
-                        )
-                        context.fill(
-                            Path(roundedRect: pillRect, cornerRadius: 8),
-                            with: .color(IOSTheme.background(scheme).opacity(0.88))
-                        )
-                        context.stroke(
-                            Path(roundedRect: pillRect, cornerRadius: 8),
-                            with: .color(IOSTheme.hairline(scheme, contrast: contrast)),
-                            lineWidth: 0.75
-                        )
-                        context.draw(resolved, at: pt, anchor: .center)
-                    }
+                    drawSavedCityPins(in: &context, canvasSize: canvasSize)
                 }
             }
             .onAppear { radar.updateViewport(size) }
@@ -284,6 +196,189 @@ struct RadarView: View {
         }
     }
 
+    private func drawRangeRings(
+        in context: inout GraphicsContext,
+        rings: RadarRangeRings,
+        center: CGPoint,
+        canvasSize: CGSize
+    ) {
+        let isDark = scheme == .dark
+        let ringColor = isDark
+            ? Color.white.opacity(contrast == .increased ? 0.72 : 0.56)
+            : Color(hex: 0x0D1014).opacity(contrast == .increased ? 0.62 : 0.46)
+        let ringHalo = isDark
+            ? Color.black.opacity(0.46)
+            : Color.white.opacity(0.76)
+        let pillFill = isDark
+            ? Color(hex: 0x0E141E, opacity: 0.88)
+            : Color.white.opacity(0.92)
+        let pillBorder = isDark
+            ? Color.white.opacity(0.24)
+            : Color(hex: 0x0D1014).opacity(0.20)
+        let labelInk = isDark ? Color(hex: 0xEEF3F9) : Color(hex: 0x0D1014)
+
+        let ringPairs: [(Double, String)] = [
+            (rings.outerRadiusPt, rings.outerLabel),
+            (rings.innerRadiusPt, rings.innerLabel),
+        ]
+        for (radius, label) in ringPairs {
+            let r = CGFloat(radius)
+            guard r > 14, r < max(canvasSize.width, canvasSize.height) * 1.4 else { continue }
+            let circle = Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
+            context.stroke(circle, with: .color(ringHalo), lineWidth: 2.0)
+            context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: 1.05, dash: [5, 4]))
+
+            let resolved = context.resolve(
+                Text(label)
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(labelInk)
+            )
+            let textSize = resolved.measure(in: CGSize(width: 90, height: 20))
+            let labelCenter = CGPoint(x: center.x, y: center.y - r)
+            let pillRect = CGRect(
+                x: labelCenter.x - textSize.width / 2 - 5,
+                y: labelCenter.y - textSize.height / 2 - 2,
+                width: textSize.width + 10,
+                height: textSize.height + 4
+            )
+            if pillRect.minX >= 10 && pillRect.maxX <= canvasSize.width - 10
+                && pillRect.minY >= 56 && pillRect.maxY <= canvasSize.height - 96 {
+                let pillPath = Path(roundedRect: pillRect, cornerRadius: 5)
+                context.fill(pillPath, with: .color(pillFill))
+                context.stroke(pillPath, with: .color(pillBorder), lineWidth: 0.65)
+                context.draw(resolved, at: labelCenter, anchor: .center)
+            }
+        }
+    }
+
+    private func drawStormTrackVector(in context: inout GraphicsContext, track: StormTrack, center: CGPoint) {
+        guard track.bearingToDegrees.isFinite else { return }
+        let rad = (track.bearingToDegrees - 90.0) * .pi / 180.0
+        let startOffset: CGFloat = 11
+        let length: CGFloat = 44
+        let startPt = CGPoint(x: center.x + CGFloat(cos(rad)) * startOffset, y: center.y + CGFloat(sin(rad)) * startOffset)
+        let endPt = CGPoint(x: center.x + CGFloat(cos(rad)) * (startOffset + length), y: center.y + CGFloat(sin(rad)) * (startOffset + length))
+
+        var shaft = Path()
+        shaft.move(to: startPt)
+        shaft.addLine(to: endPt)
+
+        let halo = scheme == .dark ? Color.black.opacity(0.76) : Color.white.opacity(0.92)
+        let arrowColor = IOSTheme.accent(scheme)
+        context.stroke(shaft, with: .color(halo), style: StrokeStyle(lineWidth: 4.5, lineCap: .round))
+        context.stroke(shaft, with: .color(arrowColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+
+        let headLen: CGFloat = 9
+        for side in [-1.0, 1.0] {
+            let a = rad + .pi - side * 0.48
+            var wing = Path()
+            wing.move(to: endPt)
+            wing.addLine(to: CGPoint(x: endPt.x + CGFloat(cos(a)) * headLen, y: endPt.y + CGFloat(sin(a)) * headLen))
+            context.stroke(wing, with: .color(halo), style: StrokeStyle(lineWidth: 4.3, lineCap: .round))
+            context.stroke(wing, with: .color(arrowColor), style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+        }
+    }
+
+    private func drawActiveCityMarker(in context: inout GraphicsContext, at center: CGPoint) {
+        let isDark = scheme == .dark
+        // Crisp 3-layer pin dot (drop shadow + luminous ring + accent core)
+        context.fill(
+            Path(ellipseIn: CGRect(x: center.x - 9, y: center.y - 8.5, width: 18, height: 18)),
+            with: .color(Color.black.opacity(isDark ? 0.45 : 0.24))
+        )
+        context.fill(
+            Path(ellipseIn: CGRect(x: center.x - 7, y: center.y - 7, width: 14, height: 14)),
+            with: .color(Color.white)
+        )
+        context.fill(
+            Path(ellipseIn: CGRect(x: center.x - 4.5, y: center.y - 4.5, width: 9, height: 9)),
+            with: .color(IOSTheme.accent(scheme))
+        )
+
+        guard let cityName = store.city?.name else { return }
+        let tempSuffix = store.summary?.temperature.map { " " + store.formatter.temperature($0.median) } ?? ""
+        let textInk = isDark ? Color(hex: 0xF5F7FA) : Color(hex: 0x0D1014)
+        let resolvedCity = context.resolve(
+            Text(cityName + tempSuffix)
+                .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
+                .foregroundStyle(textInk)
+        )
+        let citySize = resolvedCity.measure(in: CGSize(width: 200, height: 24))
+        let pillCenter = CGPoint(x: center.x, y: center.y + 22)
+        let pillRect = CGRect(
+            x: pillCenter.x - citySize.width / 2 - 9,
+            y: pillCenter.y - citySize.height / 2 - 4,
+            width: citySize.width + 18,
+            height: citySize.height + 8
+        )
+        let pillPath = Path(roundedRect: pillRect, cornerRadius: 9)
+        let shadowRect = pillRect.offsetBy(dx: 0, dy: 1.5)
+        context.fill(
+            Path(roundedRect: shadowRect, cornerRadius: 9),
+            with: .color(Color.black.opacity(isDark ? 0.42 : 0.16))
+        )
+        context.fill(
+            pillPath,
+            with: .color(isDark ? Color(hex: 0x0F151F, opacity: 0.94) : Color.white.opacity(0.96))
+        )
+        context.stroke(
+            pillPath,
+            with: .color(isDark ? Color.white.opacity(0.28) : Color(hex: 0x0D1014).opacity(0.22)),
+            lineWidth: contrast == .increased ? 1.1 : 0.85
+        )
+        context.draw(resolvedCity, at: pillCenter, anchor: .center)
+    }
+
+    private func drawSavedCityPins(in context: inout GraphicsContext, canvasSize: CGSize) {
+        let isDark = scheme == .dark
+        let textInk = isDark ? Color(hex: 0xF1F4F8) : Color(hex: 0x0D1014)
+        let candidates = radar.cityPins.filter { !$0.isSelected }.map { pin in
+            RadarCityPinCandidate(
+                id: pin.id,
+                point: WorldPoint(latitude: pin.latitude, longitude: pin.longitude),
+                payload: pin
+            )
+        }
+        let placed = radar.camera.placeCityPins(
+            candidates,
+            activeLocation: radar.cityPoint,
+            viewportWidth: Double(canvasSize.width),
+            viewportHeight: Double(canvasSize.height),
+            tileSize: Double(RadarTimeline.tileSize)
+        )
+        for pin in placed {
+            let pt = CGPoint(x: pin.x, y: pin.y)
+            let pillText = "\(pin.payload.name) \(pin.payload.temperatureText)"
+            let resolved = context.resolve(
+                Text(pillText)
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(textInk)
+            )
+            let textSize = resolved.measure(in: CGSize(width: 180, height: 24))
+            let pillRect = CGRect(
+                x: pt.x - textSize.width / 2 - 8,
+                y: pt.y - textSize.height / 2 - 4,
+                width: textSize.width + 16,
+                height: textSize.height + 8
+            )
+            let pillPath = Path(roundedRect: pillRect, cornerRadius: 8.5)
+            context.fill(
+                Path(roundedRect: pillRect.offsetBy(dx: 0, dy: 1), cornerRadius: 8.5),
+                with: .color(Color.black.opacity(isDark ? 0.36 : 0.14))
+            )
+            context.fill(
+                pillPath,
+                with: .color(isDark ? Color(hex: 0x101620, opacity: 0.90) : Color.white.opacity(0.94))
+            )
+            context.stroke(
+                pillPath,
+                with: .color(isDark ? Color.white.opacity(0.22) : Color(hex: 0x0D1014).opacity(0.18)),
+                lineWidth: 0.8
+            )
+            context.draw(resolved, at: pt, anchor: .center)
+        }
+    }
+
     private var radarAccessibilitySummary: String {
         var parts = ["Precipitation radar map centered on \(store.city?.name ?? "selected city")"]
         if let frame = radar.currentFrame {
@@ -300,32 +395,20 @@ struct RadarView: View {
 
     private func drawLiveTiles(in context: inout GraphicsContext, size: CGSize) {
         let mapTiles = radar.visibleMapTiles(in: size)
-        if scheme == .dark {
-            // Clean dark cartographic transform for OSM base tiles (preserves roads & labels without muddy black curtain)
-            context.drawLayer { layer in
-                layer.addFilter(.colorInvert())
-                layer.addFilter(.hueRotation(.degrees(180)))
-                layer.addFilter(.saturation(0.42))
-                layer.addFilter(.contrast(0.90))
-                layer.addFilter(.brightness(-0.08))
-                for tile in mapTiles {
-                    let url = MapTiles.url(for: tile.id)
-                    if let cg = radar.cachedImage(for: url) {
-                        let rect = CGRect(x: tile.left, y: tile.top, width: tile.size, height: tile.size)
-                        layer.draw(Image(decorative: cg, scale: 1), in: rect)
-                    }
-                }
-            }
-            // Delicate cool slate atmospheric veil to harmonize tile edges with OLED chrome
-            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: 0x0A1424, opacity: 0.16)))
-        } else {
+        let matrix = scheme == .dark ? Self.darkMapMatrix : Self.lightMapMatrix
+        context.drawLayer { layer in
+            layer.addFilter(.colorMatrix(matrix))
             for tile in mapTiles {
                 let url = MapTiles.url(for: tile.id)
                 if let cg = radar.cachedImage(for: url) {
                     let rect = CGRect(x: tile.left, y: tile.top, width: tile.size, height: tile.size)
-                    context.draw(Image(decorative: cg, scale: 1), in: rect)
+                    layer.draw(Image(decorative: cg, scale: 1).interpolation(.high), in: rect)
                 }
             }
+        }
+        if scheme == .dark {
+            // Subtle cool slate veil harmonizing OSM tiles with OLED chrome
+            context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(hex: 0x0A1424, opacity: 0.14)))
         }
 
         if radar.timeline != nil {
@@ -340,15 +423,39 @@ struct RadarView: View {
         }
     }
 
+    /// Crisp desaturated Light-mode & deep cool-slate Dark-mode basemap matrix matching Skysplit cross-platform radar.
+    private static func buildMapMatrix(_ scheme: ColorScheme) -> ColorMatrix {
+        let isDark = scheme == .dark
+        let saturation: Float = isDark ? 0 : 0.30
+        let scale: Float = isDark ? -0.80 : 0.85
+        let offset: Float = (isDark ? 226 : 38) / 255
+        let luminance: [Float] = [0.213, 0.715, 0.072]
+        func row(_ index: Int) -> [Float] {
+            (0..<3).map { column in
+                scale * (luminance[column] * (1 - saturation) + (column == index ? saturation : 0))
+            }
+        }
+
+        var matrix = ColorMatrix()
+        let red = row(0)
+        let green = row(1)
+        let blue = row(2)
+        (matrix.r1, matrix.r2, matrix.r3, matrix.r4, matrix.r5) = (red[0], red[1], red[2], 0, offset)
+        (matrix.g1, matrix.g2, matrix.g3, matrix.g4, matrix.g5) = (green[0], green[1], green[2], 0, offset)
+        (matrix.b1, matrix.b2, matrix.b3, matrix.b4, matrix.b5) = (blue[0], blue[1], blue[2], 0, offset + (isDark ? 8 / 255 : 0))
+        (matrix.a1, matrix.a2, matrix.a3, matrix.a4, matrix.a5) = (0, 0, 0, 1, 0)
+        return matrix
+    }
+
     private func drawDemoMapAndRadar(in context: inout GraphicsContext, size: CGSize, cityCenter: CGPoint) {
         let zoomScale = CGFloat(pow(2.0, radar.camera.zoom - RadarCamera.defaultZoom))
+        let isDark = scheme == .dark
 
         // 1. Stylized subtle land/terrain contours & river basin
-        let landTone = scheme == .dark ? Color(hex: 0x111926) : Color(hex: 0xF3F6FA)
-        let waterTone = scheme == .dark ? Color(hex: 0x0C1C30, opacity: 0.85) : Color(hex: 0xD2E3F4, opacity: 0.85)
-        let terrainStroke = (scheme == .dark ? Color.white : Color.black).opacity(scheme == .dark ? 0.045 : 0.05)
+        let landTone = isDark ? Color(hex: 0x111A28) : Color(hex: 0xF4F7FB)
+        let waterTone = isDark ? Color(hex: 0x0E233B, opacity: 0.90) : Color(hex: 0xC4DCF2, opacity: 0.90)
+        let terrainStroke = isDark ? Color.white.opacity(0.065) : Color(hex: 0x162233).opacity(0.075)
 
-        // Broad subtle plateau polygon filling land
         var plateau = Path()
         plateau.move(to: CGPoint(x: -40, y: size.height * 0.12))
         plateau.addCurve(
@@ -361,7 +468,6 @@ struct RadarView: View {
         plateau.closeSubpath()
         context.fill(plateau, with: .color(landTone))
 
-        // Winding river valley south-east of city center
         var river = Path()
         river.move(to: CGPoint(x: cityCenter.x - 280 * zoomScale, y: cityCenter.y + 130 * zoomScale))
         river.addCurve(
@@ -371,7 +477,6 @@ struct RadarView: View {
         )
         context.stroke(river, with: .color(waterTone), style: StrokeStyle(lineWidth: max(5 * zoomScale, 3), lineCap: .round))
 
-        // Subtle topographic contour lines NW (mountain ridge feel)
         for i in 1...3 {
             let offset = CGFloat(i) * 34 * zoomScale
             var ridge = Path()
@@ -384,13 +489,13 @@ struct RadarView: View {
         }
 
         // 2. Stylized orbital ring road + radial arterial roads anchored on the city
-        let majorRoadColor = scheme == .dark ? Color.white.opacity(0.09) : Color.black.opacity(0.095)
-        let minorRoadColor = scheme == .dark ? Color.white.opacity(0.045) : Color.black.opacity(0.05)
+        let majorRoadColor = isDark ? Color.white.opacity(0.115) : Color(hex: 0x162233).opacity(0.145)
+        let minorRoadColor = isDark ? Color.white.opacity(0.055) : Color(hex: 0x162233).opacity(0.075)
 
         let ringRadius = 32 * zoomScale
         if ringRadius > 8 && ringRadius < max(size.width, size.height) {
             let ringRect = CGRect(x: cityCenter.x - ringRadius, y: cityCenter.y - ringRadius, width: ringRadius * 2, height: ringRadius * 2)
-            context.stroke(Path(ellipseIn: ringRect), with: .color(majorRoadColor), lineWidth: 1.2)
+            context.stroke(Path(ellipseIn: ringRect), with: .color(majorRoadColor), lineWidth: 1.25)
         }
 
         let roadBearings: [(angleDeg: Double, curve: CGFloat)] = [
@@ -406,49 +511,18 @@ struct RadarView: View {
             var road = Path()
             road.move(to: cityCenter)
             road.addQuadCurve(to: CGPoint(x: endX, y: endY), control: CGPoint(x: midX, y: midY))
-            context.stroke(road, with: .color(majorRoadColor), style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+            context.stroke(road, with: .color(majorRoadColor), style: StrokeStyle(lineWidth: 1.15, lineCap: .round))
         }
 
-        // Secondary regional cross-link
         var crossLink = Path()
         crossLink.move(to: CGPoint(x: cityCenter.x - 190 * zoomScale, y: cityCenter.y - 95 * zoomScale))
         crossLink.addQuadCurve(
             to: CGPoint(x: cityCenter.x + 210 * zoomScale, y: cityCenter.y + 115 * zoomScale),
             control: CGPoint(x: cityCenter.x + 25 * zoomScale, y: cityCenter.y + 60 * zoomScale)
         )
-        context.stroke(crossLink, with: .color(minorRoadColor), lineWidth: 0.85)
+        context.stroke(crossLink, with: .color(minorRoadColor), lineWidth: 0.9)
 
-        // Subtle regional town reference labels (keeps iPad 13" cartographically grounded)
-        let regionalLabels: [(name: String, dx: CGFloat, dy: CGFloat)] = store.city?.id == 3117735
-            ? [
-                ("Segovia", -96, -118),
-                ("Guadalajara", 142, -52),
-                ("Toledo", -68, 134),
-                ("Ávila", -158, -32),
-                ("Aranjuez", 34, 128),
-            ]
-            : [
-                ("N Sector", -16, -124),
-                ("E Ridge", 128, -28),
-                ("S Valley", -38, 122),
-                ("W Basin", -144, 18),
-            ]
-        for ref in regionalLabels {
-            let pt = CGPoint(x: cityCenter.x + ref.dx * zoomScale, y: cityCenter.y + ref.dy * zoomScale)
-            guard pt.x > 24 && pt.x < size.width - 24 && pt.y > 54 && pt.y < size.height - 24 else { continue }
-            context.fill(
-                Path(ellipseIn: CGRect(x: pt.x - 2, y: pt.y - 2, width: 4, height: 4)),
-                with: .color(Color.secondary.opacity(0.45))
-            )
-            let resolved = context.resolve(
-                Text(ref.name)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary.opacity(0.72))
-            )
-            context.draw(resolved, at: CGPoint(x: pt.x, y: pt.y - 9), anchor: .center)
-        }
-
-        // 3. Soft layered radial precipitation cells moving SW → NE (no hard concentric bullseye!)
+        // 3. Soft layered radial precipitation cells moving SW → NE (drawn beneath haloed town labels for clean legibility)
         let progress = CGFloat(radar.frameIndex - 6) * 14 * zoomScale
         let bandOrigin = CGPoint(
             x: cityCenter.x - 24 * zoomScale + progress * 0.92,
@@ -469,16 +543,13 @@ struct RadarView: View {
         let heavyRed = Color(hex: 0xEF4444)
 
         let cells: [RainCell] = [
-            // Broad feathered light-rain stratiform shield along SW→NE frontal band
             RainCell(dx: -72, dy: 44, radius: 138, inner: lightStratiform.opacity(0.36), mid: lightStratiform.opacity(0.16)),
             RainCell(dx: -10, dy: 8, radius: 156, inner: lightStratiform.opacity(0.38), mid: lightStratiform.opacity(0.18)),
             RainCell(dx: 68, dy: -36, radius: 128, inner: lightStratiform.opacity(0.34), mid: lightStratiform.opacity(0.14)),
             RainCell(dx: 122, dy: -68, radius: 96, inner: lightStratiform.opacity(0.28), mid: lightStratiform.opacity(0.10)),
-            // Moderate cobalt embedded rain corridors
             RainCell(dx: -44, dy: 26, radius: 82, inner: moderateBlue.opacity(0.46), mid: moderateBlue.opacity(0.20)),
             RainCell(dx: 14, dy: -6, radius: 92, inner: moderateBlue.opacity(0.50), mid: moderateBlue.opacity(0.22)),
             RainCell(dx: 76, dy: -42, radius: 68, inner: moderateBlue.opacity(0.42), mid: moderateBlue.opacity(0.16)),
-            // Embedded convective cores (placed cleanly inside moderate zones without muddy overlap)
             RainCell(dx: -24, dy: 14, radius: 42, inner: convectiveAmber.opacity(0.68), mid: convectiveAmber.opacity(0.24)),
             RainCell(dx: 26, dy: -14, radius: 36, inner: convectiveAmber.opacity(0.62), mid: convectiveAmber.opacity(0.20)),
             RainCell(dx: -18, dy: 11, radius: 19, inner: heavyRed.opacity(0.76), mid: heavyRed.opacity(0.22)),
@@ -500,66 +571,74 @@ struct RadarView: View {
                 )
             }
         }
+
+        // 4. Haloed regional town reference labels (legible over both basemap and rain bands in Light & Dark modes)
+        let regionalLabels: [(name: String, dx: CGFloat, dy: CGFloat)] = store.city?.id == 3117735
+            ? [
+                ("Segovia", -96, -118),
+                ("Guadalajara", 142, -52),
+                ("Toledo", -68, 134),
+                ("Ávila", -158, -32),
+                ("Aranjuez", 34, 128),
+            ]
+            : [
+                ("N Sector", -16, -124),
+                ("E Ridge", 128, -28),
+                ("S Valley", -38, 122),
+                ("W Basin", -144, 18),
+            ]
+
+        let townInk = isDark ? Color(hex: 0xE7EDF6).opacity(0.92) : Color(hex: 0x16202E).opacity(0.90)
+        let townHalo = isDark ? Color(hex: 0x0B111A).opacity(0.88) : Color.white.opacity(0.90)
+        let haloOffsets: [CGPoint] = [
+            CGPoint(x: -1.0, y: 0), CGPoint(x: 1.0, y: 0),
+            CGPoint(x: 0, y: -1.0), CGPoint(x: 0, y: 1.0),
+            CGPoint(x: -0.75, y: -0.75), CGPoint(x: 0.75, y: 0.75),
+        ]
+
+        for ref in regionalLabels {
+            let pt = CGPoint(x: cityCenter.x + ref.dx * zoomScale, y: cityCenter.y + ref.dy * zoomScale)
+            guard pt.x > 34 && pt.x < size.width - 34 && pt.y > 76 && pt.y < size.height - 108 else { continue }
+
+            context.fill(
+                Path(ellipseIn: CGRect(x: pt.x - 3.2, y: pt.y - 3.2, width: 6.4, height: 6.4)),
+                with: .color(townHalo)
+            )
+            context.fill(
+                Path(ellipseIn: CGRect(x: pt.x - 2.0, y: pt.y - 2.0, width: 4.0, height: 4.0)),
+                with: .color(townInk)
+            )
+
+            let labelPos = CGPoint(x: pt.x, y: pt.y - 10)
+            let haloText = context.resolve(
+                Text(ref.name)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(townHalo)
+            )
+            for delta in haloOffsets {
+                context.draw(haloText, at: CGPoint(x: labelPos.x + delta.x, y: labelPos.y + delta.y), anchor: .center)
+            }
+            let mainText = context.resolve(
+                Text(ref.name)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(townInk)
+            )
+            context.draw(mainText, at: labelPos, anchor: .center)
+        }
     }
 
-    // MARK: - Map Floating Controls & Legend (Crisp Hairlines + Elevation)
+    // MARK: - Unified Frosted Map HUD & Floating Controls
 
     private var overlayControls: some View {
-        let controlBorder = IOSTheme.hairline(scheme, contrast: contrast)
-        let controlShadow = Color.black.opacity(scheme == .dark ? 0.40 : 0.11)
+        let strokeWidth: CGFloat = contrast == .increased ? 1.0 : 0.75
 
-        return VStack {
+        return VStack(spacing: 0) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 8) {
-                    // Intensity legend pill
-                    HStack(spacing: 5) {
-                        Text("Light")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.primary.opacity(0.88))
-                        LinearGradient(
-                            colors: [Color(hex: 0x38BDF8), Color(hex: 0x1D7AF2), Color(hex: 0xF5BE41), Color(hex: 0xEF4444)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .frame(width: 58, height: 6)
-                        .clipShape(Capsule())
-                        Text("Heavy")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.primary.opacity(0.88))
-                    }
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 7)
-                    .background(.regularMaterial, in: Capsule())
-                    .overlay(Capsule().strokeBorder(controlBorder, lineWidth: 0.75))
-                    .shadow(color: controlShadow, radius: 4, y: 1.5)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("Rain intensity legend, light blue to heavy red")
+                unifiedTopLeftHUD(strokeWidth: strokeWidth)
 
-                    // Storm-track explanatory badge (always explains the storm arrow on map!)
-                    if let track = radar.stormTrack {
-                        let speed = store.formatter.detailed(track.speedMs, metric: .wind)
-                        HStack(spacing: 5) {
-                            Image(systemName: "arrow.up.right")
-                                .font(.caption2.weight(.bold))
-                                .foregroundStyle(IOSTheme.accent(scheme))
-                                .accessibilityHidden(true)
-                            Text("Moving \(track.compassDirection) · \(speed)")
-                                .font(.caption2.weight(.semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary.opacity(0.9))
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.regularMaterial, in: Capsule())
-                        .overlay(Capsule().strokeBorder(controlBorder, lineWidth: 0.75))
-                        .shadow(color: controlShadow, radius: 4, y: 1.5)
-                        .accessibilityElement(children: .combine)
-                    }
-                }
+                Spacer(minLength: 10)
 
-                Spacer()
-
-                // Zoom & recenter controls (44pt minimum HIG hit targets with crisp borders)
+                // Zoom & recenter controls (44pt minimum HIG hit targets with matched frosted hairline chrome)
                 VStack(spacing: 8) {
                     Button { radar.recenter() } label: {
                         Image(systemName: "location.fill")
@@ -567,8 +646,9 @@ struct RadarView: View {
                             .foregroundStyle(.primary)
                             .frame(width: 44, height: 44)
                             .background(.regularMaterial, in: Circle())
-                            .overlay(Circle().strokeBorder(controlBorder, lineWidth: 0.75))
-                            .shadow(color: controlShadow, radius: 4, y: 1.5)
+                            .background(hudTintFill, in: Circle())
+                            .overlay(Circle().strokeBorder(hudStroke, lineWidth: strokeWidth))
+                            .shadow(color: hudShadow, radius: 5, y: 1.5)
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -584,7 +664,11 @@ struct RadarView: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Zoom in radar")
-                        Divider().frame(width: 26)
+
+                        Rectangle()
+                            .fill(hudDivider)
+                            .frame(width: 26, height: 0.5)
+
                         Button { radar.zoomStep(-1) } label: {
                             Image(systemName: "minus")
                                 .font(.footnote.weight(.semibold))
@@ -596,84 +680,161 @@ struct RadarView: View {
                         .accessibilityLabel("Zoom out radar")
                     }
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .background(hudTintFill, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(controlBorder, lineWidth: 0.75)
+                            .strokeBorder(hudStroke, lineWidth: strokeWidth)
                     )
-                    .shadow(color: controlShadow, radius: 4, y: 1.5)
+                    .shadow(color: hudShadow, radius: 5, y: 1.5)
                 }
             }
-            .padding(14)
+            .padding(.horizontal, isRegularWidth ? 18 : 14)
+            .padding(.top, 12)
 
-            Spacer()
+            Spacer(minLength: 0)
 
-            if radar.isLoading && radar.timeline == nil {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Loading radar…")
-                        .font(.caption.weight(.medium))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(controlBorder, lineWidth: 0.75))
-                .padding(.bottom, 12)
-            } else if radar.hasFailed {
-                HStack(spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(IOSTheme.warning(scheme))
-                        .accessibilityHidden(true)
-                    Text("Radar temporarily unavailable")
-                        .font(.caption.weight(.medium))
-                    Button("Retry") { radar.reload() }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent(scheme))
-                        .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(controlBorder, lineWidth: 0.75))
-                .padding(.bottom, 12)
-            } else if radar.isTimelineStale && !radar.isLoading {
-                HStack(spacing: 10) {
-                    Image(systemName: "clock.arrow.circlepath")
-                        .font(.caption)
-                        .foregroundStyle(IOSTheme.warning(scheme))
-                        .accessibilityHidden(true)
-                    Text("Radar frames outdated")
-                        .font(.caption.weight(.medium))
-                    Button("Refresh") { radar.reload() }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent(scheme))
-                        .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().strokeBorder(controlBorder, lineWidth: 0.75))
-                .padding(.bottom, 12)
-            }
+            statusBannerIfNeeded(strokeWidth: strokeWidth)
+
+            playbackHUD(strokeWidth: strokeWidth)
+                .frame(maxWidth: isRegularWidth ? 620 : .infinity)
+                .padding(.horizontal, isRegularWidth ? 20 : 12)
+                .padding(.bottom, isRegularWidth ? 16 : 10)
         }
     }
 
-    // MARK: - Playback Controls Footer (Unified Circular Buttons + Breathing Room)
+    /// ONE calm frosted hairline-divided HUD capsule combining the intensity legend and storm track readout.
+    private func unifiedTopLeftHUD(strokeWidth: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Light")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary.opacity(0.90))
+                LinearGradient(
+                    colors: [Color(hex: 0x38BDF8), Color(hex: 0x1D7AF2), Color(hex: 0xF5BE41), Color(hex: 0xEF4444)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 62, height: 5.5)
+                .clipShape(Capsule())
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                Text("Heavy")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.primary.opacity(0.90))
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Rain intensity legend, light blue to heavy red")
 
-    private var playbackFooter: some View {
+            if let track = radar.stormTrack {
+                let speed = store.formatter.detailed(track.speedMs, metric: .wind)
+                Rectangle()
+                    .fill(hudDivider)
+                    .frame(height: 0.5)
+
+                HStack(spacing: 5) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(IOSTheme.accent(scheme))
+                        .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 45))
+                        .accessibilityHidden(true)
+                    Text("Moving \(track.compassDirection) · \(speed)")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary.opacity(0.92))
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Storm moving \(track.compassDirection) at \(speed)")
+            }
+        }
+        .fixedSize(horizontal: true, vertical: true)
+        .background(.regularMaterial, in: shape)
+        .background(hudTintFill, in: shape)
+        .overlay(shape.strokeBorder(hudStroke, lineWidth: strokeWidth))
+        .shadow(color: hudShadow, radius: 6, y: 2)
+    }
+
+    @ViewBuilder
+    private func statusBannerIfNeeded(strokeWidth: CGFloat) -> some View {
+        if radar.isLoading && radar.timeline == nil {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Loading radar…")
+                    .font(.caption.weight(.medium))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .background(hudTintFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
+            .shadow(color: hudShadow, radius: 4, y: 1.5)
+            .padding(.bottom, 10)
+        } else if radar.hasFailed {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(IOSTheme.warning(scheme))
+                    .accessibilityHidden(true)
+                Text("Radar temporarily unavailable")
+                    .font(.caption.weight(.medium))
+                Button("Retry") { radar.reload() }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(IOSTheme.accent(scheme))
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .background(hudTintFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
+            .shadow(color: hudShadow, radius: 4, y: 1.5)
+            .padding(.bottom, 10)
+        } else if radar.isTimelineStale && !radar.isLoading {
+            HStack(spacing: 10) {
+                Image(systemName: "clock.arrow.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(IOSTheme.warning(scheme))
+                    .accessibilityHidden(true)
+                Text("Radar frames outdated")
+                    .font(.caption.weight(.medium))
+                Button("Refresh") { radar.reload() }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(IOSTheme.accent(scheme))
+                    .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.regularMaterial, in: Capsule())
+            .background(hudTintFill, in: Capsule())
+            .overlay(Capsule().strokeBorder(hudStroke, lineWidth: strokeWidth))
+            .shadow(color: hudShadow, radius: 4, y: 1.5)
+            .padding(.bottom, 10)
+        }
+    }
+
+    // MARK: - Bottom Precision Instrument Timeline HUD
+
+    private func playbackHUD(strokeWidth: CGFloat) -> some View {
         let frames = radar.timeline?.frames ?? []
         let frame = radar.currentFrame
-        let border = IOSTheme.hairline(scheme, contrast: contrast)
+        let isLatestObserved = radar.timeline.map {
+            frame?.isForecast == false && radar.frameIndex == $0.latestPastIndex
+        } ?? false
+        let buttonFill = scheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.055)
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
 
         let playButton = Button {
             radar.togglePlayback()
         } label: {
             Image(systemName: radar.isPlaying ? "pause.fill" : "play.fill")
-                .font(.body.weight(.semibold))
+                .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(IOSTheme.subtleFill(scheme)))
-                .overlay(Circle().strokeBorder(border, lineWidth: 0.5))
+                .background(Circle().fill(buttonFill))
+                .overlay(Circle().strokeBorder(hudDivider, lineWidth: 0.75))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -689,23 +850,37 @@ struct RadarView: View {
                 .monospacedDigit()
                 .foregroundStyle(.primary)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(IOSTheme.subtleFill(scheme)))
-                .overlay(Circle().strokeBorder(border, lineWidth: 0.5))
+                .background(Circle().fill(buttonFill))
+                .overlay(Circle().strokeBorder(hudDivider, lineWidth: 0.75))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .disabled(frames.count < 2)
+        .opacity(frames.count < 2 ? 0.45 : 1.0)
         .accessibilityLabel("Playback speed \(radar.speed)x")
         .accessibilityHint("Double-tap to toggle 1x or 2x playback speed.")
 
         let timelineMeta = Group {
             if let frame {
+                let statusColor: Color = if frame.isForecast {
+                    IOSTheme.warning(scheme)
+                } else if isLatestObserved {
+                    IOSTheme.color(for: .high, scheme: scheme)
+                } else {
+                    Color.secondary.opacity(0.75)
+                }
                 HStack(spacing: 6) {
+                    Circle()
+                        .fill(statusColor)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
                     Text(store.timeLabels.time(frame.time))
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
+                        .foregroundStyle(.primary)
                     Text(frame.isForecast ? "Forecast" : "Observed")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(frame.isForecast ? IOSTheme.accent(scheme) : .secondary)
+                        .foregroundStyle(frame.isForecast ? IOSTheme.warning(scheme) : .secondary)
                 }
             } else {
                 Text(radar.isLoading ? "Loading radar…" : "Radar")
@@ -714,61 +889,242 @@ struct RadarView: View {
             }
         }
 
-        let sliderView = Group {
-            if frames.count > 1 {
-                Slider(
-                    value: Binding(
-                        get: { Double(radar.frameIndex) },
-                        set: { radar.selectFrame(Int($0.rounded())) }
-                    ),
-                    in: 0...Double(frames.count - 1),
-                    step: 1
-                )
-                .tint(IOSTheme.accent(scheme))
-                .padding(.vertical, 2)
-                .accessibilityLabel("Radar timeline frame")
-                .accessibilityValue(frame.map { "\(store.timeLabels.time($0.time)), \($0.isForecast ? "Forecast" : "Observed")" } ?? "Unavailable")
-            }
-        }
+        let scrubber = RadarInstrumentScrubber(
+            timeline: radar.timeline,
+            frameIndex: radar.frameIndex,
+            timeLabels: store.timeLabels,
+            onSelectFrame: { radar.selectFrame($0) }
+        )
 
-        return VStack(spacing: 0) {
-            HairlineDivider()
+        return Group {
             if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 12) {
                         playButton
                         timelineMeta
-                        Spacer()
+                        Spacer(minLength: 4)
                         speedButton
                     }
-                    sliderView
+                    if frames.count > 1 {
+                        scrubber
+                    }
                     Text("RainViewer · OSM")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, isRegularWidth ? 24 : 16)
-                .padding(.top, 12)
-                .padding(.bottom, 14)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
             } else {
-                HStack(alignment: .center, spacing: 14) {
+                HStack(alignment: .center, spacing: 12) {
                     playButton
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
                             timelineMeta
-                            Spacer()
+                            Spacer(minLength: 6)
                             Text("RainViewer · OSM")
                                 .font(.caption2)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.secondary.opacity(0.85))
+                                .lineLimit(1)
                         }
-                        sliderView
+                        .padding(.bottom, -6)
+
+                        if frames.count > 1 {
+                            scrubber
+                        }
                     }
+
                     speedButton
                 }
-                .padding(.horizontal, isRegularWidth ? 24 : 16)
-                .padding(.top, 12)
-                .padding(.bottom, 14)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
             }
         }
-        .background(IOSTheme.background(scheme))
+        .background(.regularMaterial, in: shape)
+        .background(hudTintFill, in: shape)
+        .overlay(shape.strokeBorder(hudStroke, lineWidth: strokeWidth))
+        .shadow(color: hudShadow, radius: 10, y: 3)
+    }
+}
+
+// MARK: - Custom Precision Instrument Scrubber (>= 44pt Vertical Hit Area)
+
+private struct RadarInstrumentScrubber: View {
+    let timeline: RadarTimeline?
+    let frameIndex: Int
+    let timeLabels: TimeLabels
+    let onSelectFrame: (Int) -> Void
+
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var isDragging = false
+
+    private static let thumbDiameter: CGFloat = 15
+    private static let activeThumbDiameter: CGFloat = 18
+
+    var body: some View {
+        let count = timeline?.frames.count ?? 0
+        let latestPast = timeline?.latestPastIndex ?? max(count - 1, 0)
+        let hasForecast = timeline?.hasForecast == true
+        let safeIndex = timeline?.clampedIndex(frameIndex) ?? 0
+        let isInForecast = timeline?.frame(at: safeIndex)?.isForecast ?? false
+
+        let accent = IOSTheme.accent(scheme)
+        let forecastTint = IOSTheme.warning(scheme)
+        let liveTint = IOSTheme.color(for: .high, scheme: scheme)
+        let trackBg = Color.primary.opacity(scheme == .dark ? (contrast == .increased ? 0.28 : 0.18) : (contrast == .increased ? 0.24 : 0.14))
+
+        GeometryReader { proxy in
+            let inset = Self.activeThumbDiameter / 2
+            let trackWidth = max(proxy.size.width - inset * 2, 1)
+            let xFor: (Int) -> CGFloat = { index in
+                guard count > 1 else { return inset + trackWidth / 2 }
+                return inset + trackWidth * CGFloat(index) / CGFloat(count - 1)
+            }
+
+            let thumbSize = isDragging ? Self.activeThumbDiameter : Self.thumbDiameter
+            let thumbX = xFor(safeIndex)
+
+            ZStack(alignment: .leading) {
+                Canvas { context, size in
+                    let cy = size.height / 2
+                    let startX = inset
+                    let endX = size.width - inset
+                    let pastEndX = hasForecast ? xFor(latestPast) : endX
+                    let activeX = count > 0 ? xFor(safeIndex) : startX
+
+                    // 1. Observed track base
+                    var pastTrack = Path()
+                    pastTrack.move(to: CGPoint(x: startX, y: cy))
+                    pastTrack.addLine(to: CGPoint(x: pastEndX, y: cy))
+                    context.stroke(
+                        pastTrack,
+                        with: .color(trackBg),
+                        style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                    )
+
+                    // 2. Observed active fill
+                    if count > 0 && activeX > startX {
+                        var pastFill = Path()
+                        pastFill.move(to: CGPoint(x: startX, y: cy))
+                        pastFill.addLine(to: CGPoint(x: min(activeX, pastEndX), y: cy))
+                        context.stroke(
+                            pastFill,
+                            with: .color(accent),
+                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                        )
+                    }
+
+                    // 3. Forecast track (dashed amber) + active forecast fill + crisp "Now" boundary tick
+                    if hasForecast && pastEndX < endX - 1 {
+                        var forecastTrack = Path()
+                        forecastTrack.move(to: CGPoint(x: pastEndX + 4, y: cy))
+                        forecastTrack.addLine(to: CGPoint(x: endX, y: cy))
+                        context.stroke(
+                            forecastTrack,
+                            with: .color(forecastTint.opacity(scheme == .dark ? 0.44 : 0.34)),
+                            style: StrokeStyle(lineWidth: 3.5, lineCap: .round, dash: [4.5, 3.5])
+                        )
+
+                        if activeX > pastEndX {
+                            var forecastFill = Path()
+                            forecastFill.move(to: CGPoint(x: pastEndX + 2, y: cy))
+                            forecastFill.addLine(to: CGPoint(x: activeX, y: cy))
+                            context.stroke(
+                                forecastFill,
+                                with: .color(forecastTint),
+                                style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
+                            )
+                        }
+
+                        var nowTick = Path()
+                        nowTick.move(to: CGPoint(x: pastEndX, y: cy - 6))
+                        nowTick.addLine(to: CGPoint(x: pastEndX, y: cy + 6))
+                        context.stroke(
+                            nowTick,
+                            with: .color(liveTint),
+                            style: StrokeStyle(lineWidth: 1.75, lineCap: .round)
+                        )
+                    }
+
+                    // 4. Subtle per-frame instrument tick marks
+                    if let timeline, count > 1 {
+                        for index in 0..<count {
+                            if hasForecast && index == latestPast { continue }
+                            if index == safeIndex { continue }
+                            let tx = xFor(index)
+                            let isForecastFrame = timeline.frames[index].isForecast
+                            if isForecastFrame {
+                                let ring = Path(ellipseIn: CGRect(x: tx - 2.0, y: cy - 2.0, width: 4.0, height: 4.0))
+                                context.stroke(
+                                    ring,
+                                    with: .color(index <= safeIndex ? Color.white.opacity(0.9) : forecastTint.opacity(0.8)),
+                                    lineWidth: 1.0
+                                )
+                            } else {
+                                let dot = Path(ellipseIn: CGRect(x: tx - 1.5, y: cy - 1.5, width: 3.0, height: 3.0))
+                                let dotColor = index <= safeIndex
+                                    ? Color.white.opacity(0.75)
+                                    : Color.primary.opacity(scheme == .dark ? 0.34 : 0.28)
+                                context.fill(dot, with: .color(dotColor))
+                            }
+                        }
+                    }
+                }
+
+                // 5. Crisp precision thumb
+                if count > 0 {
+                    Circle()
+                        .fill(Color.white)
+                        .overlay(
+                            Circle()
+                                .strokeBorder(isInForecast ? forecastTint : accent, lineWidth: 2.5)
+                        )
+                        .shadow(color: Color.black.opacity(scheme == .dark ? 0.45 : 0.24), radius: 2.5, y: 1)
+                        .frame(width: thumbSize, height: thumbSize)
+                        .position(x: thumbX, y: proxy.size.height / 2)
+                        .animation(.easeOut(duration: 0.12), value: isDragging)
+                }
+            }
+            .environment(\.layoutDirection, .leftToRight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard count > 1 else { return }
+                        if !isDragging { isDragging = true }
+                        let frac = min(max((value.location.x - inset) / trackWidth, 0), 1)
+                        let idx = Int((frac * CGFloat(count - 1)).rounded())
+                        if idx != frameIndex {
+                            onSelectFrame(idx)
+                        }
+                    }
+                    .onEnded { _ in
+                        isDragging = false
+                    }
+            )
+        }
+        .frame(height: 44)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Radar timeline frame")
+        .accessibilityValue(accessibilityValue)
+        .accessibilityAdjustableAction { direction in
+            guard count > 1 else { return }
+            switch direction {
+            case .increment:
+                onSelectFrame(min(safeIndex + 1, count - 1))
+            case .decrement:
+                onSelectFrame(max(safeIndex - 1, 0))
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    private var accessibilityValue: String {
+        guard let timeline, let frame = timeline.frame(at: frameIndex) else { return "Unavailable" }
+        return "\(timeLabels.time(frame.time)), \(frame.isForecast ? "Forecast" : "Observed")"
     }
 }

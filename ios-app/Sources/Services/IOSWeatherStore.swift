@@ -1159,6 +1159,30 @@ final class IOSWeatherStore: ObservableObject {
         }
     }
 
+    /// Builds a platform-agnostic `ShareCardSnapshot` for the active city, metric, and selected day.
+    func buildShareCardSnapshot() -> ShareCardSnapshot? {
+        guard let city, let active = activeChartComparison else { return nil }
+        let selectedDay: DailyOutlook? = selectedDayIndex.flatMap { idx in
+            days.indices.contains(idx) ? days[idx] : nil
+        }
+        let dayTitle: String? = selectedDay.map { day in
+            if let idx = selectedDayIndex, idx == 0 { return "Today" }
+            if let idx = selectedDayIndex, idx == 1 { return "Tomorrow" }
+            return timeLabels.weekday(day.start)
+        }
+        return ShareCardSnapshot.build(
+            city: city,
+            comparison: active,
+            summary: summary,
+            metric: metric,
+            formatter: formatter,
+            timeLabels: timeLabels,
+            selectedDayTitle: dayTitle,
+            biggestSplit: selectedDay == nil ? biggestSplit : nil,
+            updatedAt: lastUpdated
+        )
+    }
+
     func shareSummaryText() -> String {
         guard let city, let summary, let temp = summary.temperature else {
             return "Skysplit Multi-Model Weather"

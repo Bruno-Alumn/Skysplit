@@ -13,6 +13,7 @@ struct SkysplitIOSApp: App {
     private let initialOpenCities: Bool
     private let initialCityQuery: String
     private let initialDemoScrollTarget: String?
+    private let initialDemoShareCard: Bool
 
     init() {
         let args = ProcessInfo.processInfo.arguments
@@ -100,6 +101,11 @@ struct SkysplitIOSApp: App {
             return env["SKYSPLIT_DEMO_SCROLL"]
         }()
         self.initialDemoScrollTarget = demoScrollTarget
+        self.initialDemoShareCard = isDemo && (
+            args.contains("-demo-share-card")
+                || args.contains("--demo-share-card")
+                || env["SKYSPLIT_DEMO_SHARE_CARD"] == "1"
+        )
 
         let prefs = isDemo ? Preferences(defaults: MemoryDefaults()) : Preferences()
         let weatherStore = IOSWeatherStore(
@@ -128,7 +134,8 @@ struct SkysplitIOSApp: App {
                 initialSettingsDestination: initialSettingsDestination,
                 initialShowCities: initialOpenCities,
                 initialCityQuery: initialCityQuery,
-                initialDemoScrollTarget: initialDemoScrollTarget
+                initialDemoScrollTarget: initialDemoScrollTarget,
+                initialDemoShareCard: initialDemoShareCard
             )
                 .onAppear {
                     store.start(initialTab: initialTab)

@@ -15,6 +15,7 @@ struct RootView: View {
     var initialShowCities: Bool = false
     var initialCityQuery: String = ""
     var initialDemoScrollTarget: String? = nil
+    var initialDemoShareCard: Bool = false
 
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -26,24 +27,35 @@ struct RootView: View {
         let destination: SettingsSyncSheet.Destination?
     }
 
+    private struct ShareSheetPayload: Identifiable {
+        let id = UUID()
+        let items: [Any]
+    }
+
     @State private var showCitiesSheet = false
     @State private var settingsSheetRequest: SettingsSheetRequest? = nil
-    @State private var showShareSheet = false
+    @State private var shareSheetPayload: ShareSheetPayload? = nil
     @State private var hasAppliedInitialSheet = false
     @State private var splitVisibility: NavigationSplitViewVisibility = .all
     @State private var detailWidth: CGFloat = 0
 
     var body: some View {
-        GeometryReader { geo in
-            let useSplitLayout = sizeClass == .regular && geo.size.width >= 760
-            Group {
-                if useSplitLayout {
-                    iPadLayout
-                } else {
-                    iPhoneLayout(availableWidth: geo.size.width)
+        Group {
+            if initialDemoShareCard && store.isDemoMode {
+                demoShareCardPreview
+            } else {
+                GeometryReader { geo in
+                    let useSplitLayout = sizeClass == .regular && geo.size.width >= 760
+                    Group {
+                        if useSplitLayout {
+                            iPadLayout
+                        } else {
+                            iPhoneLayout(availableWidth: geo.size.width)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .task {
             guard !hasAppliedInitialSheet else { return }
@@ -69,8 +81,45 @@ struct RootView: View {
             )
             .pageSheetSizing()
         }
-        .sheet(isPresented: $showShareSheet) {
-            IOSShareSheet(items: [store.shareSummaryText()])
+        .sheet(item: $shareSheetPayload) { payload in
+            IOSShareSheet(items: payload.items)
+        }
+    }
+
+    private func presentShareSheet() {
+        var items: [Any] = []
+        if let snapshot = store.buildShareCardSnapshot() {
+            let cardImage = IOSShareCardRenderer.renderImage(snapshot, isDark: scheme == .dark)
+            items.append(cardImage)
+        }
+        items.append(store.shareSummaryText())
+        shareSheetPayload = ShareSheetPayload(items: items)
+    }
+
+    /// Demo-only full-bleed preview of the rendered `@2x` (`1200×1400`) PNG Share Card `UIImage`.
+    private var demoShareCardPreview: some View {
+        let backdrop = scheme == .dark ? Color(hex: 0x0B0D11) : Color(hex: 0xEDEFF3)
+        let cardBorder = scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
+        return ZStack {
+            backdrop.ignoresSafeArea()
+            if let snapshot = store.buildShareCardSnapshot() {
+                let image = IOSShareCardRenderer.renderImage(snapshot, isDark: scheme == .dark)
+                Image(uiImage: image)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(cardBorder, lineWidth: 1)
+                    )
+                    .shadow(color: Color.black.opacity(scheme == .dark ? 0.55 : 0.14), radius: 18, y: 6)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 16)
+                    .accessibilityLabel("Skysplit forecast share card preview for \(snapshot.cityName)")
+            } else {
+                ProgressView()
+            }
         }
     }
 
@@ -177,7 +226,7 @@ struct RootView: View {
                         }
 
                         Button {
-                            showShareSheet = true
+                            presentShareSheet()
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                         }
@@ -276,7 +325,7 @@ struct RootView: View {
                         .accessibilityLabel("Refresh forecasts")
 
                         Button {
-                            showShareSheet = true
+                            presentShareSheet()
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                         }

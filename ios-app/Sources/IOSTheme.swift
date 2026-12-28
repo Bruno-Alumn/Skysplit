@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import SwiftUI
+import UIKit
 
 extension Color {
     init(hex: UInt32, opacity: Double = 1) {
@@ -58,14 +59,26 @@ enum IOSTheme {
     }
 
     static func color(for confidence: Confidence, scheme: ColorScheme) -> Color {
-        switch (confidence, scheme) {
-        case (.high, .dark): return Color(hex: 0x3DBE6C)
-        case (.high, _): return Color(hex: 0x0B7A34)
-        case (.medium, .dark): return Color(hex: 0xF2B33D)
-        case (.medium, _): return Color(hex: 0x9A6200)
-        case (.low, .dark): return Color(hex: 0xFF7B72)
-        case (.low, _): return Color(hex: 0xC62828)
-        }
+        Color(hex: scheme == .dark ? confidence.darkColor : confidence.lightColor)
+    }
+
+    /// Canonical `UIColor` token for `Confidence` (from `ConsensusEngine.swift`), used by high-DPI Share Card rendering.
+    static func uiColor(for confidence: Confidence, isDark: Bool) -> UIColor {
+        uiColor(hex: isDark ? confidence.darkColor : confidence.lightColor)
+    }
+
+    /// Canonical `UIColor` token for `WeatherModel` (from `WeatherModel.swift`), used by high-DPI Share Card rendering.
+    static func uiColor(for model: WeatherModel, isDark: Bool) -> UIColor {
+        uiColor(hex: isDark ? model.darkColor : model.lightColor)
+    }
+
+    static func uiColor(hex: UInt32, alpha: CGFloat = 1.0) -> UIColor {
+        UIColor(
+            red: CGFloat((hex >> 16) & 0xFF) / 255.0,
+            green: CGFloat((hex >> 8) & 0xFF) / 255.0,
+            blue: CGFloat(hex & 0xFF) / 255.0,
+            alpha: alpha
+        )
     }
 
     static func rain(_ scheme: ColorScheme) -> Color {
