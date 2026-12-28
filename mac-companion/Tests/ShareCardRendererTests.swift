@@ -186,6 +186,53 @@ struct ShareCardRendererTestRunner {
             let darkInk = countNonBackgroundPixels(in: darkImg, rect: plotRegion, bg: (0, 0, 0))
             expect(lightInk > 2000, "Light chart plot should contain rich spline/ribbon ink, got \(lightInk)")
             expect(darkInk > 2000, "Dark chart plot should contain rich spline/ribbon ink, got \(darkInk)")
+
+            // Verify MODELS COMPARED header on the left, clean whitespace gap in the center, and inline
+            // `— Consensus  ■ Spread` legend right-aligned on the same header row in BOTH Light & Dark.
+            let headerLeftRect = CGRect(x: 70, y: 922, width: 280, height: 36)
+            let headerCenterGapRect = CGRect(x: 390, y: 922, width: 260, height: 36)
+            let legendRightRect = CGRect(x: 700, y: 922, width: 312, height: 36)
+
+            let lightHeaderInk = countNonBackgroundPixels(in: lightImg, rect: headerLeftRect, bg: (255, 255, 255))
+            let darkHeaderInk = countNonBackgroundPixels(in: darkImg, rect: headerLeftRect, bg: (0, 0, 0))
+            expect(lightHeaderInk > 200, "Light MODELS COMPARED header should draw ink, got \(lightHeaderInk)")
+            expect(darkHeaderInk > 200, "Dark MODELS COMPARED header should draw ink, got \(darkHeaderInk)")
+
+            let lightGapInk = countNonBackgroundPixels(in: lightImg, rect: headerCenterGapRect, bg: (255, 255, 255))
+            let darkGapInk = countNonBackgroundPixels(in: darkImg, rect: headerCenterGapRect, bg: (0, 0, 0))
+            expectEqual(lightGapInk, 0)
+            expectEqual(darkGapInk, 0)
+
+            let lightLegendInk = countNonBackgroundPixels(in: lightImg, rect: legendRightRect, bg: (255, 255, 255))
+            let darkLegendInk = countNonBackgroundPixels(in: darkImg, rect: legendRightRect, bg: (0, 0, 0))
+            expect(lightLegendInk > 250, "Light inline Consensus/Spread legend should draw crisp ink, got \(lightLegendInk)")
+            expect(darkLegendInk > 250, "Dark inline Consensus/Spread legend should draw crisp ink, got \(darkLegendInk)")
+        }
+
+        test("ShareCardRenderer: Inline Consensus line & Spread swatch both render with crisp contrast in Light & Dark") {
+            let snapshot = makeMadridSnapshot(metric: .temperature)
+            guard let lightData = ShareCardRenderer.renderPNGData(snapshot, isDark: false),
+                  let darkData = ShareCardRenderer.renderPNGData(snapshot, isDark: true),
+                  let lightImg = decodeRGBA(lightData),
+                  let darkImg = decodeRGBA(darkData) else {
+                expect(false, "Failed to render/decode Light & Dark Share Cards for legend swatch check")
+                return
+            }
+
+            // Consensus stroke sits on the left side of the right-aligned legend (~x: 715..785)
+            // Spread swatch sits between "Consensus" and "Spread" (~x: 895..945)
+            let consensusSegmentRect = CGRect(x: 710, y: 926, width: 80, height: 28)
+            let spreadSwatchRect = CGRect(x: 890, y: 926, width: 60, height: 28)
+
+            let lightConsensusInk = countNonBackgroundPixels(in: lightImg, rect: consensusSegmentRect, bg: (255, 255, 255))
+            let darkConsensusInk = countNonBackgroundPixels(in: darkImg, rect: consensusSegmentRect, bg: (0, 0, 0))
+            expect(lightConsensusInk > 20, "Light Consensus legend line should draw ink, got \(lightConsensusInk)")
+            expect(darkConsensusInk > 20, "Dark Consensus legend line should draw ink, got \(darkConsensusInk)")
+
+            let lightSwatchInk = countNonBackgroundPixels(in: lightImg, rect: spreadSwatchRect, bg: (255, 255, 255))
+            let darkSwatchInk = countNonBackgroundPixels(in: darkImg, rect: spreadSwatchRect, bg: (0, 0, 0))
+            expect(lightSwatchInk > 30, "Light Spread legend swatch should draw visible tint, got \(lightSwatchInk)")
+            expect(darkSwatchInk > 30, "Dark Spread legend swatch should draw visible tint on OLED black, got \(darkSwatchInk)")
         }
 
         test("ShareCardRenderer: Wind with gusts, Rain capsules, and series gaps render cleanly in Light & Dark") {
@@ -197,6 +244,13 @@ struct ShareCardRendererTestRunner {
                     if let png, let img = decodeRGBA(png) {
                         expectEqual(img.width, 1080)
                         expectEqual(img.height, 1350)
+                        let bg: (r: UInt8, g: UInt8, b: UInt8) = isDark ? (0, 0, 0) : (255, 255, 255)
+                        let legendInk = countNonBackgroundPixels(
+                            in: img,
+                            rect: CGRect(x: 700, y: 922, width: 312, height: 36),
+                            bg: bg
+                        )
+                        expect(legendInk > 250, "\(metric) isDark=\(isDark) legend should render, got \(legendInk)")
                     }
                 }
             }

@@ -59,6 +59,7 @@ private struct RadarMap: View {
                 RadarCanvas(
                     radar: radar,
                     scheme: scheme,
+                    contrast: effectiveContrast,
                     displayScale: displayScale,
                     wind: radar.showWindOverlay ? wind?.stream : nil,
                     windSpeedMs: radar.showWindOverlay ? (wind?.speed ?? 0) : 0,
@@ -266,6 +267,7 @@ private struct RadarMap: View {
 private struct RadarCanvas: View, Animatable {
     @ObservedObject var radar: RadarStore
     let scheme: ColorScheme
+    let contrast: ColorSchemeContrast
     let displayScale: CGFloat
     let wind: WindStream?
     let windSpeedMs: Double
@@ -351,9 +353,17 @@ private struct RadarCanvas: View, Animatable {
 
     private func drawRangeRings(_ context: inout GraphicsContext, _ rings: RadarRangeRings, center: CGPoint, in size: CGSize) {
         let isDark = scheme == .dark
-        let ringColor = isDark ? Color.white.opacity(0.38) : Color.black.opacity(0.32)
-        let labelColor = isDark ? Color.white.opacity(0.90) : Color.black.opacity(0.78)
-        let labelHalo = isDark ? Color.black.opacity(0.80) : Color.white.opacity(0.92)
+        let increased = contrast == .increased
+        let ringColor = isDark
+            ? Color.white.opacity(increased ? 0.58 : 0.38)
+            : Color.black.opacity(increased ? 0.52 : 0.32)
+        let ringWidth: CGFloat = increased ? 1.25 : 1.0
+        let labelColor = isDark
+            ? Color.white.opacity(increased ? 1.0 : 0.90)
+            : Color.black.opacity(increased ? 0.94 : 0.78)
+        let labelHalo = isDark
+            ? Color.black.opacity(increased ? 0.92 : 0.80)
+            : Color.white.opacity(increased ? 0.98 : 0.92)
         let haloOffsets: [(CGFloat, CGFloat)] = [
             (-1.1, 0), (1.1, 0), (0, -1.1), (0, 1.1),
             (-0.8, -0.8), (0.8, -0.8), (-0.8, 0.8), (0.8, 0.8),
@@ -362,7 +372,7 @@ private struct RadarCanvas: View, Animatable {
         func drawOne(radius: CGFloat, label: String) {
             guard radius >= 14 else { return }
             let circle = Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
-            context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: 1.0, dash: [4, 4]))
+            context.stroke(circle, with: .color(ringColor), style: StrokeStyle(lineWidth: ringWidth, dash: [4, 4]))
 
             let textPoint = CGPoint(x: center.x, y: center.y - radius)
             let resolvedText = context.resolve(
@@ -701,7 +711,7 @@ private struct TopLeftHudBar: View {
                     if frame != nil {
                         Rectangle()
                             .fill(MapGlass.edge(scheme, contrast: effectiveContrast))
-                            .frame(height: 0.5)
+                            .frame(height: effectiveContrast == .increased ? 1 : 0.5)
                     }
                     let countdown = ConsensusEngine.formatNowcastCountdown(
                         minutes: nowcast.minutesUntilStart,
@@ -726,7 +736,7 @@ private struct TopLeftHudBar: View {
                     if frame != nil || nowcast != nil {
                         Rectangle()
                             .fill(MapGlass.edge(scheme, contrast: effectiveContrast))
-                            .frame(height: 0.5)
+                            .frame(height: effectiveContrast == .increased ? 1 : 0.5)
                     }
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.up")
@@ -914,7 +924,7 @@ private struct MapPillDivider: View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         Rectangle()
             .fill(MapGlass.edge(scheme, contrast: effectiveContrast))
-            .frame(width: 18, height: 0.5)
+            .frame(width: 18, height: effectiveContrast == .increased ? 1 : 0.5)
     }
 }
 
@@ -928,16 +938,22 @@ private struct MapPillSegment: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var isHovered = false
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let increased = effectiveContrast == .increased
         let iconColor: Color = {
             if isToggle && !isActive {
-                return Color.secondary.opacity(0.8)
+                return increased ? Color.primary.opacity(0.62) : Color.secondary.opacity(0.8)
             }
             return .primary
         }()
-        let activeFillOpacity = scheme == .dark ? 0.16 : 0.10
+        let activeFillOpacity = increased
+            ? (scheme == .dark ? 0.24 : 0.15)
+            : (scheme == .dark ? 0.16 : 0.10)
         let hoverFillOpacity = scheme == .dark ? 0.10 : 0.065
 
         Button(action: action) {
@@ -945,6 +961,13 @@ private struct MapPillSegment: View {
                 if isActive {
                     RoundedRectangle(cornerRadius: 5.5, style: .continuous)
                         .fill(Color.primary.opacity(activeFillOpacity))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                                .strokeBorder(
+                                    increased ? MapGlass.edge(scheme, contrast: effectiveContrast) : Color.clear,
+                                    lineWidth: 0.8
+                                )
+                        )
                         .padding(2.5)
                 } else if isHovered && isEnabled {
                     RoundedRectangle(cornerRadius: 5.5, style: .continuous)
@@ -978,14 +1001,15 @@ private struct Attribution: View {
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
+        let textTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.85) : Color.secondary
         HStack(spacing: 3) {
             Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!)
             Text("·")
             Link("RainViewer", destination: URL(string: "https://www.rainviewer.com/")!)
         }
         .font(.system(size: 9.5))
-        .foregroundStyle(.secondary)
-        .tint(.secondary)
+        .foregroundStyle(textTint)
+        .tint(textTint)
         .padding(.horizontal, 6)
         .frame(height: 18)
         .background(MapGlass.fill(scheme, reduceTransparency: effectiveReduceTransparency), in: Capsule())
@@ -1280,10 +1304,14 @@ private struct FrameScrubber: View {
     @ObservedObject var radar: RadarStore
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
 
     private static let thumbSize: CGFloat = 14
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let increased = effectiveContrast == .increased
         GeometryReader { proxy in
             let accent = Theme.accent(scheme)
             let forecastTint = Theme.warning(scheme)
@@ -1320,7 +1348,7 @@ private struct FrameScrubber: View {
                     pastTrack.addLine(to: CGPoint(x: pastEndX, y: cy))
                     context.stroke(
                         pastTrack,
-                        with: .color(Color.primary.opacity(0.14)),
+                        with: .color(Color.primary.opacity(increased ? 0.26 : 0.14)),
                         style: StrokeStyle(lineWidth: 3.5, lineCap: .round)
                     )
 
@@ -1343,7 +1371,7 @@ private struct FrameScrubber: View {
                         forecastTrack.addLine(to: CGPoint(x: endX, y: cy))
                         context.stroke(
                             forecastTrack,
-                            with: .color(forecastTint.opacity(scheme == .dark ? 0.38 : 0.30)),
+                            with: .color(forecastTint.opacity(increased ? (scheme == .dark ? 0.62 : 0.55) : (scheme == .dark ? 0.38 : 0.30))),
                             style: StrokeStyle(lineWidth: 3.5, lineCap: .round, dash: [4.5, 3])
                         )
 
@@ -1446,10 +1474,13 @@ private struct RadarLegend: View {
     var onRetry: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
     @State private var showDbz = false
     @State private var isUnitHovered = false
 
     var body: some View {
+        let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
         let rateSymbol = precipitationUnit.rateSymbol
         let rateSpoken = precipitationUnit.spokenRateName
         VStack(spacing: 4) {
@@ -1461,6 +1492,13 @@ private struct RadarLegend: View {
                 }
                 .frame(height: 5)
                 .clipShape(Capsule())
+                .overlay(
+                    Capsule()
+                        .strokeBorder(
+                            effectiveContrast == .increased ? Theme.border(scheme, contrast: effectiveContrast) : Color.clear,
+                            lineWidth: 0.75
+                        )
+                )
 
                 HStack(alignment: .firstTextBaseline, spacing: 0) {
                     ForEach(RadarIntensityScale.stops, id: \.label) { stop in

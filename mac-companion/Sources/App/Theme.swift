@@ -433,7 +433,7 @@ struct UnderlineTabBar<Item: Hashable>: View {
                             .frame(height: 31)
                         Rectangle()
                             .fill(isSelected ? Color.primary : Color.clear)
-                            .frame(height: 2)
+                            .frame(height: effectiveContrast == .increased ? 2.5 : 2)
                             .padding(.horizontal, 12)
                     }
                     .contentShape(Rectangle())
@@ -457,7 +457,8 @@ struct UnderlineTabBar<Item: Hashable>: View {
 
     private func labelColor(isSelected: Bool, isHovered: Bool) -> Color {
         if isSelected { return Color.primary }
-        return isHovered ? Color.primary.opacity(0.85) : Color.secondary
+        if isHovered { return Color.primary.opacity(0.85) }
+        return effectiveContrast == .increased ? Color.primary.opacity(0.76) : Color.secondary
     }
 }
 
@@ -503,7 +504,9 @@ struct SegmentedBar<Item: Hashable>: View {
     private func segmentButton(_ item: Item, radius: CGFloat) -> some View {
         let isSelected = selection == item
         let isHovered = hovered == item
-        let textColor: Color = isSelected ? .primary : (isHovered ? .primary.opacity(0.85) : .secondary)
+        let textColor: Color = isSelected
+            ? .primary
+            : (isHovered ? .primary.opacity(0.85) : (effectiveContrast == .increased ? .primary.opacity(0.78) : .secondary))
         let borderColor: Color = isSelected ? Theme.border(scheme, contrast: effectiveContrast) : .clear
         let shadowColor: Color = isSelected && scheme == .light ? Color.black.opacity(0.06) : .clear
         return Button {
@@ -522,7 +525,7 @@ struct SegmentedBar<Item: Hashable>: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: radius, style: .continuous)
-                        .strokeBorder(borderColor, lineWidth: 0.5)
+                        .strokeBorder(borderColor, lineWidth: effectiveContrast == .increased ? 1 : 0.5)
                 )
                 .shadow(color: shadowColor, radius: 1.5, y: 0.5)
                 .contentShape(Rectangle())
@@ -557,11 +560,12 @@ struct InstrumentSwitchStyle: ToggleStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let isOn = configuration.isOn
+        let increased = effectiveContrast == .increased
         let trackFill: Color = isOn
             ? Theme.accent(scheme)
-            : Color.primary.opacity(scheme == .dark ? 0.16 : 0.14)
+            : Color.primary.opacity(increased ? (scheme == .dark ? 0.24 : 0.22) : (scheme == .dark ? 0.16 : 0.14))
         let trackBorder: Color = isOn
-            ? Color.clear
+            ? (increased ? Color.primary.opacity(scheme == .dark ? 0.35 : 0.25) : Color.clear)
             : Theme.border(scheme, contrast: effectiveContrast)
 
         Button {
@@ -578,12 +582,19 @@ struct InstrumentSwitchStyle: ToggleStyle {
                     .fill(trackFill)
                     .overlay(
                         Capsule(style: .continuous)
-                            .strokeBorder(trackBorder, lineWidth: effectiveContrast == .increased ? 1 : 0.5)
+                            .strokeBorder(trackBorder, lineWidth: increased ? 1 : 0.5)
                     )
                     .frame(width: 30, height: 17)
 
                 Circle()
                     .fill(Color.white)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(
+                                increased ? Color.black.opacity(scheme == .dark ? 0.35 : 0.28) : Color.clear,
+                                lineWidth: 0.75
+                            )
+                    )
                     .shadow(color: Color.black.opacity(scheme == .dark ? 0.35 : 0.18), radius: 1.5, y: 0.5)
                     .frame(width: 13, height: 13)
                     .padding(.horizontal, 2)

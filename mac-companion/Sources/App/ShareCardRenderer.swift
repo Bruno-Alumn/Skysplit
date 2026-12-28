@@ -265,13 +265,23 @@ enum ShareCardRenderer {
 
         drawHairline(in: cg, y: 900, left: pad, right: width - pad, color: palette.hairline)
 
-        // Models compared 2-column snapshot grid
+        // Models compared 2-column snapshot grid + discreet chart key
+        let headerFont = NSFont.systemFont(ofSize: 22, weight: .semibold)
+        let headerY: CGFloat = 926
         drawText(
             "MODELS COMPARED",
-            at: CGPoint(x: pad, y: 926),
-            font: .systemFont(ofSize: 22, weight: .semibold),
+            at: CGPoint(x: pad, y: headerY),
+            font: headerFont,
             color: palette.softInk,
             tracking: 1.2
+        )
+        drawCompactChartLegend(
+            in: cg,
+            rightEdge: width - pad,
+            headerY: headerY,
+            headerFont: headerFont,
+            palette: palette,
+            isDark: isDark
         )
 
         let centerGutter: CGFloat = 76
@@ -318,6 +328,62 @@ enum ShareCardRenderer {
             color: palette.softInk,
             maxWidth: width - pad * 2
         )
+    }
+
+    /// Crisp inline `— Consensus  ■ Spread` legend right-aligned on the `MODELS COMPARED` header row,
+    /// optically baseline-aligned with the section header (1:1 parity with iOS Share Card).
+    private static func drawCompactChartLegend(
+        in cg: CGContext,
+        rightEdge: CGFloat,
+        headerY: CGFloat,
+        headerFont: NSFont,
+        palette: Palette,
+        isDark: Bool
+    ) {
+        let font = NSFont.systemFont(ofSize: 21, weight: .medium)
+        let spreadLabel = "Spread"
+        let consensusLabel = "Consensus"
+        let spreadW = measureText(spreadLabel, font: font).width
+        let consensusW = measureText(consensusLabel, font: font).width
+
+        // Align legend text baseline optically with the `MODELS COMPARED` header baseline.
+        let legendY = headerY + (headerFont.ascender - font.ascender)
+        let midY = round((legendY + font.ascender - font.xHeight * 0.55) * 2.0) / 2.0
+
+        // Rightmost: [swatch] Spread
+        drawText(spreadLabel, at: CGPoint(x: rightEdge, y: legendY), font: font, color: palette.softInk, alignment: .right)
+        let swatchWidth: CGFloat = 22
+        let swatchHeight: CGFloat = 13
+        let swatchGap: CGFloat = 10
+        let swatchRect = CGRect(
+            x: rightEdge - spreadW - swatchGap - swatchWidth,
+            y: midY - swatchHeight / 2.0,
+            width: swatchWidth,
+            height: swatchHeight
+        )
+        let swatchPath = CGPath(roundedRect: swatchRect, cornerWidth: 4, cornerHeight: 4, transform: nil)
+        cg.saveGState()
+        cg.setFillColor(palette.ink.withAlphaComponent(isDark ? 0.24 : 0.16).cgColor)
+        cg.addPath(swatchPath)
+        cg.fillPath()
+        cg.restoreGState()
+
+        // Left of Spread: [line] Consensus
+        let groupGap: CGFloat = 28
+        let consensusRight = swatchRect.minX - groupGap
+        drawText(consensusLabel, at: CGPoint(x: consensusRight, y: legendY), font: font, color: palette.softInk, alignment: .right)
+        let lineGap: CGFloat = 10
+        let lineLength: CGFloat = 26
+        let lineRight = consensusRight - consensusW - lineGap
+        let lineLeft = lineRight - lineLength
+        cg.saveGState()
+        cg.setStrokeColor(palette.ink.cgColor)
+        cg.setLineWidth(4.8)
+        cg.setLineCap(.round)
+        cg.move(to: CGPoint(x: lineLeft, y: midY))
+        cg.addLine(to: CGPoint(x: lineRight, y: midY))
+        cg.strokePath()
+        cg.restoreGState()
     }
 
     private static func drawChart(
@@ -502,11 +568,20 @@ enum ShareCardRenderer {
             cg.restoreGState()
         }
 
-        // Bold consensus median line
+        // Bold consensus median line with subtle paper halo for clean separation over tangled model curves
+        cg.saveGState()
+        cg.setLineCap(.round)
+        cg.setLineJoin(.round)
+        let haloColor = palette.paper.withAlphaComponent(0.82).cgColor
+        cg.setStrokeColor(haloColor)
+        cg.setFillColor(haloColor)
+        cg.setLineWidth(10.5)
+        strokeSeries(in: cg, values: snapshot.envelopeMedian, lineWidth: 10.5, xFor: xFor, yFor: yFor)
         cg.setStrokeColor(palette.ink.cgColor)
         cg.setFillColor(palette.ink.cgColor)
         cg.setLineWidth(6.5)
         strokeSeries(in: cg, values: snapshot.envelopeMedian, lineWidth: 6.5, xFor: xFor, yFor: yFor)
+        cg.restoreGState()
 
         // X-axis time ticks
         let axisY = plot.maxY + 14

@@ -632,11 +632,12 @@ private struct CityPagerControl: View {
     }
 
     var body: some View {
+        let restTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.85) : Color.secondary
         HStack(spacing: 1) {
             Button(action: onPrevious) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(hoveredPrev ? Color.primary : Color.secondary)
+                    .foregroundStyle(hoveredPrev ? Color.primary : restTint)
                     .frame(width: 15, height: 18)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -652,14 +653,14 @@ private struct CityPagerControl: View {
             Text("\(index + 1) of \(total)")
                 .font(.system(size: 10, weight: .medium))
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(restTint)
                 .padding(.horizontal, 2)
                 .accessibilityLabel("Saved city \(index + 1) of \(total)")
 
             Button(action: onNext) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(hoveredNext ? Color.primary : Color.secondary)
+                    .foregroundStyle(hoveredNext ? Color.primary : restTint)
                     .frame(width: 15, height: 18)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)

@@ -8,10 +8,12 @@ struct AccuracySection: View {
     @State private var metric = AccuracyMetric.overall
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.displayAccessibility) private var displayAccessibility
 
     var body: some View {
         let effectiveContrast = displayAccessibility?.resolvedContrast(contrast) ?? contrast
+        let effectiveReduceTransparency = displayAccessibility?.reduceTransparency ?? reduceTransparency
         ScrollView(.vertical) {
             VStack(spacing: 10) {
                 let report = store.accuracy ?? AccuracyReport()
@@ -59,7 +61,7 @@ struct AccuracySection: View {
                     .frame(height: 30)
                     .background(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Theme.cardFill(scheme))
+                            .fill(Theme.cardFill(scheme, reduceTransparency: effectiveReduceTransparency))
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -375,6 +377,12 @@ private struct LeaderboardRow: View {
     let formatter: UnitFormatter
 
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.displayAccessibility) private var displayAccessibility
+
+    private var effectiveContrast: ColorSchemeContrast {
+        displayAccessibility?.resolvedContrast(contrast) ?? contrast
+    }
 
     var body: some View {
         if let rank = model.rank {
@@ -406,7 +414,8 @@ private struct LeaderboardRow: View {
                 }
                 GeometryReader { proxy in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.primary.opacity(0.08))
+                        Capsule()
+                            .fill(Color.primary.opacity(effectiveContrast == .increased ? 0.16 : 0.08))
                         Capsule()
                             .fill(color)
                             .frame(width: max(proxy.size.width * (model.relativeScore ?? 0), 4))
@@ -706,13 +715,14 @@ private struct AccuracyTrendCard: View {
                     ZStack(alignment: .topLeading) {
                         Canvas { context, size in
                             let guideColor = Theme.border(scheme, contrast: effectiveContrast)
+                            let guideWidth: CGFloat = effectiveContrast == .increased ? 1.0 : 0.6
                             let usableH = max(size.height - Self.padY * 2, 1)
                             for step in 0...2 {
                                 let y = Self.padY + usableH * CGFloat(step) / 2
                                 var guide = Path()
                                 guide.move(to: CGPoint(x: 0, y: y))
                                 guide.addLine(to: CGPoint(x: size.width, y: y))
-                                context.stroke(guide, with: .color(guideColor), lineWidth: 0.6)
+                                context.stroke(guide, with: .color(guideColor), lineWidth: guideWidth)
                             }
 
                             for modelTrend in trend.series {
@@ -759,7 +769,11 @@ private struct AccuracyTrendCard: View {
                                 var rule = Path()
                                 rule.move(to: CGPoint(x: ruleX, y: Self.padY))
                                 rule.addLine(to: CGPoint(x: ruleX, y: size.height - Self.padY))
-                                context.stroke(rule, with: .color(.primary.opacity(0.48)), lineWidth: 1)
+                                context.stroke(
+                                    rule,
+                                    with: .color(.primary.opacity(effectiveContrast == .increased ? 0.72 : 0.48)),
+                                    lineWidth: effectiveContrast == .increased ? 1.25 : 1
+                                )
 
                                 let halo = Theme.canvasHalo(scheme)
                                 for modelTrend in trend.series {

@@ -105,14 +105,14 @@ struct SevereAdvisoryStrip: View {
                 if isExpanded {
                     VStack(alignment: .leading, spacing: 8) {
                         Rectangle()
-                            .fill(accent.opacity(0.22))
-                            .frame(height: 0.5)
+                            .fill(accent.opacity(effectiveContrast == .increased ? 0.45 : 0.22))
+                            .frame(height: effectiveContrast == .increased ? 1 : 0.5)
 
                         ForEach(Array(advisories.enumerated()), id: \.element.id) { index, advisory in
                             if index > 0 {
                                 Rectangle()
                                     .fill(Theme.border(scheme, contrast: effectiveContrast))
-                                    .frame(height: 0.5)
+                                    .frame(height: effectiveContrast == .increased ? 1 : 0.5)
                             }
                             detailRow(advisory: advisory, showHeader: index > 0)
                         }
@@ -201,7 +201,8 @@ struct SevereAdvisoryStrip: View {
     }
 
     private func sourceTag(_ text: String, accent: Color) -> some View {
-        Text(text.uppercased())
+        let increased = effectiveContrast == .increased
+        return Text(text.uppercased())
             .font(.system(size: 8.5, weight: .semibold))
             .tracking(0.4)
             .foregroundStyle(accent)
@@ -209,7 +210,11 @@ struct SevereAdvisoryStrip: View {
             .padding(.vertical, 1.5)
             .background(
                 RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
-                    .fill(accent.opacity(0.14))
+                    .fill(accent.opacity(increased ? 0.18 : 0.14))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
+                    .strokeBorder(increased ? accent.opacity(0.48) : Color.clear, lineWidth: 0.75)
             )
     }
 

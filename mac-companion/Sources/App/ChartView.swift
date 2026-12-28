@@ -176,6 +176,13 @@ private struct ChartPlotCard: View, Equatable {
             HStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(ChartCanvas.bandColor(scheme, contrast: contrast))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2)
+                            .strokeBorder(
+                                contrast == .increased ? Theme.accent(scheme).opacity(0.55) : Color.clear,
+                                lineWidth: 0.75
+                            )
+                    )
                     .frame(width: 12, height: 8)
                 Text("Spread")
             }
@@ -474,11 +481,13 @@ struct ChartCanvas: View, Equatable {
             }
             for model in data.models where model.id != data.focusedModelID {
                 let values = (0..<data.hours).map { data.value(of: model, at: $0) }
-                let alpha = data.focusedModelID == nil ? 0.70 : 0.22
+                let normalAlpha = data.contrast == .increased ? 0.88 : 0.70
+                let alpha = data.focusedModelID == nil ? normalAlpha : 0.22
+                let strokeWidth: CGFloat = data.contrast == .increased ? 1.5 : 1.25
                 stroke(
                     values, &context, geometry,
                     color: model.color(data.scheme).opacity(alpha),
-                    style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
+                    style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
                 )
             }
             stroke(
@@ -953,7 +962,10 @@ private struct ChartTooltip: View {
                     Circle().fill(model.color(data.scheme))
                 }
             }
-            Divider().padding(.vertical, 1)
+            Rectangle()
+                .fill(Theme.border(scheme, contrast: effectiveContrast))
+                .frame(height: effectiveContrast == .increased ? 1 : 0.5)
+                .padding(.vertical, 2)
             let hasDeltaColumn = data.models.count >= 2
             row(
                 "Consensus",
@@ -969,7 +981,8 @@ private struct ChartTooltip: View {
                     data.formatter.delta(envelope.spread, metric: data.metric),
                     reserveDeltaColumn: hasDeltaColumn
                 ) {
-                    RoundedRectangle(cornerRadius: 1.5).fill(ChartCanvas.bandColor(data.scheme))
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(ChartCanvas.bandColor(data.scheme, contrast: effectiveContrast))
                 }
             }
             if data.metric == .wind, let gusts = consensus.windGusts {
