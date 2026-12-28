@@ -143,6 +143,10 @@ struct AtmosphereSolarView: View {
 
     @ViewBuilder
     private func scrubbedTimestampChip(_ date: Date) -> some View {
+        let accent = IOSTheme.accent(scheme)
+        let fillOpacity: Double = contrast == .increased
+            ? (scheme == .dark ? 0.24 : 0.16)
+            : (scheme == .dark ? 0.18 : 0.12)
         Button {
             scrubber.scrubbedHour = nil
             selectionFeedback.selectionChanged()
@@ -152,17 +156,25 @@ struct AtmosphereSolarView: View {
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
                 Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .bold))
+                    .font(.caption2.weight(.bold))
+                    .imageScale(.small)
                     .accessibilityHidden(true)
             }
-            .foregroundStyle(IOSTheme.accent(scheme))
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .foregroundStyle(accent)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
             .background(
                 Capsule()
-                    .fill(IOSTheme.accent(scheme).opacity(scheme == .dark ? 0.18 : 0.12))
+                    .fill(accent.opacity(fillOpacity))
             )
-            .frame(minHeight: 28)
+            .overlay(
+                Capsule()
+                    .strokeBorder(
+                        contrast == .increased ? accent.opacity(0.90) : Color.clear,
+                        lineWidth: 1.2
+                    )
+            )
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -187,7 +199,7 @@ struct AtmosphereSolarView: View {
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 6) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     titleView.fixedSize(horizontal: true, vertical: false)
@@ -197,7 +209,7 @@ struct AtmosphereSolarView: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
                 }
-                .frame(minHeight: 28)
+                .frame(minHeight: 44)
 
                 VStack(alignment: .leading, spacing: 4) {
                     titleView
@@ -763,7 +775,7 @@ struct AtmosphereSolarView: View {
             ? (solar.morningGoldenRange ?? solar.eveningGoldenRange)
             : (solar.eveningGoldenRange ?? solar.morningGoldenRange)
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     titleView
@@ -772,7 +784,7 @@ struct AtmosphereSolarView: View {
                     trailingStatusView
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .frame(minHeight: 36)
+                .frame(minHeight: 44)
 
                 VStack(alignment: .leading, spacing: 4) {
                     titleView
