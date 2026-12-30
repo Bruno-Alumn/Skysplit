@@ -1273,6 +1273,20 @@ object ConsensusEngine {
     }
 
     /**
+     * The day whose high and low belong next to the current temperature, and whether it is tomorrow.
+     *
+     * From 17:00 the warmest hours are over, and what is left of today is no longer its high: tomorrow's are shown
+     * instead.
+     */
+    fun headlineDay(days: List<DailyOutlookDay>): Pair<DailyOutlookDay, Boolean>? {
+        val today = days.firstOrNull() ?: return null
+        // Tomorrow is missing when no model covers it.
+        val tomorrow = days.getOrNull(1)?.takeIf { it.firstHourIndex == today.lastHourIndex + 1 }
+        val hoursLeft = today.lastHourIndex - today.firstHourIndex + 1
+        return if (hoursLeft < 8 && tomorrow != null) tomorrow to true else today to false
+    }
+
+    /**
      * Exact hour index range in [ComparisonData.hourly] for inspecting [dayIndex] in charts/tables.
      *
      * Late-evening "Today" with fewer than 6 hours left expands to the next 24 hours so the chart

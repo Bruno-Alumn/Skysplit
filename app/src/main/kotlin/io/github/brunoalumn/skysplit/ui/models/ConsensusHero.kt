@@ -172,7 +172,9 @@ private fun IdleConsensusHero(
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
     val current = comparison.current
-    val today = comparison.days.firstOrNull()
+    val headline = remember(comparison.days) { ConsensusEngine.headlineDay(comparison.days) }
+    val headlineDay = headline?.first
+    val isTomorrow = headline?.second == true
     val weatherCode = remember(current) { current?.let(::dominantWeatherCode) }
     val rainOutlook12h = remember(comparison.hourly) { compute12hRainOutlook(comparison.hourly) }
 
@@ -312,13 +314,13 @@ private fun IdleConsensusHero(
             }
         }
 
-        // Today H / L and model range subtitle (with natural TalkBack phrasing, non-breaking gusts & zero dangling middots)
-        val highLowParts = remember(today, current, metric, settings) {
+        // H / L of today, or of tomorrow late in the evening, and model range subtitle (with natural TalkBack phrasing, non-breaking gusts & zero dangling middots)
+        val highLowParts = remember(headline, current, metric, settings) {
             buildList(3) {
-                val hi = today?.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
-                val lo = today?.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
+                val hi = headlineDay?.highTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
+                val lo = headlineDay?.lowTempC?.median?.let { formatTemperature(it, settings.tempUnit) }
                 if (hi != null && lo != null) {
-                    add("H $hi · L $lo")
+                    add("${if (isTomorrow) "Tomorrow " else ""}H $hi · L $lo")
                 }
                 val tempEnv = current?.temperatureC
                 if (tempEnv != null && tempEnv.count >= 2) {
@@ -334,10 +336,11 @@ private fun IdleConsensusHero(
                 }
             }
         }
-        val highLowSpoken = remember(today, current, metric, settings) {
+        val highLowSpoken = remember(headline, current, metric, settings) {
             buildHeroHighLowA11ySummary(
-                highTempC = today?.highTempC?.median,
-                lowTempC = today?.lowTempC?.median,
+                highTempC = headlineDay?.highTempC?.median,
+                lowTempC = headlineDay?.lowTempC?.median,
+                isTomorrow = isTomorrow,
                 currentTempEnv = current?.temperatureC,
                 gustsMs = if (metric == MetricKind.WIND) current?.windGustsMs?.median else null,
                 settings = settings,
@@ -963,11 +966,12 @@ internal fun buildHeroHighLowA11ySummary(
     currentTempEnv: io.github.brunoalumn.skysplit.core.model.MetricEnvelope?,
     gustsMs: Double?,
     settings: AppSettings,
+    isTomorrow: Boolean = false,
 ): String = buildString {
     val hi = highTempC?.takeIf { it.isFinite() }?.let { formatTemperature(it, settings.tempUnit) }
     val lo = lowTempC?.takeIf { it.isFinite() }?.let { formatTemperature(it, settings.tempUnit) }
     if (hi != null && lo != null) {
-        append("High $hi, low $lo")
+        append(if (isTomorrow) "Tomorrow high $hi, low $lo" else "High $hi, low $lo")
     }
     if (currentTempEnv != null && currentTempEnv.count >= 2 && currentTempEnv.min.isFinite() && currentTempEnv.max.isFinite()) {
         if (isNotEmpty()) append(". ")

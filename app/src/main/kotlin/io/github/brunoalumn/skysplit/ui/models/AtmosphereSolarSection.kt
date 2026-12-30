@@ -1197,8 +1197,8 @@ private fun SolarDaylightArcBlock(
                         // Crisp daylight arc
                         drawPath(path = dayPath, color = sunColor, style = dayStroke)
 
-                        // Subtle Blue Hour (-6°..-0.833°) & Golden Hour (-0.833°..+6°) horizon twilight accents
                         val daySpan = (solarDay.dayEndMillis - solarDay.dayStartMillis).coerceAtLeast(1L).toDouble()
+
                         // Emphasize Golden Hour / Blue Hour curve segments softly
                         goldenPath.rewind()
                         bluePath.rewind()

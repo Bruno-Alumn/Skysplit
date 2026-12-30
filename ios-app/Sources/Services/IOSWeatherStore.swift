@@ -217,6 +217,7 @@ final class IOSWeatherStore: ObservableObject {
     private let networkQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.ios.network", qos: .utility)
     private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.5, cooldown: 15.0)
     private var networkRecoveryTask: Task<Void, Never>?
+    private var hourTicksTask: Task<Void, Never>?
     private var hasStarted = false
     private var isInBackground = false
     private var isBatchUpdating = false
@@ -650,6 +651,8 @@ final class IOSWeatherStore: ObservableObject {
             return
         }
         guard let city else { return }
+        rebuildIfHourChanged()
+        startHourTicks()
         let stale = forecasts.isEmpty
             || hasStaleData
             || (lastUpdated.map { Date().timeIntervalSince($0) >= Self.refreshInterval } ?? true)
@@ -663,12 +666,41 @@ final class IOSWeatherStore: ObservableObject {
         }
     }
 
+    /// A comparison starts at the hour it was built in, shown as "now". Without this, coming back to the app offline, or
+    /// leaving it open, would keep an hour that is over.
+    private func rebuildIfHourChanged(now: Date = Date()) {
+        guard let city, let grid = comparison?.grid, grid.start != TimeGrid.starting(at: now, hours: 0).start else { return }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = city.timeZone
+        if !calendar.isDate(grid.start, inSameDayAs: now) {
+            selectedDayIndex = nil
+            expandedDayIndex = nil
+        }
+        scrubber.reset()
+        rebuild()
+    }
+
+    private func startHourTicks() {
+        hourTicksTask?.cancel()
+        hourTicksTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let elapsed = Date().timeIntervalSince1970.truncatingRemainder(dividingBy: secondsPerHour)
+                try? await Task.sleep(nanoseconds: UInt64((secondsPerHour - elapsed + 1) * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                self.rebuildIfHourChanged()
+                if !self.isRefreshing && !self.isOffline { self.refresh(force: false) }
+            }
+        }
+    }
+
     func handleSceneInactive() {
         radar.pauseForInactive()
     }
 
     func handleSceneBackground() {
         isInBackground = true
+        hourTicksTask?.cancel()
+        hourTicksTask = nil
         radar.deactivate(preservePlaybackIntent: true, purgeMemory: true)
         networkRecoveryTask?.cancel()
         networkRecoveryTask = nil

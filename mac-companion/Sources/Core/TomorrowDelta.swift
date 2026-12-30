@@ -4,18 +4,17 @@ import Foundation
 /// How much warmer or cooler the same local hour of tomorrow is than the current hour.
 ///
 /// Comparing daily highs would mislead in the evening, when today's high is already behind the grid. The same wall-clock
-/// hour stays comparable all day, and pairing each model with itself keeps a warm-biased model from skewing the result.
+/// hour stays comparable all day.
 struct TomorrowDelta: Equatable, Sendable {
-    /// Median of the change seen by each model, in °C.
+    /// Change of the consensus, in °C.
     let deltaC: Double
-    let modelCount: Int
 
-    init(deltaC: Double, modelCount: Int) {
+    init(deltaC: Double) {
         self.deltaC = deltaC
-        self.modelCount = modelCount
     }
 
-    /// Nil when no model covers both hours.
+    /// The difference between the two temperatures on screen, accuracy weights included, so that it never contradicts
+    /// them. Nil unless the same models cover both hours: one that comes or goes would look like a change of weather.
     init?(comparison: Comparison, timeZone: TimeZone) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
@@ -25,15 +24,15 @@ struct TomorrowDelta: Equatable, Sendable {
         else { return nil }
         let index = Int((target.timeIntervalSince(comparison.grid.start) / secondsPerHour).rounded())
         guard comparison.grid.indices.contains(index) else { return nil }
-        let deltas = comparison.modelIDs.compactMap { id -> Double? in
-            guard let now = comparison.sample(id, at: 0)?.temperature,
-                  let then = comparison.sample(id, at: index)?.temperature,
-                  now.isFinite, then.isFinite
-            else { return nil }
-            return then - now
+        func models(at hour: Int) -> [String] {
+            comparison.modelIDs.filter { comparison.sample($0, at: hour)?.temperature?.isFinite == true }
         }
-        guard let median = ConsensusEngine.median(deltas) else { return nil }
-        self.init(deltaC: median, modelCount: deltas.count)
+        guard models(at: 0) == models(at: index),
+              let now = comparison.consensus[0][.temperature]?.median,
+              let then = comparison.consensus[index][.temperature]?.median,
+              now.isFinite, then.isFinite
+        else { return nil }
+        self.init(deltaC: then - now)
     }
 
     /// "4° warmer this time tomorrow"

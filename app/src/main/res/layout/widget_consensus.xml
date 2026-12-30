@@ -161,7 +161,7 @@
                 android:ellipsize="end"
                 android:fontFamily="sans-serif-medium"
                 android:fontFeatureSettings="tnum"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:textAlignment="viewEnd"
                 android:textColor="@color/widget_soft_ink"
                 android:textSize="11sp" />

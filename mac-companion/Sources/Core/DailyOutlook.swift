@@ -112,6 +112,17 @@ struct DailyOutlook: Equatable, Sendable {
         return lower..<upper
     }
 
+    /// The day whose high and low belong next to the current temperature. From 17:00 the warmest hours are over, and
+    /// what is left of today is no longer its high: tomorrow's are shown instead.
+    static func headline(of days: [DailyOutlook]) -> (day: DailyOutlook, isTomorrow: Bool)? {
+        guard let today = days.first else { return nil }
+        // Tomorrow is missing when no model covers it.
+        if today.hours.count < 8, days.count > 1, days[1].hours.lowerBound == today.hours.upperBound {
+            return (days[1], true)
+        }
+        return (today, false)
+    }
+
     private static func day(_ hours: Range<Int>, in comparison: Comparison) -> DailyOutlook? {
         let useWeights = comparison.isAccuracyWeighted
         var highs: [(value: Double, weight: Double, isRanked: Bool)] = []

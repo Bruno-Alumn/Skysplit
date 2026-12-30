@@ -416,20 +416,26 @@ object ConsensusWidgetFormatter {
         }
 
         val rainOutlook = compute12hRainOutlook(comparison.hourly, comparison.models, locale)
-        val today = comparison.days.firstOrNull()
-        val highC = today?.highTempC?.median?.takeIf { it.isFinite() }
-        val lowC = today?.lowTempC?.median?.takeIf { it.isFinite() }
+        val headline = ConsensusEngine.headlineDay(comparison.days)
+        val isTomorrow = headline?.second == true
+        val highC = headline?.first?.highTempC?.median?.takeIf { it.isFinite() }
+        val lowC = headline?.first?.lowTempC?.median?.takeIf { it.isFinite() }
         val highText = highC?.let { hi ->
             Formatters.formatTemperature(hi, settings.tempUnit, decimals = 0, includeUnitSymbol = false, locale = locale)
         }
         val lowText = lowC?.let { lo ->
             Formatters.formatTemperature(lo, settings.tempUnit, decimals = 0, includeUnitSymbol = false, locale = locale)
         }
-        val highLowText = if (highText != null && lowText != null) "H $highText · L $lowText" else null
+        val highLowText = when {
+            highText == null || lowText == null -> null
+            // Breaks after "Tomorrow" where the widget is too narrow for one line.
+            isTomorrow -> "Tomorrow $highText\u00A0/\u00A0$lowText"
+            else -> "H $highText · L $lowText"
+        }
         val spokenHighLowText = if (highC != null && lowC != null) {
             val hiSpoken = Formatters.formatTemperature(highC, settings.tempUnit, decimals = 0, includeUnitSymbol = true, locale = locale)
             val loSpoken = Formatters.formatTemperature(lowC, settings.tempUnit, decimals = 0, includeUnitSymbol = true, locale = locale)
-            "High $hiSpoken, low $loSpoken"
+            "${if (isTomorrow) "Tomorrow high" else "High"} $hiSpoken, low $loSpoken"
         } else {
             null
         }

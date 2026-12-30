@@ -135,6 +135,28 @@ class ConsensusWidgetTest {
     }
 
     @Test
+    fun `late in the evening the high and low are those of tomorrow`() {
+        fun displayAt(hour: Int): WidgetDisplayModel {
+            val now = dayStartUtc + hour * 3_600_000L
+            val forecasts = fiveGlobalModels.associateWith { model ->
+                buildForecast(
+                    model = model,
+                    hours = 72,
+                    fetchedAtMillis = now,
+                    tempAt = { h -> if (h < 24) 12.0 else if (h == 30) 3.0 else if (h == 38) 17.0 else 10.0 },
+                    rainAt = { 0.0 },
+                )
+            }
+            val comparison = ConsensusEngine.compute(lisbon, forecasts, enabledModels = fiveGlobalModels, nowMillis = now)
+            return ConsensusWidgetFormatter.format(lisbon, comparison, AppSettings(tempUnit = TempUnit.CELSIUS), now, Locale.US)
+        }
+        assertEquals("H 12° · L 12°", displayAt(16).highLowText)
+        val evening = displayAt(17)
+        assertEquals("Tomorrow 17°\u00A0/\u00A03°", evening.highLowText)
+        assertTrue(evening.contentDescription.contains("Tomorrow high 17°C, low 3°C"), evening.contentDescription)
+    }
+
+    @Test
     fun `populated rainy consensus highlights 4 of 5 rain outlook over next 12 hours`() {
         val models = fiveGlobalModels.toList()
         val forecasts = models.mapIndexed { idx, model ->

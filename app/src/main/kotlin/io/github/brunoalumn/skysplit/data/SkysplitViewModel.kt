@@ -1803,14 +1803,37 @@ class SkysplitViewModel(
 
     // MARK: - Forecast & Comparison
 
-    override fun refresh() {
+    override fun refresh() = refreshAll(force = true)
+
+    private fun refreshAll(force: Boolean) {
         val city = _uiState.value.activeCity ?: LocationProvider.defaultCityForTimeZone()
         val gen = citySwitchGuard.currentGeneration()
-        refreshForecasts(city = city, force = true, expectedGeneration = gen)
+        refreshForecasts(city = city, force = force, expectedGeneration = gen)
         if (_uiState.value.settings.showAirQuality) {
-            refreshAirQuality(city = city, force = true, expectedGeneration = gen)
+            refreshAirQuality(city = city, force = force, expectedGeneration = gen)
         }
-        refreshOfficialWarnings(city = city, force = true, expectedGeneration = gen)
+        refreshOfficialWarnings(city = city, force = force, expectedGeneration = gen)
+    }
+
+    /**
+     * Called when the app comes to the screen, and at each new hour while it stays there. Without it, a process kept
+     * alive in the background would show an hour that is over as "now".
+     */
+    internal fun onForegroundTick(nowMillis: Long = System.currentTimeMillis()) {
+        if (!_uiState.value.isHydrated) return
+        val freshness = ForegroundFreshness.evaluate(_uiState.value, nowMillis)
+        if (freshness.hourChanged) {
+            _uiState.update {
+                it.copy(
+                    selectedHourIndex = null,
+                    selectedDayIndex = if (freshness.dayChanged) 0 else it.selectedDayIndex,
+                )
+            }
+            persistNavState()
+            // Right away and without network. Fetching, below, replaces it when it succeeds.
+            recomputeFromMemory()
+        }
+        if (freshness.needsFetch) refreshAll(force = false)
     }
 
     override fun selectDay(dayIndex: Int) {

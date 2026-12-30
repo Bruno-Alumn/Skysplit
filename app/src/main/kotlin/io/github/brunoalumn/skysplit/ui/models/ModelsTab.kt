@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,6 +62,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
@@ -80,6 +84,7 @@ import io.github.brunoalumn.skysplit.ui.shell.LayoutPosture
 import io.github.brunoalumn.skysplit.ui.shell.resolveBottomChromeClearanceDp
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.rainColor
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val STALE_CACHE_MILLIS = 90L * 60L * 1000L
@@ -1288,7 +1293,16 @@ private fun OfflineOrPartialBanner(
     suppressAemetFailure: Boolean = false,
 ) {
     val colors = LocalSkysplitColors.current
-    val nowMillis = remember(comparison.lastUpdatedMillis, errorMessage) { System.currentTimeMillis() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // The age on screen has to grow while the banner stays there.
+    val nowMillis by produceState(System.currentTimeMillis(), comparison.lastUpdatedMillis, errorMessage, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                value = System.currentTimeMillis()
+                delay(60_000L)
+            }
+        }
+    }
     val isStale = comparison.lastUpdatedMillis > 0L && (nowMillis - comparison.lastUpdatedMillis) > STALE_CACHE_MILLIS
     val failed = remember(comparison.failedModels, suppressAemetFailure) {
         if (suppressAemetFailure) {

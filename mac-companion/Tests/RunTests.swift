@@ -1017,33 +1017,55 @@ enum RunTests {
     // MARK: Days ahead
 
     static func dailyOutlookTests() {
-        test("TomorrowDelta pairs each model with itself at the same local hour") {
-            // c is 10° warmer than the others, and only covers today: it must not count.
+        test("TomorrowDelta is the difference between the temperatures on screen") {
+            // The median goes from 20 to 23, though most models change by a single degree.
             let models: [(Int) -> HourlySample?] = [
-                { sample($0 == 24 ? 16 : 12) },
-                { sample($0 == 24 ? 15 : 11) },
-                { $0 < 24 ? sample(22) : nil },
+                { sample($0 == 24 ? 23 : 18) },
+                { sample($0 == 24 ? 21 : 20) },
+                { sample($0 == 24 ? 26 : 25) },
             ]
             let comparison = compare((0..<48).map { hour in models.map { $0(hour) } })
-            let delta = TomorrowDelta(comparison: comparison, timeZone: utc)
-            expectEqual(delta, TomorrowDelta(deltaC: 4, modelCount: 2))
+            expectEqual(TomorrowDelta(comparison: comparison, timeZone: utc), TomorrowDelta(deltaC: 3))
             expect(TomorrowDelta(comparison: comparison.slice(0..<24), timeZone: utc) == nil)
+            expect(TomorrowDelta(comparison: comparison.slice(0..<0), timeZone: utc) == nil)
+
+            let weighted = Comparison(
+                grid: comparison.grid, modelIDs: comparison.modelIDs, samples: comparison.samples,
+                modelWeights: Dictionary(uniqueKeysWithValues: zip(comparison.modelIDs, [3, 0.5, 0.5]))
+            )
+            let expected = weighted.consensus[24][.temperature]!.median - weighted.consensus[0][.temperature]!.median
+            expect(weighted.isAccuracyWeighted && abs(expected - 3) > 0.1)
+            expectEqual(TomorrowDelta(comparison: weighted, timeZone: utc)?.deltaC, expected)
+        }
+
+        test("TomorrowDelta needs the same models at both hours") {
+            for missing in [nil, sample(.nan)] as [HourlySample?] {
+                let models: [(Int) -> HourlySample?] = [{ _ in sample(12) }, { $0 < 24 ? sample(22) : missing }]
+                let comparison = compare((0..<48).map { hour in models.map { $0(hour) } })
+                expect(TomorrowDelta(comparison: comparison, timeZone: utc) == nil)
+            }
         }
 
         test("TomorrowDelta follows the wall clock when the clock changes") {
-            // Madrid springs forward on 2026-03-29: the same hour of tomorrow is 23 hours away.
-            let start = Date(timeIntervalSince1970: 1_774_695_600) // 2026-03-28 11:00 UTC
-            let comparison = Comparison(
-                grid: TimeGrid(start: start, size: 48),
-                modelIDs: ["a"],
-                samples: ["a": (0..<48).map { sample($0 == 23 ? 15 : $0 == 24 ? 30 : 12) }]
-            )
-            expectEqual(TomorrowDelta(comparison: comparison, timeZone: TimeZone(identifier: "Europe/Madrid")!)?.deltaC, 3)
+            // Hours to the same local hour of tomorrow. Lord Howe moves by 30 minutes: 24.5 hours rounds up to 25.
+            for (zone, start, hours) in [
+                ("Europe/Madrid", 1_774_695_600.0, 23), // 2026-03-28 11:00 UTC
+                ("Europe/Madrid", 1_792_839_600.0, 25), // 2026-10-24 11:00 UTC
+                ("Asia/Kolkata", 1_774_695_600.0, 24),
+                ("Australia/Lord_Howe", 1_775_260_800.0, 25), // 2026-04-04 00:00 UTC
+            ] {
+                let comparison = Comparison(
+                    grid: TimeGrid(start: Date(timeIntervalSince1970: start), size: 48),
+                    modelIDs: ["a"],
+                    samples: ["a": (0..<48).map { sample($0 == hours ? 15 : $0 == 0 ? 12 : 30) }]
+                )
+                expectEqual(TomorrowDelta(comparison: comparison, timeZone: TimeZone(identifier: zone)!)?.deltaC, 3)
+            }
         }
 
         test("TomorrowDelta rounds in the unit shown") {
             func text(_ delta: Double, _ unit: TemperatureUnit) -> String {
-                TomorrowDelta(deltaC: delta, modelCount: 3).text(UnitFormatter(temperature: unit))
+                TomorrowDelta(deltaC: delta).text(UnitFormatter(temperature: unit))
             }
             expectEqual(text(3.6, .celsius), "4° warmer this time tomorrow")
             expectEqual(text(-2.2, .celsius), "2° cooler this time tomorrow")
@@ -1226,6 +1248,17 @@ enum RunTests {
             let outlook = DailyOutlook.days(in: full, timeZone: utc)
             expectEqual(outlook[0].hours, 0..<1)
             expectEqual(DailyOutlook.chartRange(for: outlook[0], in: grid.size), 0..<24)
+            expect(DailyOutlook.headline(of: outlook).map { $0.isTomorrow && $0.day == outlook[1] } == true)
+            for (start, isTomorrow) in [(4.0, false), (5.0, true)] { // 16:00 and 17:00 UTC
+                let grid = TimeGrid.starting(at: hour(start), daysAfterToday: 2, timeZone: utc)
+                let full = Comparison(grid: grid, modelIDs: ["a"], samples: ["a": grid.indices.map { _ in sample(12) }])
+                expectEqual(DailyOutlook.headline(of: DailyOutlook.days(in: full, timeZone: utc))?.isTomorrow, isTomorrow)
+            }
+            // Tomorrow, or everything after today, missing.
+            expect(DailyOutlook.headline(of: [outlook[0], outlook[2]])?.isTomorrow == false)
+            expect(DailyOutlook.headline(of: [outlook[0]])?.isTomorrow == false)
+            expect(DailyOutlook.headline(of: [outlook[1], outlook[2]])?.isTomorrow == false)
+            expect(DailyOutlook.headline(of: []) == nil)
             expectEqual(DailyOutlook.chartRange(for: outlook[1], in: grid.size), 1..<26)
             expectEqual(DailyOutlook.chartRange(for: outlook[5], in: grid.size), outlook[5].hours.lowerBound..<grid.size)
         }

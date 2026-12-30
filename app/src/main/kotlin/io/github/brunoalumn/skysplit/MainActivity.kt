@@ -15,18 +15,24 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
 import io.github.brunoalumn.skysplit.data.DebugDemoLaunchConfig
 import io.github.brunoalumn.skysplit.data.DeepLinkParser
 import io.github.brunoalumn.skysplit.data.DeepLinkRequest
+import io.github.brunoalumn.skysplit.data.ForegroundFreshness
 import io.github.brunoalumn.skysplit.data.SkysplitViewModel
 import io.github.brunoalumn.skysplit.ui.shell.SkysplitApp
 import io.github.brunoalumn.skysplit.ui.theme.SkysplitTheme
 import java.net.URLDecoder
 import java.util.Locale
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -54,6 +60,15 @@ class MainActivity : ComponentActivity() {
         } else {
             // Strip any stale extras carried over by the platform across config changes.
             clearDeepLinkExtras(intent)
+        }
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    viewModel.onForegroundTick()
+                    delay(ForegroundFreshness.millisToNextHour(System.currentTimeMillis()).coerceAtLeast(1_000L))
+                }
+            }
         }
 
         setContent {

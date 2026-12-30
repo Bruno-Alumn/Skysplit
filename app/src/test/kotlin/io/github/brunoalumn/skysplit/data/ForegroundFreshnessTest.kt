@@ -1,0 +1,54 @@
+package io.github.brunoalumn.skysplit.data
+
+import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+
+class ForegroundFreshnessTest {
+    private val hour = 3_600_000L
+    private val builtAt = 1_774_695_600_000L // 2026-03-28 11:00 UTC, 12:00 in Madrid
+
+    private fun state(refreshing: Boolean = false): SkysplitUiState {
+        val comparison = DebugDemoSeeding.buildStressComparison(builtAt).let { stress ->
+            stress.copy(
+                city = DebugDemoSeeding.MADRID,
+                hourly = stress.hourly.mapIndexed { i, h -> h.copy(epochMillis = builtAt + i * hour) },
+                lastUpdatedMillis = builtAt,
+            )
+        }
+        return SkysplitUiState(
+            isHydrated = true,
+            isRefreshing = refreshing,
+            activeCity = comparison.city,
+            comparisonData = comparison,
+        )
+    }
+
+    private fun evaluate(minutes: Int, state: SkysplitUiState = state()) =
+        ForegroundFreshness.evaluate(state, builtAt + minutes * 60_000L)
+
+    @Test
+    fun `nothing to do within the hour while the data is fresh`() {
+        assertEquals(ForegroundFreshness(false, false, false), evaluate(minutes = 10))
+        assertEquals(ForegroundFreshness(false, false, false), ForegroundFreshness.evaluate(SkysplitUiState(), builtAt))
+    }
+
+    @Test
+    fun `an hour that is over is replaced, and the day only when it changes in the city`() {
+        assertEquals(ForegroundFreshness(true, false, true), evaluate(minutes = 9 * 60))
+        // 22:00 UTC is still the 28th, 23:00 UTC is midnight in Madrid.
+        assertEquals(ForegroundFreshness(true, false, true), evaluate(minutes = 11 * 60 + 59))
+        assertEquals(ForegroundFreshness(true, true, true), evaluate(minutes = 12 * 60))
+    }
+
+    @Test
+    fun `does not fetch twice at once`() {
+        assertEquals(ForegroundFreshness(true, false, false), evaluate(minutes = 90, state = state(refreshing = true)))
+    }
+
+    @Test
+    fun `waits for the start of the next hour`() {
+        assertEquals(hour, ForegroundFreshness.millisToNextHour(builtAt))
+        assertEquals(60_000L, ForegroundFreshness.millisToNextHour(builtAt + 59 * 60_000L))
+    }
+}
