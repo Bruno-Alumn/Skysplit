@@ -1017,6 +1017,40 @@ enum RunTests {
     // MARK: Days ahead
 
     static func dailyOutlookTests() {
+        test("TomorrowDelta pairs each model with itself at the same local hour") {
+            // c is 10° warmer than the others, and only covers today: it must not count.
+            let models: [(Int) -> HourlySample?] = [
+                { sample($0 == 24 ? 16 : 12) },
+                { sample($0 == 24 ? 15 : 11) },
+                { $0 < 24 ? sample(22) : nil },
+            ]
+            let comparison = compare((0..<48).map { hour in models.map { $0(hour) } })
+            let delta = TomorrowDelta(comparison: comparison, timeZone: utc)
+            expectEqual(delta, TomorrowDelta(deltaC: 4, modelCount: 2))
+            expect(TomorrowDelta(comparison: comparison.slice(0..<24), timeZone: utc) == nil)
+        }
+
+        test("TomorrowDelta follows the wall clock when the clock changes") {
+            // Madrid springs forward on 2026-03-29: the same hour of tomorrow is 23 hours away.
+            let start = Date(timeIntervalSince1970: 1_774_695_600) // 2026-03-28 11:00 UTC
+            let comparison = Comparison(
+                grid: TimeGrid(start: start, size: 48),
+                modelIDs: ["a"],
+                samples: ["a": (0..<48).map { sample($0 == 23 ? 15 : $0 == 24 ? 30 : 12) }]
+            )
+            expectEqual(TomorrowDelta(comparison: comparison, timeZone: TimeZone(identifier: "Europe/Madrid")!)?.deltaC, 3)
+        }
+
+        test("TomorrowDelta rounds in the unit shown") {
+            func text(_ delta: Double, _ unit: TemperatureUnit) -> String {
+                TomorrowDelta(deltaC: delta, modelCount: 3).text(UnitFormatter(temperature: unit))
+            }
+            expectEqual(text(3.6, .celsius), "4° warmer this time tomorrow")
+            expectEqual(text(-2.2, .celsius), "2° cooler this time tomorrow")
+            expectEqual(text(-0.4, .celsius), "Same temperature this time tomorrow")
+            expectEqual(text(-0.4, .fahrenheit), "1° cooler this time tomorrow")
+        }
+
         /// Models a, b, c… over 48 hours from noon: 12 hours, a whole day, then 12 hours.
         func days(_ models: [(Int) -> HourlySample?]) -> [DailyOutlook] {
             DailyOutlook.days(in: compare((0..<48).map { hour in models.map { $0(hour) } }), timeZone: utc)

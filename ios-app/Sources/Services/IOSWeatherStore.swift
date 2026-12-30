@@ -153,6 +153,7 @@ final class IOSWeatherStore: ObservableObject {
     @Published private(set) var rainTimeline: RainTimeline?
     @Published private(set) var rainNowcast: RainNowcast?
     @Published private(set) var days: [DailyOutlook] = []
+    @Published private(set) var tomorrowDelta: TomorrowDelta?
     @Published private(set) var selectedDayIndex: Int?
     @Published var expandedDayIndex: Int?
     @Published private(set) var solar: SolarDay?
@@ -581,7 +582,7 @@ final class IOSWeatherStore: ObservableObject {
             end: solarDay.dayEnd,
             latitude: city.latitude,
             longitude: city.longitude,
-            count: 49
+            count: 289
         )
         if solarCurveCache.count >= 16 { solarCurveCache.removeAll() }
         solarCurveCache[key] = computed
@@ -1004,6 +1005,7 @@ final class IOSWeatherStore: ObservableObject {
             fullComparison = nil
             summary = nil
             days = []
+            tomorrowDelta = nil
             rainTimeline = nil
             rainNowcast = nil
             outdoorWindow = nil
@@ -1045,6 +1047,7 @@ final class IOSWeatherStore: ObservableObject {
         let isDay = Solar.isDaylight(at: now, latitude: city.latitude, longitude: city.longitude)
         summary = ConsensusSummary(comparison: horizon, isDaylight: isDay)
         days = DailyOutlook.days(in: full, timeZone: city.timeZone, now: now)
+        tomorrowDelta = TomorrowDelta(comparison: full, timeZone: city.timeZone)
         rainTimeline = RainTimeline(comparison: horizon)
         rainNowcast = ConsensusEngine.rainApproachingNowcast(in: horizon, now: now)
         outdoorWindow = ConsensusEngine.bestOutdoorWindow(
@@ -1629,6 +1632,7 @@ final class IOSWeatherStore: ObservableObject {
             daylight = []
             summary = nil
             days = []
+            tomorrowDelta = nil
             rainTimeline = nil
             rainNowcast = nil
             outdoorWindow = nil

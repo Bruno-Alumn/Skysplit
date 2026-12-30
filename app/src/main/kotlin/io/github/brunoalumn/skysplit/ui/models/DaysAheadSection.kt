@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
 import io.github.brunoalumn.skysplit.core.engine.Formatters
+import io.github.brunoalumn.skysplit.core.engine.TomorrowDelta
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.DailyModelSummary
@@ -120,6 +121,7 @@ fun DaysAheadSection(
     val density = LocalDensity.current
     val textMeasurer = rememberTextMeasurer()
     val tzId = comparison.city.timeZoneId
+    val tomorrow = remember(comparison.hourly, tzId) { TomorrowDelta.from(comparison.hourly, tzId) }
     var expandedDayIndex by rememberSaveable(comparison.city.id) { mutableStateOf<Int?>(null) }
 
     val globalRange = remember(days) {
@@ -162,6 +164,17 @@ fun DaysAheadSection(
             maxLines = 1,
             modifier = Modifier.semantics { heading() },
         )
+
+        tomorrow?.let {
+            Text(
+                text = it.text(settings.tempUnit),
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = colors.ink,
+            )
+        }
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val useTwoLineLayout = maxWidth < 300.dp || density.fontScale >= 1.35f

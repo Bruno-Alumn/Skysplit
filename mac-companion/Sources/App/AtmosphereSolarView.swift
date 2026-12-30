@@ -711,7 +711,7 @@ private enum SolarCurveCache {
             dayEnd: dayEnd.timeIntervalSince1970
         )
         if let cached = curves[key] { return cached }
-        let computed = Solar.elevationCurve(start: dayStart, end: dayEnd, latitude: latitude, longitude: longitude, count: 49)
+        let computed = Solar.elevationCurve(start: dayStart, end: dayEnd, latitude: latitude, longitude: longitude, count: 289)
         if curves.count >= 16 { curves.removeAll() }
         curves[key] = computed
         return computed
@@ -1175,24 +1175,7 @@ private struct SolarDaylightArcView: View {
 
         let daySpan = max(solarDay.dayEnd.timeIntervalSince(solarDay.dayStart), 1)
 
-        // Subtle Blue Hour & Golden Hour horizon bands + twilight arc highlights
-        let bandThickness: CGFloat = 2.6
-        func drawHorizonBand(_ range: (start: Date, end: Date)?, color: Color, yOffset: CGFloat) {
-            guard let range else { return }
-            let x1 = xFor(range.start.timeIntervalSince(solarDay.dayStart) / daySpan)
-            let x2 = xFor(range.end.timeIntervalSince(solarDay.dayStart) / daySpan)
-            guard abs(x2 - x1) >= 1.2 else { return }
-            var band = Path()
-            band.move(to: CGPoint(x: x1, y: horizonY + yOffset))
-            band.addLine(to: CGPoint(x: x2, y: horizonY + yOffset))
-            context.stroke(band, with: .color(color), style: StrokeStyle(lineWidth: bandThickness, lineCap: .round))
-        }
-
-        drawHorizonBand(solarDay.morningBlueRange, color: blueHourColor.opacity(scheme == .dark ? 0.72 : 0.62), yOffset: bandThickness * 0.65)
-        drawHorizonBand(solarDay.eveningBlueRange, color: blueHourColor.opacity(scheme == .dark ? 0.72 : 0.62), yOffset: bandThickness * 0.65)
-        drawHorizonBand(solarDay.morningGoldenRange, color: goldenColor.opacity(scheme == .dark ? 0.85 : 0.75), yOffset: -bandThickness * 0.65)
-        drawHorizonBand(solarDay.eveningGoldenRange, color: goldenColor.opacity(scheme == .dark ? 0.85 : 0.75), yOffset: -bandThickness * 0.65)
-
+        // Blue Hour & Golden Hour, as colored stretches of the arc itself
         var goldenPath = Path()
         var bluePath = Path()
         var inGolden = false

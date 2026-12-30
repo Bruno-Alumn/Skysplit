@@ -403,7 +403,7 @@ struct AccuracyView: View {
             if stackLeaderboardRow {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .center, spacing: dotGap) {
-                        Text(item.rank.map { "#\($0)" } ?? "·")
+                        Text(item.rank.map { "#\($0)" } ?? "–")
                             .font(.subheadline.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme, contrast: contrast) : secondaryInk)
@@ -439,7 +439,7 @@ struct AccuracyView: View {
                 }
             } else {
                 HStack(spacing: 10) {
-                    Text(item.rank.map { "#\($0)" } ?? "·")
+                    Text(item.rank.map { "#\($0)" } ?? "–")
                         .font(.footnote.weight(.semibold))
                         .monospacedDigit()
                         .foregroundStyle(item.rank == 1 ? IOSTheme.accent(scheme, contrast: contrast) : secondaryInk)

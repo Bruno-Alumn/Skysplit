@@ -25,7 +25,13 @@ struct DailyOutlookSection: View {
             VStack(spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     SectionEyebrow("Days ahead")
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 6)
+                    if let tomorrow = store.tomorrowDelta {
+                        Text(tomorrow.text(store.formatter))
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(effectiveContrast == .increased ? Color.primary.opacity(0.80) : Color.secondary)
+                    }
                 }
                 .lineLimit(1)
 

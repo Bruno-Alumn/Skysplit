@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -396,7 +397,7 @@ fun AtmosphereSolarSection(
             dayEndMillis = solarDay.dayEndMillis,
             latitude = comparison.city.latitude,
             longitude = comparison.city.longitude,
-            sampleCount = 49,
+            sampleCount = 289,
         )
     }
 
@@ -471,7 +472,10 @@ fun AtmosphereSolarSection(
                 ),
                 color = colors.softInk,
                 maxLines = 2,
+                // The full height is on the title, as a FlowRow leaves a shorter line at the top of its own minimum.
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .wrapContentHeight(Alignment.CenterVertically)
                     .padding(end = 12.dp)
                     .semantics { heading() },
             )
@@ -1195,27 +1199,6 @@ private fun SolarDaylightArcBlock(
 
                         // Subtle Blue Hour (-6°..-0.833°) & Golden Hour (-0.833°..+6°) horizon twilight accents
                         val daySpan = (solarDay.dayEndMillis - solarDay.dayStartMillis).coerceAtLeast(1L).toDouble()
-                        val bandThickness = 3.dp.toPx()
-
-                        fun drawHorizonBand(range: Pair<Long, Long>?, color: Color, yOffset: Float) {
-                            if (range == null) return
-                            val x1 = xForFrac((range.first - solarDay.dayStartMillis) / daySpan)
-                            val x2 = xForFrac((range.second - solarDay.dayStartMillis) / daySpan)
-                            if (abs(x2 - x1) < 1.5f) return
-                            drawLine(
-                                color = color,
-                                start = Offset(x1, horizonY + yOffset),
-                                end = Offset(x2, horizonY + yOffset),
-                                strokeWidth = bandThickness,
-                                cap = StrokeCap.Round,
-                            )
-                        }
-
-                        drawHorizonBand(solarDay.morningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
-                        drawHorizonBand(solarDay.eveningBlueRange, blueHourColor.copy(alpha = if (colors.isDark) 0.72f else 0.62f), bandThickness * 0.65f)
-                        drawHorizonBand(solarDay.morningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
-                        drawHorizonBand(solarDay.eveningGoldenRange, goldenColor.copy(alpha = if (colors.isDark) 0.85f else 0.75f), -bandThickness * 0.65f)
-
                         // Emphasize Golden Hour / Blue Hour curve segments softly
                         goldenPath.rewind()
                         bluePath.rewind()

@@ -293,6 +293,14 @@ struct DaysAheadAndRainView: View {
             }
             .id("days-list")
 
+            if let tomorrow = store.tomorrowDelta {
+                Text(tomorrow.text(store.formatter))
+                    .font(.subheadline.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             VStack(spacing: 0) {
                 ForEach(Array(store.days.enumerated()), id: \.offset) { index, day in
                     let isExpanded = store.expandedDayIndex == index

@@ -309,6 +309,7 @@ final class WeatherStore: ObservableObject {
     private(set) var summary: ConsensusSummary?
     private(set) var outdoorWindow: OutdoorWindow?
     private(set) var days: [DailyOutlook] = []
+    private(set) var tomorrowDelta: TomorrowDelta?
     private(set) var rainTimeline: RainTimeline?
     /// Cached 48h barometric pressure curve + storm-front markers (rebuilt once per forecast update, not on hover).
     private(set) var pressureHistory48h: PressureHistory48h?
@@ -1947,6 +1948,7 @@ final class WeatherStore: ObservableObject {
             summary = nil
             outdoorWindow = nil
             days = []
+            tomorrowDelta = nil
             rainTimeline = nil
             pressureHistory48h = nil
             daylight = []
@@ -1994,6 +1996,7 @@ final class WeatherStore: ObservableObject {
             isDaylight: isDaylight
         )
         days = DailyOutlook.days(in: fullComparison, timeZone: city.timeZone, now: now)
+        tomorrowDelta = TomorrowDelta(comparison: fullComparison, timeZone: city.timeZone)
         if let index = selectedDayIndex, !days.indices.contains(index) {
             selectedDayIndex = nil
         }

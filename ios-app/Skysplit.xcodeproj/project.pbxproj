@@ -56,6 +56,7 @@
 		D51C9C5FAFAFF7051C57CF46 /* ForecastAligner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DA7D5F661C10918A2FF9CBC /* ForecastAligner.swift */; };
 		D84B0265E6900D2A1D61E56A /* ForecastCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52BF2A4250FDB052344D5295 /* ForecastCache.swift */; };
 		DB4B2C7F363D94AB477C7D7C /* TimeLabels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F97EE910445C0B9597C253C /* TimeLabels.swift */; };
+		DB4B2C7F363D94AB477C7D7D /* TomorrowDelta.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F97EE910445C0B9597C253D /* TomorrowDelta.swift */; };
 		DC33E726EC54293D6A54295E /* AccuracyTracker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81B1733675ECC4AACBE6615A /* AccuracyTracker.swift */; };
 		DC352BF7F76027056AB3A019 /* IOSRadarStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30AF7579FB91761B457A887E /* IOSRadarStore.swift */; };
 		E0C895CCC984564604316C1B /* IOSShareCardRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87E66F05885B8D7066FFAB5E /* IOSShareCardRenderer.swift */; };
@@ -80,6 +81,7 @@
 		230ED785E7FEABDC68E47FF7 /* AccuracyLabels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccuracyLabels.swift; sourceTree = "<group>"; };
 		28C95EF7F63C087200ACAFA6 /* SyncBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncBundle.swift; sourceTree = "<group>"; };
 		2F97EE910445C0B9597C253C /* TimeLabels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimeLabels.swift; sourceTree = "<group>"; };
+		2F97EE910445C0B9597C253D /* TomorrowDelta.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TomorrowDelta.swift; sourceTree = "<group>"; };
 		30AF7579FB91761B457A887E /* IOSRadarStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSRadarStore.swift; sourceTree = "<group>"; };
 		87E66F05885B8D7066FFAB5E /* IOSShareCardRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSShareCardRenderer.swift; sourceTree = "<group>"; };
 		34112E2EA558D7E482DC518A /* City.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = City.swift; sourceTree = "<group>"; };
@@ -219,6 +221,7 @@
 				DD85BC4E25D7BD4DD28BE27A /* TileDiskCache.swift */,
 				5BDB2C6C9402F30908894962 /* TimeGrid.swift */,
 				2F97EE910445C0B9597C253C /* TimeLabels.swift */,
+				2F97EE910445C0B9597C253D /* TomorrowDelta.swift */,
 				8F894710462FFCA337F72438 /* Units.swift */,
 				DA45B99FA546E7A6F98A1EA8 /* UpdateRules.swift */,
 				4B499F8F867FEDEBCF1AF6AC /* WeatherModel.swift */,
@@ -402,6 +405,7 @@
 				6CE333BF01D65FF5B0321042 /* TileDiskCache.swift in Sources */,
 				26602DE9A0B5414FBF92A002 /* TimeGrid.swift in Sources */,
 				DB4B2C7F363D94AB477C7D7C /* TimeLabels.swift in Sources */,
+				DB4B2C7F363D94AB477C7D7D /* TomorrowDelta.swift in Sources */,
 				B32263AEF7088B4A5CD31135 /* Units.swift in Sources */,
 				B100D7DD06AD017107D24606 /* UpdateRules.swift in Sources */,
 				FAB47CB3576696B0C536BC42 /* WeatherModel.swift in Sources */,
