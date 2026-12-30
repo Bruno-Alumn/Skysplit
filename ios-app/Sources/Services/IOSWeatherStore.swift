@@ -669,10 +669,8 @@ final class IOSWeatherStore: ObservableObject {
     /// A comparison starts at the hour it was built in, shown as "now". Without this, coming back to the app offline, or
     /// leaving it open, would keep an hour that is over.
     private func rebuildIfHourChanged(now: Date = Date()) {
-        guard let city, let grid = comparison?.grid, grid.start != TimeGrid.starting(at: now, hours: 0).start else { return }
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = city.timeZone
-        if !calendar.isDate(grid.start, inSameDayAs: now) {
+        guard let grid = comparison?.grid, grid.start != TimeGrid.starting(at: now, hours: 0).start else { return }
+        if let today = days.first, now >= today.end {
             selectedDayIndex = nil
             expandedDayIndex = nil
         }

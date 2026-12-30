@@ -13,8 +13,9 @@ struct TomorrowDelta: Equatable, Sendable {
         self.deltaC = deltaC
     }
 
-    /// The difference between the two temperatures on screen, accuracy weights included, so that it never contradicts
-    /// them. Nil unless the same models cover both hours: one that comes or goes would look like a change of weather.
+    /// The difference between the consensus at both hours, accuracy weights included, rounded once: 20.4 to 20.6 is the
+    /// same temperature, though shown as 20 and 21. Nil unless the same models cover both hours: one that comes or goes
+    /// would look like a change of weather.
     init?(comparison: Comparison, timeZone: TimeZone) {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone

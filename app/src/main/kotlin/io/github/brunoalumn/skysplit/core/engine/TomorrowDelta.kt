@@ -27,9 +27,9 @@ data class TomorrowDelta(val deltaC: Double) {
 
     companion object {
         /**
-         * The difference between the two temperatures on screen, accuracy weights included, so that it never
-         * contradicts them. Null unless the same models cover both hours: one that comes or goes would look like a
-         * change of weather.
+         * The difference between the consensus at both hours, accuracy weights included, rounded once: 20.4 to 20.6
+         * is the same temperature, though shown as 20 and 21. Null unless the same models cover both hours: one that
+         * comes or goes would look like a change of weather.
          */
         fun from(hourly: List<HourlyConsensus>, timeZoneId: String): TomorrowDelta? {
             val now = hourly.firstOrNull() ?: return null

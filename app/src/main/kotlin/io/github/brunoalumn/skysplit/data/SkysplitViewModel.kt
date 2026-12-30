@@ -3279,7 +3279,9 @@ class SkysplitViewModel(
                 val currentSettings = _uiState.value.settings
                 val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
                 val (comparison, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
-                    val comp = computeComparison(city, merged, currentSettings, nowMillis, accuracyHistory = finalHistory)
+                    // The hour may have changed since the request.
+                    val shownAt = System.currentTimeMillis()
+                    val comp = computeComparison(city, merged, currentSettings, shownAt, accuracyHistory = finalHistory)
                     val accSummary = summarizeAccuracy(
                         history = finalHistory,
                         cityName = city.name,
@@ -3291,7 +3293,7 @@ class SkysplitViewModel(
                         forecasts = merged.values,
                         enabledModels = currentSettings.enabledModels,
                         fetchedAtMillis = mergeResult.cacheTimestampMillis,
-                        nowMillis = nowMillis,
+                        nowMillis = shownAt,
                     )
                     Triple(comp, accSummary, glance)
                 }
@@ -3415,7 +3417,9 @@ class SkysplitViewModel(
                 val currentSettings = _uiState.value.settings
                 val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
                 val (comparison, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
-                    val comp = computeComparison(city, combined, currentSettings, nowMillis, accuracyHistory = finalHistory)
+                    // The hour may have changed since the request.
+                    val shownAt = System.currentTimeMillis()
+                    val comp = computeComparison(city, combined, currentSettings, shownAt, accuracyHistory = finalHistory)
                     val accSummary = summarizeAccuracy(
                         history = finalHistory,
                         cityName = city.name,
@@ -3427,7 +3431,7 @@ class SkysplitViewModel(
                         forecasts = combined.values,
                         enabledModels = currentSettings.enabledModels,
                         fetchedAtMillis = mergeResult.cacheTimestampMillis,
-                        nowMillis = nowMillis,
+                        nowMillis = shownAt,
                     )
                     Triple(comp, accSummary, glance)
                 }

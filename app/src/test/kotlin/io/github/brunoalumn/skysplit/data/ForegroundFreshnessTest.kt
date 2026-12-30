@@ -1,6 +1,7 @@
 package io.github.brunoalumn.skysplit.data
 
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.model.DailyOutlookDay
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -13,6 +14,7 @@ class ForegroundFreshnessTest {
             stress.copy(
                 city = DebugDemoSeeding.MADRID,
                 hourly = stress.hourly.mapIndexed { i, h -> h.copy(epochMillis = builtAt + i * hour) },
+                days = listOf(DailyOutlookDay(0, builtAt, endMillis = builtAt + 12 * hour, firstHourIndex = 0, lastHourIndex = 11)),
                 lastUpdatedMillis = builtAt,
             )
         }

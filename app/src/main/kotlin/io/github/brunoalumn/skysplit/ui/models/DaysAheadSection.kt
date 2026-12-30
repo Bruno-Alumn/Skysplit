@@ -122,7 +122,8 @@ fun DaysAheadSection(
     val textMeasurer = rememberTextMeasurer()
     val tzId = comparison.city.timeZoneId
     val tomorrow = remember(comparison.hourly, tzId) { TomorrowDelta.from(comparison.hourly, tzId) }
-    var expandedDayIndex by rememberSaveable(comparison.city.id) { mutableStateOf<Int?>(null) }
+    // Another day once today is over: the index would mean another day too.
+    var expandedDayIndex by rememberSaveable(comparison.city.id, days.first().endMillis) { mutableStateOf<Int?>(null) }
 
     val globalRange = remember(days) {
         val lo = days.mapNotNull { it.lowTempC?.min?.takeIf { v -> v.isFinite() } }.minOrNull()
