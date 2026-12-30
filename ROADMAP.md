@@ -3,6 +3,9 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.15.0** — Large-Text Legibility, Calmer Controls & Radar Label Clarity (Android, macOS, iOS/iPadOS).
+- **v2.14.0** — Unified Tailscale Accuracy Mesh, Home Assistant Integration & Native iOS/iPadOS App.
+- **v2.13.0** — Native AEMET Weather Model & Effortless Tailnet Sync.
 - **v2.12.0** — 7-Day Multi-Model Envelope Sparklines & Barometric Pressure History Chart (interactive inline 7-day expansion inside Days Ahead on both Android and macOS with custom Canvas hourly temperature spread envelope sparklines, per-hour agreement ribbon, `0°C` freezing line, daily frost-hatched rain/snow accumulation split bar, per-model range chips, and 1-tap Focus chart action using zero extra network traffic; plus a toggleable 48-hour sea-level barometric pressure curve inside Atmosphere & Solar with multi-model spread band, `1013 hPa` reference line, synchronized scrubbing, and deduplicated rapid-drop storm-front markers with 1-tap jump pills).
 - **v2.11.0** — Multi-City Radar Pins, Custom Outdoor Presets & Freshness Diagnostics (optional non-overlapping saved-city pins with cached consensus temperatures and agreement dots on the Radar map for 1-tap city hopping with a map-control toggle and zero extra network calls; Run, Stargaze nighttime clear-sky, and Custom configurable outdoor-window presets across Android and macOS synced backward-compatibly via Tailscale Sync `SKS1:`; compact expandable Model-Freshness & Cache Diagnostics inside Android Settings and macOS footer/menu with per-model freshness ages, disk cache breakdown, and 1-tap radar tile cache clearing).
 - **v2.10.0** — Live Radar Storm Track, Precipitation Totals & Per-City Accuracy Export (24h accumulated rainfall vs snowfall split bar inside Rain Timeline with frost-hatched Canvas bar and multi-model range using zero extra network calls; zoom-adaptive concentric Radar city distance rings in km/mi + live cross-correlated RainViewer storm-direction vector overlay with 1-tap map toggle; one-tap RFC-4180 CSV & structured JSON per-city Accuracy verification export on Android and macOS with zero new dependencies).
@@ -18,13 +21,13 @@ Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`,
 - **v2.0.0** — Ground-up single-module Android rewrite (`-87%` to `-90%` APK size), 3-tab Liquid Glass navigation + 3 unified sheets, battery-smart native location/caching/WorkManager, Tailscale Sync parity, 1-button GitHub OTA updates.
 
 ## Up Next (Prioritized Queue)
-1. **v2.13.0 — Smart Travel Briefing, Saved-City Reordering & Wear/Desktop Glance Widgets (Android + macOS)**
+1. **v2.16.0 — Smart Travel Briefing, Saved-City Reordering & Wear/Desktop Glance Widgets (Android + macOS)**
    - Drag-to-reorder saved cities synced via Tailscale Sync, a compact "Morning / Tomorrow Briefing" 1-line editorial summary inside the Hero and Android home-screen widgets, and native macOS Notification Center / Desktop WidgetKit readiness without expanding binary footprint.
-2. **v2.14.0 — Cloud Ceiling / Visibility Aviation Layer, Offline Forecast Notes & Adaptive Rain Alerts (Android + macOS)**
+2. **v2.17.0 — Cloud Ceiling / Visibility Aviation Layer, Offline Forecast Notes & Adaptive Rain Alerts (Android + macOS)**
    - Compact fog/visibility & freezing-level readout inside Atmosphere & Solar for mountain/driving safety, smart precipitation-intensity escalation alerts (distinguishing light drizzle from sudden heavy downpours in Quiet Hours–aware notifications), and optional 1-tap multi-city weather digest export.
-3. **v2.15.0 — Coastal Swell / Marine Layer, Historical Day-Over-Day Delta & Quick Comparison Snapshots (Android + macOS)**
+3. **v2.18.0 — Coastal Swell / Marine Layer, Historical Day-Over-Day Delta & Quick Comparison Snapshots (Android + macOS)**
    - Optional on-demand Open-Meteo Marine wave height/period readout for coastal cities inside Atmosphere & Solar, a subtle "vs yesterday" temperature delta badge in the Hero computed from already-cached observations with zero extra traffic, and 1-tap side-by-side two-city comparison view.
-4. **v2.16.0 — Model-Run Cycle Freshness Diff ("What Changed Since Last Run") & Forecast Stability Score (Android + macOS)**
+4. **v2.19.0 — Model-Run Cycle Freshness Diff ("What Changed Since Last Run") & Forecast Stability Score (Android + macOS)**
    - Tracks previous cached forecast runs locally to surface a subtle "Models trended warmer/wetter since 6h ago" delta strip inside Insights and a per-day Forecast Stability badge inside Days Ahead with zero extra network calls.
 
 ## Guidelines for Every Autonomous Release

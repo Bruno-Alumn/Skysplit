@@ -4,6 +4,14 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.15.0
+
+**Android, Mac & iOS/iPadOS — Large-Text Legibility, Calmer Controls & Radar Label Clarity**
+- **Android:** city-header pin, chevron, page dots and action icons, the city search icon, and Accuracy model dots now scale with large font sizes; wind and gust values no longer split from their units on foldables; the `48 h` Pressure and air-quality index controls lose their pill borders
+- **Mac app:** city search rows, temperatures and agreement dots line up on shared columns; Tailscale Sync and API key settings use one consistent control size with an online-device count; the `48 h` Pressure and air-quality index controls match Android; clearer focus rings in Increase Contrast
+- **iPhone & iPad:** the `Offline` badge stays on one line in the iPad toolbar; Radar distance labels move clear of both storm and surface-wind arrows; sync, agreement and Accuracy model dots scale and align with accessibility text sizes
+
+
 # Skysplit 2.14.0
 
 **Android, Mac, iOS/iPadOS & Home Assistant — Unified Tailscale Accuracy Mesh, Home Assistant Integration, Native iOS/iPadOS App & Craft Overhaul**
