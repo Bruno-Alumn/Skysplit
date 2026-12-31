@@ -144,7 +144,12 @@ final class IOSWeatherStore: ObservableObject {
         didSet { preferences.alertSettings = alertSettings }
     }
 
-    @Published private(set) var disabledModelIDs: Set<String>
+    @Published private(set) var disabledModelIDs: Set<String> {
+        didSet {
+            // Hiding the only model that answered leaves old forecasts.
+            if !isRefreshing, isShowingStaleForecasts { showsAge = true }
+        }
+    }
     @Published private(set) var statuses: [String: ModelStatus] = [:]
     @Published private(set) var comparison: Comparison?
     @Published private(set) var summary: ConsensusSummary?
@@ -726,7 +731,7 @@ final class IOSWeatherStore: ObservableObject {
                 }
             case .expired:
                 forecasts[modelID] = nil
-                statuses[modelID] = .loading
+                statuses[modelID] = isOffline ? .failed(.offline) : .loading
                 hasExpired = true
             }
         }

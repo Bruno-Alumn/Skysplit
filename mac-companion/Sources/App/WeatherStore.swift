@@ -1694,7 +1694,6 @@ final class WeatherStore: ObservableObject {
                       self.city?.id == city.id else { return }
                 if !cached.isEmpty {
                     let now = Date()
-                    var latestCached: Date?
                     // The key may have been removed during the read.
                     let keyChanged = key != self.aemetAPIKey
                     for item in cached where !(keyChanged && item.modelID == WeatherModel.aemet.id) {
@@ -1702,13 +1701,8 @@ final class WeatherStore: ObservableObject {
                         let isStale = age < 0 || age >= ForecastCache.freshFor
                         self.forecasts[item.modelID] = item
                         self.statuses[item.modelID] = .loaded(fetchedAt: item.fetchedAt, isStale: isStale)
-                        if latestCached == nil || item.fetchedAt > latestCached! {
-                            latestCached = item.fetchedAt
-                        }
                     }
-                    if self.lastUpdated == nil, let latestCached {
-                        self.lastUpdated = latestCached
-                    }
+                    self.updateLastUpdated()
                     self.rebuild(now: now)
                 }
             }
