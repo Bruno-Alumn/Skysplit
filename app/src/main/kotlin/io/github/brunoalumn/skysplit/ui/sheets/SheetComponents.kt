@@ -393,6 +393,8 @@ internal fun shouldStackSheetAccessory(
     availableWidthDp: Float = 411f,
 ): Boolean = fontScale >= 1.5f || availableWidthDp < 340f
 
+internal val DarkSegmentThumb = Color(0xFF34383E)
+
 /**
  * Calm minimalist segmented word strip with a 38dp visual track inside a >= 48dp touch row.
  * Uses a crisp elevated paper/strongWash thumb instead of heavy solid-black blocks.
@@ -409,8 +411,10 @@ internal fun <T> MinimalSegmentedStrip(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
-    val activeThumbBg = if (colors.isDark) colors.strongWash else colors.paper
-    val activeThumbBorder = if (colors.isDark) colors.strongLine.copy(alpha = 0.55f) else colors.hairline
+    // wash is all but the colour of a dark sheet: a track in it would leave the unselected words floating.
+    val track = if (colors.isDark) colors.strongWash else colors.wash
+    val activeThumbBg = if (colors.isDark) DarkSegmentThumb else colors.paper
+    val activeThumbBorder = if (colors.isDark) Color.Transparent else colors.hairline
 
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val layoutMode = resolveSegmentedStripLayout(
@@ -429,7 +433,7 @@ internal fun <T> MinimalSegmentedStrip(
                     .fillMaxWidth()
                     .alpha(if (enabled) 1f else 0.45f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(colors.wash)
+                    .background(track)
                     .padding(3.dp)
                     .selectableGroup(),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -498,7 +502,7 @@ internal fun <T> MinimalSegmentedStrip(
                         .matchParentSize()
                         .padding(vertical = if (isLargeFont) 0.dp else 5.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(colors.wash),
+                        .background(track),
                 )
                 Row(
                     modifier = Modifier

@@ -1,5 +1,7 @@
 package io.github.brunoalumn.skysplit.ui.sheets
 
+import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
+import androidx.compose.ui.graphics.luminance
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -141,5 +143,19 @@ class SheetA11yLayoutTest {
         // Extreme font scales clamp cleanly at 2.0x ceiling; NaN falls back to 1.0x
         assertEquals(m2x, mExtreme)
         assertEquals(m1x, mNaN)
+    }
+
+    @Test
+    fun `dark segmented control stays visible on a sheet and its words legible`() {
+        fun ratio(a: androidx.compose.ui.graphics.Color, b: androidx.compose.ui.graphics.Color): Float {
+            val (hi, lo) = listOf(a.luminance(), b.luminance()).sortedDescending()
+            return (hi + 0.05f) / (lo + 0.05f)
+        }
+        val dark = io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
+        val track = dark.strongWash
+        assertTrue(ratio(dark.softInk, track) >= 4.5f)
+        assertTrue(ratio(dark.ink, DarkSegmentThumb) >= 7f)
+        assertTrue(ratio(DarkSegmentThumb, track) >= 1.35f, "selected segment: ${ratio(DarkSegmentThumb, track)}")
+        assertTrue(ratio(track, dark.sheetSurface) >= 1.12f, "track: ${ratio(track, dark.sheetSurface)}")
     }
 }

@@ -741,6 +741,35 @@ class ExtremeDataChartCraftTest {
     }
 
     @Test
+    fun `AccuracyTab ranking breaks ties by check count and then by wire id, like the headline`() {
+        fun score(model: WeatherModel, overall: Double, checks: Int) =
+            io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore(
+                model = model,
+                rank = null,
+                overallScore = overall,
+                sampleCount = checks,
+            )
+        fun order(vararg scores: io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore) =
+            io.github.brunoalumn.skysplit.ui.accuracy.rankAccuracyScores(
+                scores = scores.toList(),
+                selectedMetric = io.github.brunoalumn.skysplit.core.model.AccuracyMetric.OVERALL,
+            ).map { it.score.model }
+
+        // GFS is declared before GEM, but "gem" sorts before "gfs".
+        assertTrue(WeatherModel.GFS.ordinal < WeatherModel.GEM.ordinal)
+        val gfs = score(WeatherModel.GFS, 80.0, 20)
+        val gem = score(WeatherModel.GEM, 80.0, 20)
+        assertEquals(listOf(WeatherModel.GEM, WeatherModel.GFS), order(gfs, gem))
+        assertEquals(listOf(WeatherModel.GEM, WeatherModel.GFS), order(gem, gfs))
+
+        // Rounding noise is not a lead, more checks are.
+        val noisyGfs = score(WeatherModel.GFS, 80.0 + 1e-12, 20)
+        assertEquals(listOf(WeatherModel.GEM, WeatherModel.GFS), order(noisyGfs, gem))
+        val testedGfs = score(WeatherModel.GFS, 80.0, 21)
+        assertEquals(listOf(WeatherModel.GFS, WeatherModel.GEM), order(gem, testedGfs))
+    }
+
+    @Test
     fun `ShareCardRenderer enforces OLED black dark canvas, canonical 7-model & Confidence tokens, inline legend, and monotone Hermite splines`() {
         // 1. Dark canvas must be true OLED #000000 and Light canvas pure #FFFFFF
         val lightSpec = ShareCardRenderer.paletteSpec(isDark = false)

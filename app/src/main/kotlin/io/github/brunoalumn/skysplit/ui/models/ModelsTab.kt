@@ -38,6 +38,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -59,8 +63,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -353,7 +357,9 @@ fun ModelsTab(
             .background(colors.paper),
     ) {
         when {
-            comparison == null && (!state.isHydrated || state.isRefreshing) -> {
+            // The splash screen still covers the window, so a skeleton here would cost startup time unseen.
+            !state.isHydrated -> Unit
+            comparison == null && state.isRefreshing -> {
                 ModelsSkeletonLoading(
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -1397,7 +1403,9 @@ private fun OfflineOrPartialBanner(
 private fun ModelsSkeletonLoading(modifier: Modifier = Modifier) {
     val colors = LocalSkysplitColors.current
     val transition = rememberInfiniteTransition(label = "SkeletonPulse")
-    val pulse by transition.animateFloat(
+    // Kept as a State and read only while drawing: reading it here would recompose every block on
+    // every frame, just when the first forecast is being fetched and parsed.
+    val pulse = transition.animateFloat(
         initialValue = 0.45f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -1406,7 +1414,7 @@ private fun ModelsSkeletonLoading(modifier: Modifier = Modifier) {
         ),
         label = "SkeletonAlpha",
     )
-    val shimmer = colors.wash.copy(alpha = pulse)
+    val shimmer = colors.wash
 
     Column(
         modifier = modifier
@@ -1417,64 +1425,33 @@ private fun ModelsSkeletonLoading(modifier: Modifier = Modifier) {
             .padding(horizontal = 18.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .width(110.dp)
-                .height(12.dp)
-                .clip(CircleShape)
-                .background(shimmer),
-        )
+        Box(Modifier.width(110.dp).height(12.dp).skeletonBlock(shimmer, pulse, 6.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                modifier = Modifier
-                    .width(124.dp)
-                    .height(56.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(shimmer),
-            )
+            Box(Modifier.width(124.dp).height(56.dp).skeletonBlock(shimmer, pulse, 12.dp))
             Column(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(116.dp)
-                        .height(22.dp)
-                        .clip(CircleShape)
-                        .background(shimmer),
-                )
-                Box(
-                    modifier = Modifier
-                        .width(92.dp)
-                        .height(20.dp)
-                        .clip(CircleShape)
-                        .background(shimmer),
-                )
+                Box(Modifier.width(116.dp).height(22.dp).skeletonBlock(shimmer, pulse, 11.dp))
+                Box(Modifier.width(92.dp).height(20.dp).skeletonBlock(shimmer, pulse, 10.dp))
             }
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(196.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(shimmer),
-        )
+        Box(Modifier.fillMaxWidth().height(196.dp).skeletonBlock(shimmer, pulse, 12.dp))
         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
         repeat(4) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(shimmer),
-            )
+            Box(Modifier.fillMaxWidth().height(34.dp).skeletonBlock(shimmer, pulse, 8.dp))
         }
     }
 }
+
+private fun Modifier.skeletonBlock(color: Color, pulse: State<Float>, radius: Dp): Modifier =
+    drawBehind {
+        drawRoundRect(color = color, cornerRadius = CornerRadius(radius.toPx()), alpha = pulse.value)
+    }
 
 @Composable
 private fun ModelsEmptyState(
@@ -1482,68 +1459,15 @@ private fun ModelsEmptyState(
     onUseCurrentLocation: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val colors = LocalSkysplitColors.current
-    Box(
-        modifier = modifier
-            .verticalScroll(rememberScrollState())
-            .navigationBarsPadding()
-            .padding(start = 28.dp, end = 28.dp, top = 32.dp, bottom = 108.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            modifier = Modifier.widthIn(max = 360.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            WeatherConditionGlyph(weatherCode = 2, isDaylight = true, size = 44.dp)
-            Text(
-                text = stringResource(R.string.choose_city_title),
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(
-                text = stringResource(R.string.choose_city_body),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.softInk,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .background(colors.ink)
-                    .clickable(role = Role.Button, onClick = onChooseCity)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.choose_city_cta),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.paper,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(CircleShape)
-                    .border(1.dp, colors.strongLine, CircleShape)
-                    .clickable(role = Role.Button, onClick = onUseCurrentLocation)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.current_location),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                )
-            }
-        }
-    }
+    ModelsMessage(
+        title = stringResource(R.string.choose_city_title),
+        body = stringResource(R.string.choose_city_body),
+        primaryLabel = stringResource(R.string.choose_city_cta),
+        onPrimary = onChooseCity,
+        secondaryLabel = stringResource(R.string.current_location),
+        onSecondary = onUseCurrentLocation,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -1553,68 +1477,83 @@ private fun ModelsErrorState(
     onChooseCity: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    ModelsMessage(
+        title = stringResource(R.string.forecast_unavailable),
+        body = message,
+        primaryLabel = stringResource(R.string.action_retry),
+        onPrimary = onRetry,
+        secondaryLabel = stringResource(R.string.action_cities),
+        onSecondary = onChooseCity,
+        modifier = modifier,
+    )
+}
+
+/** What Models says when it has no forecast to show, set where the forecast would start. */
+@Composable
+private fun ModelsMessage(
+    title: String,
+    body: String,
+    primaryLabel: String,
+    onPrimary: () -> Unit,
+    secondaryLabel: String,
+    onSecondary: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = LocalSkysplitColors.current
-    Box(
+    Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(start = 28.dp, end = 28.dp, top = 32.dp, bottom = 108.dp),
-        contentAlignment = Alignment.Center,
+            .padding(start = 18.dp, end = 18.dp, top = 28.dp, bottom = 108.dp),
     ) {
-        Column(
-            modifier = Modifier.widthIn(max = 360.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.ink,
+            modifier = Modifier.semantics { heading() },
+        )
+        Text(
+            text = body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.softInk,
+            modifier = Modifier
+                .padding(top = 6.dp)
+                .widthIn(max = 420.dp),
+        )
+        FlowRow(
+            modifier = Modifier.padding(top = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            AlertTriangleGlyph(color = colors.softInk, size = 30.dp)
-            Text(
-                text = "Forecast unavailable",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
-                color = colors.ink,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.semantics { heading() },
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.softInk,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .background(colors.ink)
+                    .clickable(role = Role.Button, onClick = onPrimary)
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(colors.ink)
-                        .clickable(role = Role.Button, onClick = onRetry)
-                        .padding(horizontal = 24.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.action_retry),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.paper,
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .border(1.dp, colors.strongLine, CircleShape)
-                        .clickable(role = Role.Button, onClick = onChooseCity)
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.action_cities),
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                        color = colors.ink,
-                    )
-                }
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.paper,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, colors.strongLine, CircleShape)
+                    .clickable(role = Role.Button, onClick = onSecondary)
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = secondaryLabel,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                    color = colors.ink,
+                )
             }
         }
     }

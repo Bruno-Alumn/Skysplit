@@ -176,7 +176,7 @@ struct CitySearchSheet: View {
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(.primary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text("Search above or pick Current Location to compare weather models side by side.")
+                    Text("Search above, or use Current Location.")
                         .font(.footnote)
                         .foregroundStyle(secondaryInk)
                         .fixedSize(horizontal: false, vertical: true)

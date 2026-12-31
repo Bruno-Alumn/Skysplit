@@ -568,16 +568,6 @@ struct ModelsView: View {
     private var emptyOrErrorState: some View {
         let isNoCity = store.city == nil
         let isOffline = store.isOffline || store.failure == .offline
-        let iconName: String = {
-            if isNoCity { return "mappin.and.ellipse" }
-            if isOffline { return "wifi.slash" }
-            switch store.failure {
-            case .captivePortal: return "wifi.exclamationmark"
-            case .timedOut: return "clock.badge.exclamationmark"
-            case .rateLimited: return "hourglass"
-            default: return "cloud.slash"
-            }
-        }()
         let titleText: String = {
             if isNoCity { return "No City Selected" }
             if isOffline { return "You're Offline" }
@@ -590,44 +580,35 @@ struct ModelsView: View {
         }()
         let detailText: String = {
             if isNoCity {
-                return "Choose a city or enable Current Location to compare weather models side by side."
+                return "Choose a city to see what each weather model forecasts, and where they agree."
             }
             if isOffline {
-                return "Connect to the internet to fetch fresh forecasts across \(store.applicableModels.count) weather models."
+                return "Connect to the internet to load the forecast."
             }
             return store.failure?.message ?? "No forecast loaded yet."
         }()
-        let accentIcon = isOffline || store.failure == .captivePortal || store.failure == .timedOut || store.failure == .rateLimited
 
-        return VStack(spacing: 0) {
-            VStack(spacing: 14) {
-                Image(systemName: iconName)
-                    .font(.system(size: 32, weight: .light))
-                    .foregroundStyle(accentIcon ? IOSTheme.warning(scheme, contrast: contrast) : .secondary)
-                    .accessibilityHidden(true)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(titleText)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.primary)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            Text(detailText)
+                .font(.subheadline)
+                .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 520, alignment: .leading)
+                .padding(.top, 4)
 
-                VStack(spacing: 6) {
-                    Text(titleText)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .multilineTextAlignment(.center)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(detailText)
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? 520 : 320)
-                }
-
+            Group {
                 if isNoCity {
                     Button {
                         onOpenCities()
                     } label: {
                         Text("Choose City")
                             .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 10)
                             .frame(minHeight: 36)
                     }
                     .buttonStyle(.borderedProminent)
@@ -636,7 +617,7 @@ struct ModelsView: View {
                     Button {
                         store.refresh(force: true)
                     } label: {
-                        Label("Try Again", systemImage: "arrow.clockwise")
+                        Text("Try Again")
                             .font(.subheadline.weight(.semibold))
                             .padding(.horizontal, 10)
                             .frame(minHeight: 36)
@@ -644,42 +625,14 @@ struct ModelsView: View {
                     .buttonStyle(.bordered)
                     .tint(IOSTheme.accent(scheme, contrast: contrast))
                     .contrastBorderedControl()
-                    .frame(minHeight: 44)
                     .accessibilityHint("Retry fetching weather forecasts")
                 }
             }
-            .padding(.vertical, 44)
-            .frame(maxWidth: .infinity)
-
-            if let city = store.city {
-                HairlineDivider()
-                let cityText = Text(city.name)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.primary)
-                let countText = Text("\(store.enabledModels.count) active models")
-                    .font(.footnote)
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        cityText.fixedSize(horizontal: true, vertical: false)
-                        Text("·")
-                            .foregroundStyle(.tertiary)
-                            .accessibilityHidden(true)
-                        countText.fixedSize(horizontal: true, vertical: false)
-                        Spacer(minLength: 0)
-                    }
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        cityText.fixedSize(horizontal: false, vertical: true)
-                        countText.fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(.vertical, 12)
-            }
+            .frame(minHeight: 44)
+            .padding(.top, 16)
         }
-        .frame(maxWidth: .infinity, minHeight: 320, alignment: .center)
+        .padding(.top, 20)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

@@ -723,24 +723,13 @@ fun HourlyMatrixSection(
                             ),
                         )
 
-                        // Consensus cell (row 0)
-                        drawPrecomputedMatrixCell(
-                            cell = col.consensusCell,
-                            colLeft = colLeft,
-                            colWidthPx = colWidthPx,
-                            rowTop = rowTop(0),
-                            rowHeightPx = rowPx,
-                            inkColor = colors.ink,
-                            arrowPath = arrowPath,
-                        )
-
-                        // Per-model cells
-                        for (mIdx in col.modelCells.indices) {
+                        // Consensus in row 0, then one row per model
+                        for (row in 0..col.modelCells.size) {
                             drawPrecomputedMatrixCell(
-                                cell = col.modelCells[mIdx],
+                                cell = if (row == 0) col.consensusCell else col.modelCells[row - 1],
                                 colLeft = colLeft,
                                 colWidthPx = colWidthPx,
-                                rowTop = rowTop(mIdx + 1),
+                                rowTop = rowTop(row),
                                 rowHeightPx = rowPx,
                                 inkColor = colors.ink,
                                 arrowPath = arrowPath,

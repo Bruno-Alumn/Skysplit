@@ -33,8 +33,9 @@
     <string name="inspecting_day">Inspecting %1$s</string>
     <string name="models_agree">Models agree</string>
     <string name="no_outdoor_window">None in 48&#160;h</string>
-    <string name="choose_city_title">Compare weather models side by side</string>
-    <string name="choose_city_body">Pick a city or use your current location to compare ECMWF, GFS, ICON, Météo-France, MET Norway, and GEM.</string>
+    <string name="choose_city_title">No city selected</string>
+    <string name="choose_city_body">Choose a city to see what each weather model forecasts, and where they agree.</string>
+    <string name="forecast_unavailable">Forecast unavailable</string>
     <string name="choose_city_cta">Choose a city</string>
     <string name="offline_cached">Cached · %1$s</string>
     <string name="update_available_cd">Update available</string>

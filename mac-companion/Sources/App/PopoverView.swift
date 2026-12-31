@@ -826,7 +826,6 @@ private struct StatusCard: View {
     @ObservedObject var store: WeatherStore
     var openSync: () -> Void = {}
 
-    @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
 
@@ -836,37 +835,30 @@ private struct StatusCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
             if let failure = store.failure {
-                Image(systemName: failureIcon(for: failure))
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(Theme.warning(scheme))
-                    .accessibilityHidden(true)
-                VStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text(failureTitle(for: failure))
                         .font(.system(size: 13.5, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     Text(failure.message)
                         .font(.system(size: 11.5))
                         .foregroundStyle(secondaryTint)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 270)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
                 Button("Try Again") { store.refresh(force: true) }
                     .buttonStyle(InstrumentButtonStyle(minHeight: 24, horizontalPadding: 10))
                     .keyboardFocusRing(cornerRadius: Theme.controlRadius)
             } else if store.isRefreshing {
-                ProgressView().controlSize(.small)
-                Text("Asking \(UnitFormatter.plural(store.visibleModels.count, "model"))…")
-                    .font(.system(size: 12))
-                    .foregroundStyle(secondaryTint)
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Asking \(UnitFormatter.plural(store.visibleModels.count, "model"))…")
+                        .font(.system(size: 12))
+                        .foregroundStyle(secondaryTint)
+                }
             } else {
-                Image(systemName: store.needsAEMETKeyForCurrentCity ? "key.fill" : "cloud.slash")
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(secondaryTint)
-                    .accessibilityHidden(true)
-                VStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("No forecast available")
                         .font(.system(size: 13.5, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
@@ -875,8 +867,7 @@ private struct StatusCard: View {
                         : "Enable a weather model below or try again.")
                         .font(.system(size: 11.5))
                         .foregroundStyle(secondaryTint)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 270)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .accessibilityElement(children: .combine)
                 HStack(spacing: 8) {
@@ -891,20 +882,10 @@ private struct StatusCard: View {
                 }
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 152)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, Theme.cardPadding)
-        .padding(.vertical, 20)
+        .padding(.vertical, 16)
         .card()
-    }
-
-    private func failureIcon(for failure: FetchFailure) -> String {
-        switch failure {
-        case .offline: return "wifi.slash"
-        case .captivePortal: return "wifi.exclamationmark"
-        case .timedOut: return "clock.badge.exclamationmark"
-        case .rateLimited: return "hourglass"
-        default: return "icloud.slash"
-        }
     }
 
     private func failureTitle(for failure: FetchFailure) -> String {

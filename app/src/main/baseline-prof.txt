@@ -2,7 +2,7 @@
 HSPLio/github/brunoalumn/skysplit/MainActivity;->onCreate(Landroid/os/Bundle;)V
 Lio/github/brunoalumn/skysplit/MainActivity;
 Lio/github/brunoalumn/skysplit/MainActivity$*;
-HSPLio/github/brunoalumn/skysplit/data/SkysplitViewModel;-><init>(Landroid/app/Application;)V
+HSPLio/github/brunoalumn/skysplit/data/SkysplitViewModel;-><init>(Landroid/app/Application;Landroidx/lifecycle/SavedStateHandle;)V
 HSPLio/github/brunoalumn/skysplit/data/SkysplitViewModel;->hydrateOnColdStart(Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 HSPLio/github/brunoalumn/skysplit/data/SkysplitViewModel;->computeComparison(**)**
 Lio/github/brunoalumn/skysplit/data/SkysplitViewModel;
