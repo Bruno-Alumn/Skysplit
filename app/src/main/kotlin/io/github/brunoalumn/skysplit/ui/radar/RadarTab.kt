@@ -127,8 +127,13 @@ import io.github.brunoalumn.skysplit.ui.theme.rainColor
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/** After this long, playback repeats the images that have loaded. */
+private const val MAX_FRAME_LOADING_MILLIS = 4_000L
 
 private val DefaultFallbackGeo = GeoPoint(latitude = 48.8566, longitude = 2.3522)
 
@@ -241,6 +246,8 @@ fun RadarTab(
         }
     }
 
+    val nextFrameTiles = remember { AtomicReference<Pair<String?, List<String>>>(null to emptyList()) }
+
     // Battery-efficient playback loop: runs strictly in RESUMED and stops cleanly on single frame.
     LaunchedEffect(
         lifecycleOwner,
@@ -250,6 +257,9 @@ fun RadarTab(
     ) {
         if (!state.radarState.isPlaying || state.radarState.frames.size < 2) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            // The images since this one have loaded, for this place of the map.
+            var loopStart = latestRadarState.activeFrameIndex
+            var loopCamera = Triple(cameraLat, cameraLon, cameraZoom)
             while (true) {
                 val current = latestRadarState
                 val count = current.frames.size
@@ -261,10 +271,27 @@ fun RadarTab(
                     else -> 720L
                 }
                 delay(stepDelayMs)
+                val isNextLoaded = withTimeoutOrNull(MAX_FRAME_LOADING_MILLIS) {
+                    while (true) {
+                        val radar = latestRadarState
+                        val (path, urls) = nextFrameTiles.get()
+                        // The map may not have been drawn for this image yet.
+                        val isKnown = path == radar.frames.getOrNull((radar.activeFrameIndex + 1) % count)?.path
+                        if (isKnown && urls.all(latestActions::isRadarTileSettled)) break
+                        delay(100L)
+                    }
+                    true
+                } ?: false
                 val latest = latestRadarState
                 val latestCount = latest.frames.size
                 if (!latest.isPlaying || latestCount < 2) break
-                val nextIndex = (latest.activeFrameIndex + 1) % latestCount
+                val camera = Triple(cameraLat, cameraLon, cameraZoom)
+                if (camera != loopCamera) {
+                    loopCamera = camera
+                    loopStart = latest.activeFrameIndex
+                }
+                val nextIndex =
+                    RadarMath.nextPlaybackIndex(latest.activeFrameIndex, latestCount, isNextLoaded, loopStart)
                 latestActions.seekRadarFrame(nextIndex)
             }
         }
@@ -463,6 +490,7 @@ fun RadarTab(
                         onDoubleTapZoom = { fx, fy -> animateZoomBy(1.5f, fx, fy) },
                         isScrubbing = isScrubbingTimeline,
                         onBaseTilesReady = { hasTabletopBaseTiles = it },
+                        onNextFrameTiles = { path, urls -> nextFrameTiles.set(path to urls) },
                         modifier = Modifier.fillMaxSize(),
                     )
                     RadarWindLayer(
@@ -655,6 +683,7 @@ fun RadarTab(
                     onDoubleTapZoom = { fx, fy -> animateZoomBy(1.5f, fx, fy) },
                     isScrubbing = isScrubbingTimeline,
                     onBaseTilesReady = { hasLoadedBaseTiles = it },
+                    onNextFrameTiles = { path, urls -> nextFrameTiles.set(path to urls) },
                     modifier = Modifier.fillMaxSize(),
                 )
                 RadarWindLayer(

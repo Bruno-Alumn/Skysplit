@@ -84,6 +84,7 @@ internal fun RadarMapCanvas(
     modifier: Modifier = Modifier,
     isScrubbing: Boolean = false,
     onBaseTilesReady: (Boolean) -> Unit = {},
+    onNextFrameTiles: (path: String?, urls: List<String>) -> Unit = { _, _ -> },
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
@@ -164,6 +165,7 @@ internal fun RadarMapCanvas(
     val latestGetCachedTile by rememberUpdatedState(getCachedTile)
     val latestOnRequestTiles by rememberUpdatedState(onRequestTiles)
     val latestOnBaseTilesReady by rememberUpdatedState(onBaseTilesReady)
+    val latestOnNextFrameTiles by rememberUpdatedState(onNextFrameTiles)
 
     // Bounded ImageBitmap wrapper cache (capped tightly and pruned to active viewport tiles)
     // so Compose never retains evicted Bitmaps past TileCache's memory limit or background trim.
@@ -337,6 +339,20 @@ internal fun RadarMapCanvas(
         }
     }
 
+    // While playing, the next image is needed as much as this one. It stays requested when its turn comes.
+    val nextFrame = if (radarState.isPlaying && radarState.frames.size >= 2) {
+        radarState.frames[(radarState.activeFrameIndex + 1) % radarState.frames.size]
+    } else {
+        null
+    }
+    val nextFrameUrls = remember(radarTileSet, radarState.host, nextFrame) {
+        if (radarState.host.isNotBlank() && nextFrame != null) {
+            radarTileSet.visible.map { RadarMath.rainViewerTileUrl(radarState.host, nextFrame.path, it.coord) }
+        } else {
+            emptyList()
+        }
+    }
+
     val prefetchUrls = remember(
         osmTileSet,
         radarTileSet,
@@ -344,6 +360,7 @@ internal fun RadarMapCanvas(
         activeFrame,
         adjacentFrames,
         radarState.isWifiPreloadEnabled,
+        radarState.isPlaying,
     ) {
         buildList {
             for (coord in osmTileSet.prefetch) {
@@ -358,8 +375,11 @@ internal fun RadarMapCanvas(
                         }
                     }
                 }
-                for (coord in radarTileSet.prefetch) {
-                    add(RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, coord))
+                // RainViewer allows few requests a minute: while playing, they are for what is on screen.
+                if (!radarState.isPlaying) {
+                    for (coord in radarTileSet.prefetch) {
+                        add(RadarMath.rainViewerTileUrl(radarState.host, activeFrame.path, coord))
+                    }
                 }
             }
         }
@@ -380,14 +400,15 @@ internal fun RadarMapCanvas(
         }
     }
 
-    LaunchedEffect(isLifecycleResumed, resumeGeneration, visibleUrls, prefetchUrls, isScrubbing) {
+    LaunchedEffect(isLifecycleResumed, resumeGeneration, visibleUrls, nextFrameUrls, prefetchUrls, isScrubbing) {
         if (!isLifecycleResumed) {
             latestOnRequestTiles(emptyList(), emptyList())
         } else {
             val effectivePrefetch = if (isScrubbing) emptyList() else prefetchUrls
             if (visibleUrls.isNotEmpty() || effectivePrefetch.isNotEmpty()) {
-                latestOnRequestTiles(visibleUrls, effectivePrefetch)
+                latestOnRequestTiles(visibleUrls + nextFrameUrls, effectivePrefetch)
             }
+            latestOnNextFrameTiles(nextFrame?.path, nextFrameUrls)
         }
     }
 

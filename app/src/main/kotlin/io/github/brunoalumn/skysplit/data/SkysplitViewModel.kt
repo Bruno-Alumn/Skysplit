@@ -2521,6 +2521,8 @@ class SkysplitViewModel(
 
     override fun getCachedRadarTile(url: String): Bitmap? = tileCache.getCached(url)
 
+    override fun isRadarTileSettled(url: String): Boolean = tileCache.isSettled(url)
+
     override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) {
         if (urls.isEmpty() && optionalUrls.isEmpty()) {
             tileVersionBumpJob?.cancel()

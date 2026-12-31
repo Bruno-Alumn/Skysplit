@@ -21,10 +21,16 @@ private final class FakeServer: URLProtocol {
     }
 }
 
-/// Refuses each tile of the map once, then sends an image. Rain images never answer, and their list fails unless `hasRain`.
+/// Refuses each tile of the map once, then sends an image. Rain images never answer, and their list fails unless
+/// `hasRain`. With `isBusy`, it asks to be left alone for 10 minutes instead.
 private final class FlakyTileServer: URLProtocol {
     nonisolated(unsafe) private static var asked: Set<String> = []
     nonisolated(unsafe) private static var hasRain = false
+    nonisolated(unsafe) private static var isBusy = false
+    nonisolated(unsafe) private static var requests = 0
+
+    static var requestCount: Int { lock.withLock { requests } }
+
     private static let lock = NSLock()
     private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOYiQMwDC0JANZccsFhdpeBAAAAAElFTkSuQmCC")!
 
@@ -34,8 +40,8 @@ private final class FlakyTileServer: URLProtocol {
         return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
     }
 
-    static func reset(hasRain: Bool) {
-        lock.withLock { (asked, Self.hasRain) = ([], hasRain) }
+    static func reset(hasRain: Bool, isBusy: Bool = false) {
+        lock.withLock { (asked, requests, Self.hasRain, Self.isBusy) = ([], 0, hasRain, isBusy) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -43,13 +49,18 @@ private final class FlakyTileServer: URLProtocol {
     override func stopLoading() {}
     override func startLoading() {
         let address = request.url!.absoluteString
-        let (isFirst, hasRain) = Self.lock.withLock { (Self.asked.insert(address).inserted, Self.hasRain) }
+        let (isFirst, hasRain, isBusy) = Self.lock.withLock {
+            Self.requests += MapTiles.isMap(address) ? 1 : 0
+            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy)
+        }
         let isList = request.url! == RainViewerParser.timelineURL
         if hasRain, !isList, !MapTiles.isMap(address) { return }
         let isRefused = isList ? !hasRain : isFirst || !MapTiles.isMap(address)
-        let status = isRefused ? 500 : 200
+        let status = isRefused ? (isBusy ? 429 : 500) : 200
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": isList ? "application/json" : "image/png"]
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: [
+                "Content-Type": isList ? "application/json" : "image/png", "Retry-After": "600",
+            ]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: isRefused ? Data() : isList ? Self.list : Self.image)
@@ -171,6 +182,29 @@ struct WeatherStoreTests {
             expect(radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil }, "they fill in while the map stays in place\(suffix)")
             running.cancel()
         }
+
+        FlakyTileServer.reset(hasRain: true)
+        let player = RadarStore(loader: RadarTileLoader(disk: nil, protocolClasses: [FlakyTileServer.self]))
+        player.setViewport(CGSize(width: 400, height: 400), scale: 2)
+        let playing = Task { await player.run(latitude: madrid.latitude, longitude: madrid.longitude) }
+        await waitUntil { player.timeline != nil }
+        let first = player.frameIndex
+        player.togglePlayback()
+        try? await Task.sleep(nanoseconds: 2_000_000_000)
+        expect(player.isPlaying && player.frameIndex == first, "playback waits for the next rain image")
+        playing.cancel()
+
+        FlakyTileServer.reset(hasRain: false, isBusy: true)
+        let patient = RadarStore(
+            loader: RadarTileLoader(disk: nil, protocolClasses: [FlakyTileServer.self]), tileRetryDelay: 0.2
+        )
+        patient.setViewport(CGSize(width: 400, height: 400), scale: 2)
+        let waiting = Task { await patient.run(latitude: madrid.latitude, longitude: madrid.longitude) }
+        await waitUntil { patient.hasMissingTiles && patient.isIdle }
+        let asked = FlakyTileServer.requestCount
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        expect(asked > 0 && FlakyTileServer.requestCount == asked, "a server that asks for time is left alone")
+        waiting.cancel()
 
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
         try? FileManager.default.removeItem(at: folder)

@@ -39,8 +39,8 @@ actor RadarTileLoader {
     private let disk: TileDiskCache?
     /// The limit of RainViewer is 100 requests a minute for an IP address, which may be shared.
     private var limiter = RateLimiter(maxRequests: 90, window: 60)
-    /// Shared RainViewer HTTP 429 cooldown so rate-limited bursts back off cleanly.
-    private var rainViewerCooldownUntil: Date?
+    private var rainViewerCooldown = ServerCooldown()
+    private var mapCooldown = ServerCooldown()
 
     /// - Parameter disk: nil to keep nothing between two launches.
     /// - Parameter protocolClasses: answer the requests instead of the network, in tests.
@@ -65,13 +65,7 @@ actor RadarTileLoader {
     }
 
     func timeline() async throws -> RadarTimeline {
-        if let until = rainViewerCooldownUntil {
-            let remaining = until.timeIntervalSinceNow
-            if remaining > 0 && remaining <= 300 {
-                throw URLError(.resourceUnavailable)
-            }
-            rainViewerCooldownUntil = nil
-        }
+        try rainViewerCooldown.check(now: Date())
         guard NetworkSecurity.isAllowedURL(RainViewerParser.timelineURL, policy: .radar) else {
             throw URLError(.badURL)
         }
@@ -99,16 +93,13 @@ actor RadarTileLoader {
             throw URLError(.badURL)
         }
 
+        try (isMap ? mapCooldown : rainViewerCooldown).check(now: Date())
         if !isMap {
-            if let until = rainViewerCooldownUntil {
-                let remaining = until.timeIntervalSinceNow
-                if remaining > 0 && remaining <= 300 {
-                    throw URLError(.resourceUnavailable)
-                }
-                rainViewerCooldownUntil = nil
-            }
             let wait = limiter.reserve(now: Date())
-            if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            if wait > 0 {
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                try rainViewerCooldown.check(now: Date())
+            }
         }
         let (data, response) = try await managedSession.session.data(from: url)
         do {
@@ -153,17 +144,11 @@ actor RadarTileLoader {
             if http.expectedContentLength > Int64(maxBytes) || byteCount > maxBytes {
                 throw URLError(.dataLengthExceedsMaximum)
             }
-            if http.statusCode == 429 {
-                if isRainViewer {
-                    let retryAfter = HTTPResilience.parseRetryAfter(
-                        http.value(forHTTPHeaderField: "Retry-After"),
-                        minSeconds: 10,
-                        maxSeconds: 300
-                    )
-                    let wait = min(max(retryAfter ?? 30, 10), 300)
-                    rainViewerCooldownUntil = Date().addingTimeInterval(wait)
-                }
-                throw URLError(.resourceUnavailable)
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
+            if isRainViewer {
+                try rainViewerCooldown.note(statusCode: http.statusCode, retryAfter: retryAfter, now: Date())
+            } else {
+                try mapCooldown.note(statusCode: http.statusCode, retryAfter: retryAfter, now: Date())
             }
             if isRainViewer && (http.statusCode == 404 || http.statusCode == 410) {
                 throw RadarTileError.expiredFrame
@@ -179,9 +164,6 @@ actor RadarTileLoader {
             }
             if expectRasterImage && !NetworkSecurity.isValidRasterImage(data) {
                 throw URLError(.cannotDecodeContentData)
-            }
-            if isRainViewer {
-                rainViewerCooldownUntil = nil
             }
         } else {
             if byteCount > maxBytes {
@@ -729,10 +711,10 @@ final class RadarStore: ObservableObject {
         revision += 1
     }
 
-    /// Whether everything the map needs for this image is there, or will never be.
+    /// Whether everything the map needs for this image is there, or failed by itself.
     func isFrameLoaded(_ frame: Int) -> Bool {
         let now = Date()
-        return radarAddresses(frame: frame).allSatisfy { tiles.contains($0) || failures.isActive($0, now: now) }
+        return radarAddresses(frame: frame).allSatisfy { tiles.contains($0) || failures.hasFailed($0, now: now) }
     }
 
     /// Nothing is being downloaded, and nothing waits to be.
@@ -869,7 +851,9 @@ final class RadarStore: ObservableObject {
         playTask = Task { [weak self] in
             guard let self else { return }
             // Playing from the latest image starts again from the oldest one.
-            if self.frameIndex == timeline.latestIndex { self.frameIndex = 0 }
+            if self.frameIndex == timeline.latestIndex, self.isFrameLoaded(0) { self.frameIndex = 0 }
+            self.enqueue(self.neededAddresses(allFrames: false), isComplete: false)
+            var loopStart = self.frameIndex
             while !Task.isCancelled {
                 guard self.isActive, let timeline = self.timeline, timeline.frames.count > 1 else { break }
                 if timeline.isExpired(now: Date()) {
@@ -888,7 +872,15 @@ final class RadarStore: ObservableObject {
                     waited += 0.1
                 }
                 if Task.isCancelled || !self.isActive { break }
-                self.frameIndex = min(next, (self.timeline?.latestIndex ?? 0))
+                // Then it repeats those that have loaded.
+                if !self.isFrameLoaded(next) {
+                    if !self.isFrameLoaded(loopStart) { loopStart = self.frameIndex }
+                    self.frameIndex = min(loopStart, (self.timeline?.latestIndex ?? 0))
+                } else {
+                    self.frameIndex = min(next, (self.timeline?.latestIndex ?? 0))
+                }
+                // The memory may not hold every image: those that left it come back from the disk.
+                self.enqueue(self.neededAddresses(allFrames: false), isComplete: false)
             }
             self.isPlaying = false
         }
@@ -919,13 +911,13 @@ final class RadarStore: ObservableObject {
         }
     }
 
-    /// The map and the image that is shown first, then adjacent/remaining images on unmetered Wi-Fi only.
+    /// The map and the image that is shown first, and the next one while playing, then adjacent/remaining images on unmetered Wi-Fi only.
     private func neededAddresses(allFrames: Bool) -> [String] {
         var addresses = mapTiles.map { MapTiles.url(for: $0.id) }
         guard let timeline else { return addresses }
         let frames: [Int]
         if !allFrames {
-            frames = [frameIndex]
+            frames = isPlaying && timeline.frames.count > 1 ? [frameIndex, (frameIndex + 1) % timeline.frames.count] : [frameIndex]
         } else if allowsAdjacentPreload {
             frames = timeline.loadingOrder(current: frameIndex)
         } else if isPlaying && timeline.frames.count > 1 {
@@ -991,7 +983,8 @@ final class RadarStore: ObservableObject {
                         self.failures.record(address, now: now, cooldown: Self.expiredTileBackoff)
                         self.handleExpiredManifest(now: now)
                     } else {
-                        self.failures.record(address, now: now, cooldown: self.tileRetryDelay)
+                        let wait = max(self.tileRetryDelay, (error as? ServerBusy)?.remaining ?? 0)
+                        self.failures.record(address, now: now, cooldown: wait, isTemporary: isTemporaryFailure(error))
                     }
                 }
                 if !MapTiles.isMap(address) {

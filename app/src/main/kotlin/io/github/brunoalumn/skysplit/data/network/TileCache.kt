@@ -404,6 +404,8 @@ class TileCache internal constructor(
     private val inFlightLock = Any()
     private val requestBatchLock = Any()
     private val requestGeneration = AtomicLong(0L)
+    /** The visible tiles that loaded, also those that did not fit in the memory. */
+    private val loadedVisible: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val inFlight = ConcurrentHashMap<String, InFlightEntry>()
     private val failures = ConcurrentHashMap<String, FailureRecord>()
     private val expiredFrames = ConcurrentHashMap<String, Long>()
@@ -436,6 +438,11 @@ class TileCache internal constructor(
         return bmp
     }
 
+    /** Whether a visible tile has loaded, or failed by itself. While its server or the network rests, it may still come. */
+    fun isSettled(url: String, nowMillis: Long = System.currentTimeMillis()): Boolean =
+        getCached(url) != null || loadedVisible.contains(url) || isFrameExpired(url, nowMillis) ||
+            (millisUntilHostRetry(url, nowMillis) == 0L && millisUntilRetry(url, nowMillis) > 0L)
+
     /** Debug-only helper to pre-populate a synthetic demo radar tile without hitting the network. */
     internal fun putDemoTile(url: String, bitmap: Bitmap) {
         memory.put(url, bitmap)
@@ -456,12 +463,13 @@ class TileCache internal constructor(
         return true
     }
 
-    /** Clears transient offline/rate-limit backoffs and expired-frame tombstones when refreshing Radar. */
+    /**
+     * Clears transient offline backoffs and expired-frame tombstones when refreshing Radar. What a server asked for
+     * stays: it still wants to be left alone.
+     */
     fun resetBackoff() {
         consecutiveNetworkFailures.set(0)
         offlineBackoffUntilMillis.set(0L)
-        rainViewerBackoffUntilMillis.set(0L)
-        osmBackoffUntilMillis.set(0L)
         failures.clear()
         expiredFrames.clear()
         frameNotFoundUrls.clear()
@@ -478,6 +486,7 @@ class TileCache internal constructor(
             prefetchJob.getAndSet(null)?.cancel()
             visibleJob.getAndSet(null)?.cancel()
             memory.protect(emptySet())
+            loadedVisible.clear()
         }
     }
 
@@ -508,6 +517,7 @@ class TileCache internal constructor(
         synchronized(requestBatchLock) {
             val gen = requestGeneration.incrementAndGet()
             memory.protect(visible)
+            loadedVisible.retainAll(visible)
             // Cancel any previous prefetch batch immediately so stale prefetch cannot compete with new viewport tiles.
             prefetchJob.getAndSet(null)?.cancel()
 
@@ -526,7 +536,7 @@ class TileCache internal constructor(
                     val childJob = batchScope.launch(Dispatchers.IO) {
                         try {
                             val loaded = awaitAcquiredEntry(url, entry, released)
-                            if (loaded != null) onTileLoaded()
+                            if (loaded != null) onVisibleLoaded(url, onTileLoaded)
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Exception) {
@@ -578,6 +588,11 @@ class TileCache internal constructor(
         }
     }
 
+    private fun onVisibleLoaded(url: String, onTileLoaded: () -> Unit) {
+        loadedVisible.add(url)
+        onTileLoaded()
+    }
+
     /**
      * Asks again for the tiles in [urls] that failed, each once its wait is over, so that the map does not keep holes
      * while it stays in place. A tile that loaded once is done, even if it leaves the memory later.
@@ -594,7 +609,7 @@ class TileCache internal constructor(
             val retriedAt = System.currentTimeMillis()
             val loaded = coroutineScope {
                 left.filter { millisUntilRetry(it, retriedAt) == 0L }
-                    .map { url -> async { url.takeIf { loadTile(scope, it) != null }?.also { onTileLoaded() } } }
+                    .map { url -> async { url.takeIf { loadTile(scope, it) != null }?.also { onVisibleLoaded(it, onTileLoaded) } } }
                     .awaitAll()
             }
             left = left - loaded.filterNotNull().toSet()
@@ -607,12 +622,16 @@ class TileCache internal constructor(
             val elapsed = nowMillis - record.failedAtMillis
             if (elapsed in 0L until record.backoffMillis) record.backoffMillis - elapsed else 0L
         } ?: 0L
+        return maxOf(tileWait, millisUntilHostRetry(url, nowMillis))
+    }
+
+    private fun millisUntilHostRetry(url: String, nowMillis: Long): Long {
         val isOsm = TileDiskStore.isOsmTile(url)
         val host = if (isOsm) osmBackoffUntilMillis else rainViewerBackoffUntilMillis
         val hostWait = if (isBackoffActive(host, nowMillis, MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS)) host.get() - nowMillis else 0L
         val isOffline = isBackoffActive(offlineBackoffUntilMillis, nowMillis, OFFLINE_BACKOFF_MILLIS * 2L)
         val offlineWait = if (isOffline) offlineBackoffUntilMillis.get() - nowMillis else 0L
-        return maxOf(tileWait, hostWait, offlineWait, 0L)
+        return maxOf(hostWait, offlineWait, 0L)
     }
 
     fun clearMemory() {
@@ -814,7 +833,7 @@ class TileCache internal constructor(
                         } else {
                             bumpAtomicMax(rainViewerBackoffUntilMillis, failNow + retryMs)
                         }
-                        recordUrlFailure(url, failNow)
+                        recordUrlFailure(url, failNow, backoffMillis = retryMs)
                     }
                     404, 410 -> {
                         recordUrlFailure(url, failNow, backoffMillis = EXPIRED_TILE_BACKOFF_MILLIS)
@@ -1051,7 +1070,7 @@ class TileCache internal constructor(
         private const val OFFLINE_BACKOFF_MILLIS: Long = 10_000L
         private const val RAINVIEWER_RATE_LIMIT_BACKOFF_MILLIS: Long = 30_000L
         private const val MIN_TILE_RATE_LIMIT_BACKOFF_MILLIS: Long = 10_000L
-        private const val MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS: Long = 5L * 60_000L
+        private const val MAX_TILE_RATE_LIMIT_BACKOFF_MILLIS: Long = 60L * 60_000L
         private const val MAX_FAILURE_ENTRIES: Int = 256
         private const val RAINVIEWER_MAX_PER_MIN: Int = 90
         private const val RATE_WINDOW_MILLIS: Long = 60_000L

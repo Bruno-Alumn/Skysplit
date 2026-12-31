@@ -25,10 +25,16 @@ private final class FakeServer: URLProtocol {
     }
 }
 
-/// Refuses each tile of the map once, then sends an image. Rain images never answer, and their list fails unless `hasRain`.
+/// Refuses each tile of the map once, then sends an image. Rain images never answer, and their list fails unless
+/// `hasRain`. With `isBusy`, it asks to be left alone for 10 minutes instead.
 private final class FlakyTileServer: URLProtocol {
     nonisolated(unsafe) private static var asked: Set<String> = []
     nonisolated(unsafe) private static var hasRain = false
+    nonisolated(unsafe) private static var isBusy = false
+    nonisolated(unsafe) private static var requests = 0
+
+    static var requestCount: Int { lock.withLock { requests } }
+
     private static let lock = NSLock()
     private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOYiQMwDC0JANZccsFhdpeBAAAAAElFTkSuQmCC")!
 
@@ -38,8 +44,8 @@ private final class FlakyTileServer: URLProtocol {
         return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
     }
 
-    static func reset(hasRain: Bool) {
-        lock.withLock { (asked, Self.hasRain) = ([], hasRain) }
+    static func reset(hasRain: Bool, isBusy: Bool = false) {
+        lock.withLock { (asked, requests, Self.hasRain, Self.isBusy) = ([], 0, hasRain, isBusy) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -47,13 +53,18 @@ private final class FlakyTileServer: URLProtocol {
     override func stopLoading() {}
     override func startLoading() {
         let address = request.url!.absoluteString
-        let (isFirst, hasRain) = Self.lock.withLock { (Self.asked.insert(address).inserted, Self.hasRain) }
+        let (isFirst, hasRain, isBusy) = Self.lock.withLock {
+            Self.requests += MapTiles.isMap(address) ? 1 : 0
+            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy)
+        }
         let isList = request.url! == RainViewerParser.timelineURL
         if hasRain, !isList, !MapTiles.isMap(address) { return }
         let isRefused = isList ? !hasRain : isFirst || !MapTiles.isMap(address)
-        let status = isRefused ? 500 : 200
+        let status = isRefused ? (isBusy ? 429 : 500) : 200
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": isList ? "application/json" : "image/png"]
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: [
+                "Content-Type": isList ? "application/json" : "image/png", "Retry-After": "600",
+            ]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: isRefused ? Data() : isList ? Self.list : Self.image)
@@ -302,6 +313,31 @@ final class IOSWeatherStoreTests: XCTestCase {
 
     func testRadarFillsItsHolesWhileRainImagesAreStillLoading() async {
         await fillHoles(hasRain: true)
+    }
+
+    func testServerThatAsksForTimeIsLeftAlone() async {
+        FlakyTileServer.reset(hasRain: false, isBusy: true)
+        let radar = IOSRadarStore(diskCache: nil, tileRetryDelay: 0.2, protocolClasses: [FlakyTileServer.self])
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the map is refused") { FlakyTileServer.requestCount > 0 }
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        let asked = FlakyTileServer.requestCount
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        XCTAssertEqual(FlakyTileServer.requestCount, asked)
+        radar.deactivate()
+    }
+
+    func testPlaybackWaitsForTheNextImage() async {
+        FlakyTileServer.reset(hasRain: true)
+        let radar = IOSRadarStore(diskCache: nil, protocolClasses: [FlakyTileServer.self])
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        let first = radar.frameIndex
+        radar.togglePlayback()
+        try? await Task.sleep(nanoseconds: 2_500_000_000)
+        XCTAssertTrue(radar.isPlaying)
+        XCTAssertEqual(radar.frameIndex, first)
+        radar.deactivate()
     }
 
     private func fillHoles(hasRain: Bool) async {

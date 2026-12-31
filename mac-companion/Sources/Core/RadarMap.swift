@@ -1141,12 +1141,52 @@ struct RadarTileMemoryCache<Value> {
     }
 }
 
+/// A server asked to be left alone for a while.
+struct ServerBusy: Error, Equatable {
+    let remaining: TimeInterval
+}
+
+/// Whether a request failed because of the server or the network as a whole, and not because of what it asked for.
+func isTemporaryFailure(_ error: Error) -> Bool {
+    if error is ServerBusy { return true }
+    let own: Set<URLError.Code> = [.badServerResponse, .badURL, .cannotDecodeContentData, .dataLengthExceedsMaximum]
+    return (error as? URLError).map { !own.contains($0.code) } ?? false
+}
+
+/// How long a server that answered 429 or 503 wants to be left alone.
+struct ServerCooldown: Sendable {
+    private static let limits: ClosedRange<TimeInterval> = 10...3600
+    private var until: Date?
+
+    /// Nil when it may be asked. A longer wait than any that is noted means that the clock was set back.
+    func remaining(now: Date) -> TimeInterval? {
+        guard let left = until?.timeIntervalSince(now), left > 0, left <= Self.limits.upperBound else { return nil }
+        return left
+    }
+
+    func check(now: Date) throws {
+        if let remaining = remaining(now: now) { throw ServerBusy(remaining: remaining) }
+    }
+
+    /// Throws if the answer is a refusal. A shorter wait never replaces a longer one.
+    mutating func note(statusCode: Int, retryAfter: String?, now: Date) throws {
+        guard statusCode == 429 || statusCode == 503 else { return }
+        let wait = HTTPResilience.parseRetryAfter(
+            retryAfter, now: now, minSeconds: Self.limits.lowerBound, maxSeconds: Self.limits.upperBound
+        ) ?? 30
+        let longest = max(wait, remaining(now: now) ?? 0)
+        until = now.addingTimeInterval(longest)
+        throw ServerBusy(remaining: longest)
+    }
+}
+
 /// Per-URL failure cooldown tracker supporting distinct backoff durations (e.g. 30s transient failure vs
 /// 300s expired RainViewer 404/410 frame) while healing cleanly on backward system clock jumps.
 struct RadarFailureBackoff: Equatable, Sendable {
     struct Entry: Equatable, Sendable {
         let failedAt: Date
         let cooldown: TimeInterval
+        let isTemporary: Bool
     }
 
     private var entries: [String: Entry] = [:]
@@ -1154,15 +1194,21 @@ struct RadarFailureBackoff: Equatable, Sendable {
     var isEmpty: Bool { entries.isEmpty }
     var count: Int { entries.count }
 
-    mutating func record(_ key: String, now: Date, cooldown: TimeInterval) {
+    /// - Parameter isTemporary: the server or the network rests, and nothing is wrong with what was asked for.
+    mutating func record(_ key: String, now: Date, cooldown: TimeInterval, isTemporary: Bool = false) {
         guard !key.isEmpty, now.timeIntervalSince1970.isFinite, cooldown.isFinite, cooldown > 0 else { return }
-        entries[key] = Entry(failedAt: now, cooldown: cooldown)
+        entries[key] = Entry(failedAt: now, cooldown: cooldown, isTemporary: isTemporary)
     }
 
     func isActive(_ key: String, now: Date) -> Bool {
         guard let entry = entries[key] else { return false }
         let elapsed = now.timeIntervalSince(entry.failedAt)
         return elapsed.isFinite && elapsed >= 0 && elapsed < entry.cooldown
+    }
+
+    /// Whether it failed by itself, so that there is nothing to wait for.
+    func hasFailed(_ key: String, now: Date) -> Bool {
+        isActive(key, now: now) && entries[key]?.isTemporary == false
     }
 
     /// When the first of these keys that failed may be asked for again: now if its wait is over. Nil if none failed.

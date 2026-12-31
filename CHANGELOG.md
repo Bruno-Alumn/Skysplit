@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.2
+
+**Android, Mac & iOS/iPadOS — Radar Playback That Waits for the Rain**
+- **All apps:** playing the radar waits for the next rain image, and repeats those that have loaded in the meantime, instead of showing a map without its rain or the rain of another time
+- **Android:** while the radar plays, its few requests a minute go to what is on screen, so the whole loop is there sooner
+- **All apps:** when a map or radar server asks to be left alone, it is, for as long as it asks, up to an hour
+- **Android:** a late answer to an old AEMET key no longer replaces the answer to the new one
+
+
 # Skysplit 2.16.1
 
 **Android, Mac & iOS/iPadOS — Radar Maps Without Holes**

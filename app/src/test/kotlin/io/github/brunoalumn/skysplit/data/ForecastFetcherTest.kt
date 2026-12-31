@@ -396,6 +396,22 @@ class ForecastFetcherTest {
     }
 
     @Test
+    fun `a late answer to the old key does not undo the answer to the new one`() = rigTest(ECMWF, AEMET) { test ->
+        val refused = mapOf(AEMET to ModelForecast(AEMET, now, emptyList(), error = AemetClient.INVALID_KEY_ERROR))
+        key = "old"
+        refresh()
+        test.advanceUntilIdle()
+        changeAemetKey("wrong")
+        test.advanceUntilIdle()
+        requests[1].response.complete(refused)
+        test.advanceUntilIdle()
+        requests[0].response.complete(ok(ECMWF, AEMET))
+        answerAll()
+        assertEquals(listOf(ECMWF), state.value.comparisonData!!.models)
+        assertEquals(2, requests.size) // the refused key is not tried again
+    }
+
+    @Test
     fun `the indicator stays on until both fetches end`() = rigTest(ECMWF, GFS) { test ->
         refresh()
         enable(GEM)

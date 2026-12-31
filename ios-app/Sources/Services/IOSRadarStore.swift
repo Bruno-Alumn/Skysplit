@@ -42,7 +42,8 @@ private actor IOSRadarTileLoader {
     private let managedSession: ManagedURLSession
     private let disk: TileDiskCache?
     private var limiter = RateLimiter(maxRequests: 90, window: 60)
-    private var rainViewerCooldownUntil: Date?
+    private var rainViewerCooldown = ServerCooldown()
+    private var mapCooldown = ServerCooldown()
 
     init(disk: TileDiskCache?, protocolClasses: [AnyClass]?) {
         let config = URLSessionConfiguration.ephemeral
@@ -60,12 +61,7 @@ private actor IOSRadarTileLoader {
     }
 
     func timeline() async throws -> RadarTimeline {
-        if let until = rainViewerCooldownUntil {
-            if until.timeIntervalSinceNow > 0 && until.timeIntervalSinceNow <= 300 {
-                throw URLError(.resourceUnavailable)
-            }
-            rainViewerCooldownUntil = nil
-        }
+        try rainViewerCooldown.check(now: Date())
         guard NetworkSecurity.isAllowedURL(RainViewerParser.timelineURL, policy: .radar) else {
             throw URLError(.badURL)
         }
@@ -90,12 +86,10 @@ private actor IOSRadarTileLoader {
             if let http = response as? HTTPURLResponse,
                HTTPResilience.isRetryableHTTPStatus(http.statusCode),
                attempt < Self.maxTimelineRetries {
-                let headerRetry = http.statusCode == 503
-                    ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 300)
-                    : nil
+                let header = http.value(forHTTPHeaderField: "Retry-After")
+                let headerRetry = http.statusCode == 503 ? HTTPResilience.parseRetryAfter(header, minSeconds: 0.1) : nil
                 if let headerRetry, headerRetry > 4.0 {
-                    rainViewerCooldownUntil = Date().addingTimeInterval(min(max(headerRetry, 10), 300))
-                    throw URLError(.resourceUnavailable)
+                    try rainViewerCooldown.note(statusCode: 503, retryAfter: header, now: Date())
                 }
                 let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
                 try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -119,12 +113,13 @@ private actor IOSRadarTileLoader {
         guard let url = URL(string: address), NetworkSecurity.isAllowedURL(url, policy: .radar) else {
             throw URLError(.badURL)
         }
+        try (isMap ? mapCooldown : rainViewerCooldown).check(now: Date())
         if !isMap {
-            if let until = rainViewerCooldownUntil, until.timeIntervalSinceNow > 0 && until.timeIntervalSinceNow <= 300 {
-                throw URLError(.resourceUnavailable)
-            }
             let wait = limiter.reserve(now: Date())
-            if wait > 0 { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) }
+            if wait > 0 {
+                try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                try rainViewerCooldown.check(now: Date())
+            }
         }
         let (data, response) = try await managedSession.session.data(from: url)
         do {
@@ -186,16 +181,11 @@ private actor IOSRadarTileLoader {
             if http.expectedContentLength > Int64(maxBytes) || byteCount > maxBytes {
                 throw URLError(.dataLengthExceedsMaximum)
             }
-            if http.statusCode == 429 {
-                if isRainViewer {
-                    let retryAfter = HTTPResilience.parseRetryAfter(
-                        http.value(forHTTPHeaderField: "Retry-After"),
-                        minSeconds: 10,
-                        maxSeconds: 300
-                    )
-                    rainViewerCooldownUntil = Date().addingTimeInterval(min(max(retryAfter ?? 30, 10), 300))
-                }
-                throw URLError(.resourceUnavailable)
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After")
+            if isRainViewer {
+                try rainViewerCooldown.note(statusCode: http.statusCode, retryAfter: retryAfter, now: Date())
+            } else {
+                try mapCooldown.note(statusCode: http.statusCode, retryAfter: retryAfter, now: Date())
             }
             if isRainViewer && (http.statusCode == 404 || http.statusCode == 410) {
                 throw IOSRadarTileError.expiredFrame
@@ -213,7 +203,6 @@ private actor IOSRadarTileLoader {
             if !expectJSON && !Self.hasValidRasterMagicBytes(data) {
                 throw URLError(.cannotDecodeContentData)
             }
-            if isRainViewer { rainViewerCooldownUntil = nil }
         } else {
             if byteCount > maxBytes {
                 throw URLError(.dataLengthExceedsMaximum)
@@ -319,13 +308,15 @@ final class IOSRadarStore: ObservableObject {
     static let speeds = [1, 2]
     private static let frameDuration: TimeInterval = 0.45
     private static let lastFrameDuration: TimeInterval = 1.2
+    private static let maxFrameLoadingTime: TimeInterval = 4
     private static let maxRadarTiles = 9
     private static let maxConcurrentRequests = 6
     private static let timelineFreshFor: TimeInterval = 5 * 60
     private static let expiredRefreshCooldown: TimeInterval = 30
     private static let prefetchDebounceDelay: TimeInterval = 0.12
     private static let maxMemoryTileCount = 96
-    private static let maxMemoryBytes = 16 * 1024 * 1024
+    /// Holds the map of a large iPad and two images of the radar, 9 tiles of 1 MB each. Less would load them forever.
+    private static let maxMemoryBytes = 32 * 1024 * 1024
 
     @Published private(set) var timeline: RadarTimeline?
     @Published var frameIndex: Int = 0
@@ -560,7 +551,7 @@ final class IOSRadarStore: ObservableObject {
 
     private func handleMemoryWarning() {
         if isActive && !isDemoMode {
-            let visibleKeys = Set(visibleTileAddresses())
+            let visibleKeys = Set(neededAddresses())
             memoryTiles.retainOnly(visibleKeys)
         } else {
             memoryTiles.removeAll()
@@ -570,7 +561,7 @@ final class IOSRadarStore: ObservableObject {
 
     func recenter() {
         camera = RadarCamera(center: cityPoint, zoom: RadarCamera.defaultZoom)
-        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        cancelObsoleteInFlightTiles(keeping: Set(neededAddresses()), preserveBaseMap: false)
         schedulePrefetch(delay: 0)
     }
 
@@ -586,21 +577,21 @@ final class IOSRadarStore: ObservableObject {
     func pan(by translation: CGSize) {
         camera = camera.panned(byX: Double(translation.width), y: Double(translation.height), tileSize: Double(RadarTimeline.tileSize))
         guard isActive, !isDemoMode else { return }
-        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        cancelObsoleteInFlightTiles(keeping: Set(neededAddresses()), preserveBaseMap: false)
         schedulePrefetch(delay: Self.prefetchDebounceDelay)
     }
 
     func zoom(by factor: Double) {
         camera = camera.zoomed(by: factor, tileSize: Double(RadarTimeline.tileSize))
         guard isActive, !isDemoMode else { return }
-        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        cancelObsoleteInFlightTiles(keeping: Set(neededAddresses()), preserveBaseMap: false)
         schedulePrefetch(delay: Self.prefetchDebounceDelay)
     }
 
     func zoomStep(_ delta: Double) {
         camera = camera.zoomed(to: camera.zoom + delta, tileSize: Double(RadarTimeline.tileSize))
         guard isActive, !isDemoMode else { return }
-        cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: false)
+        cancelObsoleteInFlightTiles(keeping: Set(neededAddresses()), preserveBaseMap: false)
         schedulePrefetch(delay: Self.prefetchDebounceDelay)
     }
 
@@ -630,7 +621,7 @@ final class IOSRadarStore: ObservableObject {
             handleExpiredManifest()
         }
         if changed {
-            cancelObsoleteInFlightTiles(keeping: Set(visibleTileAddresses()), preserveBaseMap: true)
+            cancelObsoleteInFlightTiles(keeping: Set(neededAddresses()), preserveBaseMap: true)
         }
         schedulePrefetch(delay: changed ? Self.prefetchDebounceDelay : 0)
     }
@@ -779,12 +770,24 @@ final class IOSRadarStore: ObservableObject {
         for tile in visibleMapTiles(in: viewportSize) {
             addresses.append(MapTiles.url(for: tile.id))
         }
-        if let timeline, let frame = currentFrame {
-            for tile in visibleRadarTiles(in: viewportSize) {
-                addresses.append(timeline.tileURL(frame: frame, tile: tile.id))
-            }
-        }
-        return addresses
+        return addresses + radarAddresses(frame: frameIndex)
+    }
+
+    private func radarAddresses(frame: Int) -> [String] {
+        guard let timeline, timeline.frames.indices.contains(frame) else { return [] }
+        return visibleRadarTiles(in: viewportSize).map { timeline.tileURL(frame: timeline.frames[frame], tile: $0.id) }
+    }
+
+    /// What is on screen, then the next image while playing.
+    private func neededAddresses() -> [String] {
+        guard isPlaying, let timeline, timeline.frames.count > 1 else { return visibleTileAddresses() }
+        return visibleTileAddresses() + radarAddresses(frame: (frameIndex + 1) % timeline.frames.count)
+    }
+
+    /// Whether everything the map needs for this image is there, or failed by itself.
+    private func isFrameLoaded(_ frame: Int) -> Bool {
+        let now = Date()
+        return radarAddresses(frame: frame).allSatisfy { memoryTiles.contains($0) || failedBackoff.hasFailed($0, now: now) }
     }
 
     private func schedulePrefetch(delay: TimeInterval) {
@@ -805,7 +808,7 @@ final class IOSRadarStore: ObservableObject {
 
     func prefetchVisibleTiles() {
         guard isActive, !isDemoMode else { return }
-        let addresses = visibleTileAddresses()
+        let addresses = neededAddresses()
         let protectedKeys = Set(addresses)
         let now = Date()
         failedBackoff.prune(now: now)
@@ -846,7 +849,8 @@ final class IOSRadarStore: ObservableObject {
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     if !Task.isCancelled {
-                        self.failedBackoff.record(address, now: Date(), cooldown: self.tileRetryDelay)
+                        let wait = max(self.tileRetryDelay, (error as? ServerBusy)?.remaining ?? 0)
+                        self.failedBackoff.record(address, now: Date(), cooldown: wait, isTemporary: isTemporaryFailure(error))
                         if self.isActive && !self.isDemoMode {
                             self.prefetchVisibleTiles()
                         }
@@ -863,7 +867,7 @@ final class IOSRadarStore: ObservableObject {
         missingTilesTask?.cancel()
         missingTilesTask = nil
         let now = Date()
-        guard !failedBackoff.isEmpty, let next = failedBackoff.nextExpiry(of: visibleTileAddresses(), now: now) else { return }
+        guard !failedBackoff.isEmpty, let next = failedBackoff.nextExpiry(of: neededAddresses(), now: now) else { return }
         missingTilesTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64((next.timeIntervalSince(now) + 0.05) * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
@@ -874,8 +878,10 @@ final class IOSRadarStore: ObservableObject {
     private func startPlayback() {
         guard let timeline, timeline.frames.count > 1 else { return }
         isPlaying = true
+        schedulePrefetch(delay: 0)
         playbackTask?.cancel()
         playbackTask = Task { [weak self] in
+            var loopStart = self?.frameIndex ?? 0
             while !Task.isCancelled {
                 guard let self, self.isPlaying, let tl = self.timeline, tl.frames.count > 1 else { break }
                 if !self.isDemoMode && tl.isExpired(now: Date()) {
@@ -884,8 +890,22 @@ final class IOSRadarStore: ObservableObject {
                 let isLast = self.frameIndex >= tl.frames.count - 1
                 let delay = (isLast ? Self.lastFrameDuration : Self.frameDuration) / Double(max(self.speed, 1))
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                // Rather a pause than an image with holes in it.
+                var waited: TimeInterval = 0
+                while !self.isDemoMode, !self.isFrameLoaded((self.frameIndex + 1) % tl.frames.count),
+                      waited < Self.maxFrameLoadingTime, !Task.isCancelled, self.isPlaying {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    waited += 0.1
+                }
                 guard !Task.isCancelled, self.isPlaying, let currentTL = self.timeline, !currentTL.frames.isEmpty else { break }
-                self.frameIndex = (self.frameIndex + 1) % currentTL.frames.count
+                let next = (self.frameIndex + 1) % currentTL.frames.count
+                // Then it repeats those that have loaded.
+                if !self.isDemoMode, !self.isFrameLoaded(next) {
+                    if !self.isFrameLoaded(loopStart) { loopStart = self.frameIndex }
+                    self.frameIndex = min(loopStart, currentTL.frames.count - 1)
+                } else {
+                    self.frameIndex = next
+                }
                 if !self.isDemoMode {
                     self.prefetchVisibleTiles()
                 }

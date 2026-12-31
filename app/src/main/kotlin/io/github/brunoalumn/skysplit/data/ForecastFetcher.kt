@@ -80,7 +80,7 @@ internal class ForecastFetcher(
     private var isAemetKeyNew = false
 
     fun onAemetKeyChanged() {
-        isAemetKeyNew = true
+        isAemetKeyNew = aemetApiKey().isNotEmpty()
     }
 
     /** A forecast or a refusal is an answer to the key. A lost connection is not. */
@@ -134,7 +134,7 @@ internal class ForecastFetcher(
                     return@launch
                 }
 
-                val fetched = withoutOutdatedAemet(response, requestKey, aemetApiKey())
+                val fetched = withoutOutdatedAemet(response, requestKey, aemetApiKey(), isKeyAnswered = !isAemetKeyNew)
                 noteAnswers(fetched, requestKey)
                 memory.mergeLock.withLock {
                     // Merge against the latest city-scoped baseline so concurrent completions never clobber newer data.
@@ -247,8 +247,9 @@ internal class ForecastFetcher(
 
                 // If the user enabled additional models mid-refresh, fetch only the ones not on their way already.
                 val onTheirWay = if (missingModelsJob?.isActive == true) missingModels else emptySet()
-                val newlyMissing =
-                    eligibleMissingModels(city, uiState.value.settings.enabledModels) - fetched.keys - onTheirWay
+                // A dropped AEMET forecast is asked for again, unless the current key was answered.
+                val answered = if (isAemetKeyNew) fetched.keys else response.keys
+                val newlyMissing = eligibleMissingModels(city, uiState.value.settings.enabledModels) - answered - onTheirWay
                 if (newlyMissing.isNotEmpty() && isCurrent(expectedGeneration, city.id)) {
                     fetchMissing(city, newlyMissing, expectedGeneration = expectedGeneration)
                 }
@@ -312,7 +313,7 @@ internal class ForecastFetcher(
                 val nowMillis = System.currentTimeMillis()
                 val requestKey = aemetApiKey()
                 val response = fetchForecasts(city, targets, nowMillis, requestKey)
-                val fetched = withoutOutdatedAemet(response, requestKey, aemetApiKey())
+                val fetched = withoutOutdatedAemet(response, requestKey, aemetApiKey(), isKeyAnswered = !isAemetKeyNew)
                 if (!isCurrent(expectedGeneration, city.id)) {
                     return@launch
                 }
@@ -456,14 +457,18 @@ internal class ForecastFetcher(
     }
 
     companion object {
-        /** Drops an AEMET answer when its key was removed during the request, or a refusal of a key changed since. */
+        /**
+         * Drops an AEMET answer when its key was removed during the request, and when it was changed: if the answer is
+         * a refusal, or if the current key was answered already ([isKeyAnswered]).
+         */
         fun withoutOutdatedAemet(
             response: Map<WeatherModel, ModelForecast>,
             requestKey: String,
             currentKey: String,
+            isKeyAnswered: Boolean = false,
         ): Map<WeatherModel, ModelForecast> {
             val refused = response[WeatherModel.AEMET]?.error == AemetClient.INVALID_KEY_ERROR
-            val outdated = requestKey != currentKey && (currentKey.isEmpty() || refused)
+            val outdated = requestKey != currentKey && (currentKey.isEmpty() || refused || isKeyAnswered)
             return if (outdated) response - WeatherModel.AEMET else response
         }
 

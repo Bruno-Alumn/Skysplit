@@ -213,6 +213,16 @@ object RadarMath {
     }
 
     /**
+     * The image that playback shows next. While the next one has not loaded, it repeats those since [loopStart], which
+     * have, rather than to show a map without its rain.
+     */
+    fun nextPlaybackIndex(activeIndex: Int, frameCount: Int, isNextLoaded: Boolean, loopStart: Int): Int = when {
+        isNextLoaded -> (activeIndex + 1) % frameCount
+        loopStart in 0 until frameCount -> loopStart
+        else -> activeIndex
+    }
+
+    /**
      * Adjacent animation frame indices to preload around [activeIndex].
      * Returns an empty list on cellular/metered connections so radio battery and data are preserved.
      */

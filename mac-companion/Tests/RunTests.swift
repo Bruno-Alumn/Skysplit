@@ -10089,6 +10089,22 @@ enum RunTests {
             expectEqual(emptyTL.isExpired(now: frameTime), true)
 
             // RadarFailureBackoff preserves 300s expired-frame cooldown across prunes while expiring 30s transient failures and healing on backward clock jump
+            // A server that asks for time gets it, and other answers don't shorten it.
+            var busy = ServerCooldown()
+            func note(_ status: Int, _ header: String?, at time: Date) -> TimeInterval? {
+                do { try busy.note(statusCode: status, retryAfter: header, now: time) } catch { return (error as? ServerBusy)?.remaining }
+                return nil
+            }
+            expect(note(200, "60", at: noon) == nil && busy.remaining(now: noon) == nil)
+            expectEqual(note(429, "900", at: noon), 900)
+            expectEqual(note(503, nil, at: noon.addingTimeInterval(100)), 800)
+            expect(note(200, nil, at: noon.addingTimeInterval(100)) == nil)
+            expectEqual(busy.remaining(now: noon.addingTimeInterval(400)), 500)
+            expect(busy.remaining(now: noon.addingTimeInterval(900)) == nil)
+            expect(busy.remaining(now: noon.addingTimeInterval(-86_400)) == nil) // the clock was set back
+            expectEqual(note(429, nil, at: noon.addingTimeInterval(1000)), 30)
+            expectEqual(note(429, "999999", at: noon.addingTimeInterval(1000)), 3600)
+
             var backoff = RadarFailureBackoff()
             var waiting = RadarFailureBackoff()
             waiting.record("a", now: noon, cooldown: 30)
@@ -10097,6 +10113,9 @@ enum RunTests {
             expectEqual(waiting.nextExpiry(of: ["b"], now: noon), noon.addingTimeInterval(300))
             expectEqual(waiting.nextExpiry(of: ["a", "b"], now: noon.addingTimeInterval(31)), noon.addingTimeInterval(31))
             expect(waiting.nextExpiry(of: ["c"], now: noon) == nil)
+            waiting.record("busy", now: noon, cooldown: 30, isTemporary: isTemporaryFailure(ServerBusy(remaining: 30)))
+            expect(waiting.hasFailed("a", now: noon) && waiting.isActive("busy", now: noon) && !waiting.hasFailed("busy", now: noon))
+            expect(isTemporaryFailure(URLError(.notConnectedToInternet)) && !isTemporaryFailure(URLError(.badServerResponse)))
             backoff.record("transient", now: frameTime, cooldown: 30)
             backoff.record("expired404", now: frameTime, cooldown: 300)
             // After 45s: transient (30s) expires, expired404 (300s) MUST survive prune!

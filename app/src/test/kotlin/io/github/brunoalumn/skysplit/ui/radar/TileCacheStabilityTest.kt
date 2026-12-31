@@ -287,11 +287,11 @@ class TileCacheStabilityTest {
     }
 
     /** Counts the requests for each URL and answers all with a server error. */
-    private fun failingCache(dir: File, hits: ConcurrentHashMap<String, AtomicInteger>, backoffMillis: Long) = TileCache(
+    private fun failingCache(dir: File, hits: ConcurrentHashMap<String, AtomicInteger>, backoffMillis: Long, code: Int = 500) = TileCache(
         cacheDir = dir,
         httpClient = OkHttpClient.Builder().addInterceptor { chain ->
             hits.computeIfAbsent(chain.request().url.toString()) { AtomicInteger() }.incrementAndGet()
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(500).message("Error")
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("Error").header("Retry-After", "600")
                 .body(ByteArray(0).toResponseBody("text/plain".toMediaType())).build()
         }.build(),
         retryPolicy = HttpRetryPolicy(maxRetries = 0, baseDelayMillis = 1L),
@@ -377,6 +377,51 @@ class TileCacheStabilityTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `a server that asks for time is left alone, also when the radar is refreshed`(@TempDir tempDir: File) = runBlocking {
+        val hits = ConcurrentHashMap<String, AtomicInteger>()
+        val cache = failingCache(tempDir, hits, backoffMillis = 200L, code = 429)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val url = "https://tile.openstreetmap.org/7/62/48.png"
+        try {
+            cache.requestTiles(scope, listOf(url), onTileLoaded = {})
+            assertTrue(waitUntil { hits[url]?.get() == 1 && cache.inFlightCount() == 0 })
+            assertFalse(cache.isSettled(url), "it may still come")
+            cache.resetBackoff()
+            delay(900L)
+            assertEquals(1, hits.getValue(url).get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `playback waits for tiles on their way, and not for those that failed`(@TempDir tempDir: File) = runBlocking {
+        val hits = ConcurrentHashMap<String, AtomicInteger>()
+        val cache = failingCache(tempDir, hits, backoffMillis = 60_000L)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val radar = (0 until 95).map { "https://tilecache.rainviewer.com/v2/radar/1700000000/512/7/$it/40/2/1_1.png" }
+        try {
+            assertFalse(cache.isSettled(radar.first()))
+            cache.requestTiles(scope, radar, onTileLoaded = {})
+            // The limit of RainViewer lets 90 through, and the others wait.
+            assertTrue(waitUntil { radar.count { cache.isSettled(it) } == 90 })
+            delay(200L)
+            assertEquals(90, radar.count { cache.isSettled(it) })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `playback repeats what has loaded while the next image is on its way`() {
+        assertEquals(6, RadarMath.nextPlaybackIndex(5, 13, isNextLoaded = true, loopStart = 2))
+        assertEquals(0, RadarMath.nextPlaybackIndex(12, 13, isNextLoaded = true, loopStart = 2))
+        assertEquals(2, RadarMath.nextPlaybackIndex(5, 13, isNextLoaded = false, loopStart = 2))
+        assertEquals(5, RadarMath.nextPlaybackIndex(5, 13, isNextLoaded = false, loopStart = 5))
+        assertEquals(1, RadarMath.nextPlaybackIndex(1, 3, isNextLoaded = false, loopStart = 9)) // a shorter list
     }
 
     @Test
