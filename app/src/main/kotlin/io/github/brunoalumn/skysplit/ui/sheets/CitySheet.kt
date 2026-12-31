@@ -109,12 +109,10 @@ fun CitySheet(
     val onSelectCity = remember(actions) { actions::selectCity }
     val onRemoveCity = remember(actions) { actions::removeCity }
     val onMoveCity = remember(actions) { actions::moveCity }
-    var wantsReorder by remember { mutableStateOf(false) }
-    val canReorder = state.savedCities.size > 1
-    val isReordering = wantsReorder && canReorder
-    LaunchedEffect(canReorder) {
-        if (!canReorder) wantsReorder = false
-    }
+    val reorderMode = remember { ReorderMode() }
+    val canReorder = ReorderMode.isPossible(state.savedCities.size)
+    val isReordering = reorderMode.isOn && canReorder
+    LaunchedEffect(canReorder) { reorderMode.onCityCount(state.savedCities.size) }
     val moveTaps = remember { MoveTaps() }
     val onRequestOrUseCurrentLocation: () -> Unit = remember(context, actions, locationPermissionLauncher) {
         {
@@ -533,7 +531,7 @@ fun CitySheet(
                     if (canReorder) {
                         InlineActionTextButton(
                             label = if (isReordering) "Done" else "Reorder",
-                            onClick = { wantsReorder = !isReordering },
+                            onClick = reorderMode::toggle,
                             description = if (isReordering) "Done reordering" else "Reorder saved cities",
                         )
                     }
@@ -560,9 +558,8 @@ fun CitySheet(
                                 onRemoveCity = onRemoveCity,
                                 onMoveCity = onMoveCity,
                                 onTapMove = { up ->
-                                    val id = moveTaps.cityToMove(city.id, index, up, SystemClock.uptimeMillis())
-                                    // A sync may have removed the first city in the meantime.
-                                    onMoveCity(state.savedCities.firstOrNull { it.id == id } ?: city, up)
+                                    val now = SystemClock.uptimeMillis()
+                                    onMoveCity(moveTaps.cityToMove(state.savedCities, index, up, now), up)
                                 },
                             )
                         }
@@ -800,6 +797,24 @@ private fun SavedCityRow(
     }
 }
 
+/** Whether the buttons that move the cities are shown. It ends when there is nothing to reorder anymore. */
+internal class ReorderMode {
+    var isOn by mutableStateOf(false)
+        private set
+
+    fun toggle() {
+        isOn = !isOn
+    }
+
+    fun onCityCount(count: Int) {
+        if (!isPossible(count)) isOn = false
+    }
+
+    companion object {
+        fun isPossible(count: Int): Boolean = count > 1
+    }
+}
+
 /**
  * After a move, the button of another city is where the finger is. Quick taps there go on moving the first city,
  * instead of moving the other one, which would undo the move.
@@ -810,14 +825,16 @@ internal class MoveTaps {
     private var up = false
     private var lastTapMillis = 0L
 
-    /** The city to move for a tap on the button of [tappedCityId], which is at [index] in the list. */
-    fun cityToMove(tappedCityId: String, index: Int, up: Boolean, nowMillis: Long): String {
-        val isSameSpot = index == this.index && up == this.up
-        if (!isSameSpot || nowMillis - lastTapMillis > QUICK_TAP_MILLIS) cityId = tappedCityId
+    /** The city to move for a tap on the button of the one at [index]. */
+    fun cityToMove(cities: List<City>, index: Int, up: Boolean, nowMillis: Long): City {
+        val isNext = index == this.index && up == this.up && nowMillis - lastTapMillis <= QUICK_TAP_MILLIS
+        // A sync may have removed the first city in the meantime. The taps are then for the one that is there.
+        val city = cities.firstOrNull { isNext && it.id == cityId } ?: cities[index]
+        cityId = city.id
         this.index = index
         this.up = up
         lastTapMillis = nowMillis
-        return cityId
+        return city
     }
 
     companion object {

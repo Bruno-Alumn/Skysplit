@@ -109,6 +109,9 @@ interface SkysplitActions {
 
     // Radar
     fun refreshRadar()
+
+    /** Asks for the list of images without saying so on screen, unless it has been asked for already. */
+    fun refreshRadarQuietly()
     fun setRadarPlaying(playing: Boolean)
     fun seekRadarFrame(index: Int)
     fun cycleRadarSpeed()
@@ -201,6 +204,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun toggleModel(model: WeatherModel) = Unit
     override fun resetModelsToDefault() = Unit
     override fun refreshRadar() = Unit
+    override fun refreshRadarQuietly() = Unit
     override fun setRadarPlaying(playing: Boolean) = Unit
     override fun seekRadarFrame(index: Int) = Unit
     override fun cycleRadarSpeed() = Unit

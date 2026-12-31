@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.8
+
+**Android, Mac & iOS/iPadOS — A Radar That Stays Current**
+- **Android, iPhone & iPad:** while the radar is on screen, new rain images come by themselves soon after they are published, as on Mac, instead of only once those on screen are half an hour old or after you use the radar
+- **Android:** while the radar asks again for its images, the message about the failure stays, instead of flashing to loading
+- **Android:** when a sync removes the city that you are moving, quick taps go on with the next one
+- **Mac:** no changes, only the version number
+
+
 # Skysplit 2.16.7
 
 **Android, Mac & iOS/iPadOS — A Radar That Comes Back by Itself**

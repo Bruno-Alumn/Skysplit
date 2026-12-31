@@ -27,6 +27,7 @@ import io.github.brunoalumn.skysplit.data.network.ForecastParsers
 import io.github.brunoalumn.skysplit.data.network.HttpStatusException
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import io.github.brunoalumn.skysplit.ui.sheets.MoveTaps
+import io.github.brunoalumn.skysplit.ui.sheets.ReorderMode
 import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
 import io.github.brunoalumn.skysplit.ui.sheets.precomputeSavedCityDetails
 import io.github.brunoalumn.skysplit.ui.sheets.prepareSearchResultRows
@@ -407,7 +408,7 @@ class CitySearchAndStateTest {
         var cities = listOf("a", "b", "c", "d").map { City(it, it, latitude = 1.0, longitude = 1.0) }
         val taps = MoveTaps()
         fun tap(index: Int, up: Boolean, at: Long): String {
-            cities = CityStateReducer.moved(cities, taps.cityToMove(cities[index].id, index, up, at), up)
+            cities = CityStateReducer.moved(cities, taps.cityToMove(cities, index, up, at).id, up)
             return cities.joinToString("") { it.id }
         }
         assertEquals("bacd", tap(0, up = false, at = 1_000L))
@@ -419,6 +420,27 @@ class CitySearchAndStateTest {
         assertEquals("bdca", tap(1, up = false, at = 2_000L))
         assertEquals("dbca", tap(1, up = true, at = 2_100L))
         assertEquals("bdca", tap(1, up = true, at = 2_100L + MoveTaps.QUICK_TAP_MILLIS + 1L))
+
+        // A sync removes the city that is moved. The next taps go on with the one that is there.
+        cities = listOf("a", "b", "c", "d").map { City(it, it, latitude = 1.0, longitude = 1.0) }
+        assertEquals("bacd", tap(0, up = false, at = 9_000L))
+        cities = cities.filterNot { it.id == "a" }
+        assertEquals("cbd", tap(0, up = false, at = 9_200L))
+        assertEquals("cdb", tap(0, up = false, at = 9_400L))
+    }
+
+    @Test
+    fun `reordering ends when fewer than two cities are left`() {
+        val mode = ReorderMode()
+        mode.toggle()
+        mode.onCityCount(2)
+        assertTrue(mode.isOn)
+        mode.onCityCount(1)
+        mode.onCityCount(2) // another one is added later
+        assertFalse(mode.isOn)
+        mode.toggle()
+        mode.toggle()
+        assertFalse(mode.isOn)
     }
 
     @Test

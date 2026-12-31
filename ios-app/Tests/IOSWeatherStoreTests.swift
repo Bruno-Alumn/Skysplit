@@ -359,6 +359,47 @@ final class IOSWeatherStoreTests: XCTestCase {
         radar.deactivate()
     }
 
+    func testRadarLooksForNewImagesOnlyWhileOnScreen() async {
+        FlakyTileServer.reset(hasRain: true)
+        let radar = IOSRadarStore(diskCache: nil, timelineFreshFor: 1.2, protocolClasses: [FlakyTileServer.self])
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        let first = radar.timeline
+        await waitUntil("newer images come by themselves") { radar.timeline != first }
+        XCTAssertFalse(radar.isLoading)
+
+        radar.pauseForInactive()
+        await wait(0.3) // for a request that was already sent
+        let paused = radar.timeline
+        await wait(2.5)
+        XCTAssertEqual(radar.timeline, paused)
+        radar.resumeFromInactive(for: madrid, isDemo: false)
+        await waitUntil("they come again") { radar.timeline != paused }
+
+        // A failure doesn't hide images that are still good.
+        let last = radar.timeline
+        FlakyTileServer.reset(hasRain: false)
+        await wait(2.5)
+        XCTAssertNotNil(last)
+        XCTAssertNotNil(radar.timeline)
+        XCTAssertFalse(radar.hasFailed)
+        radar.deactivate()
+    }
+
+    func testDemoAfterLiveModeIsLeftAlone() async {
+        FlakyTileServer.reset(hasRain: false)
+        let radar = IOSRadarStore(diskCache: nil, tileRetryDelay: 0.3, protocolClasses: [FlakyTileServer.self])
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list fails") { radar.hasFailed }
+        FlakyTileServer.reset(hasRain: true)
+        radar.activate(for: madrid, isDemo: true)
+        let demo = radar.timeline
+        await wait(1)
+        XCTAssertNotNil(demo)
+        XCTAssertEqual(radar.timeline, demo)
+        radar.deactivate()
+    }
+
     func testPlaybackWaitsForTheNextImage() async {
         FlakyTileServer.reset(hasRain: true)
         let radar = IOSRadarStore(diskCache: nil, protocolClasses: [FlakyTileServer.self])

@@ -3,6 +3,7 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.16.8** — A Radar That Stays Current (Android, iOS/iPadOS).
 - **v2.16.7** — A Radar That Comes Back by Itself, Quick Taps Keep Moving the Same City (Android, iOS/iPadOS).
 - **v2.16.6** — Your Cities in Your Order, Busy Radar Server Named as Such (Android, macOS, iOS/iPadOS).
 - **v2.16.5** — Radar That Follows Your Hand While It Plays (Android).

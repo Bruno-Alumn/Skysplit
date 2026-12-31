@@ -70,6 +70,7 @@ import io.github.brunoalumn.skysplit.data.network.SecretRedactor
 import io.github.brunoalumn.skysplit.data.network.TileCache
 import io.github.brunoalumn.skysplit.data.network.TileDiskStore
 import io.github.brunoalumn.skysplit.ui.radar.GeoPoint
+import io.github.brunoalumn.skysplit.ui.radar.RadarListState
 import io.github.brunoalumn.skysplit.ui.radar.RadarMath
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
@@ -2399,21 +2400,34 @@ class SkysplitViewModel(
     override fun refreshRadar() {
         radarRefreshJob?.cancel()
         tileCache.resetBackoff()
+        loadRadarList(isQuiet = false)
+    }
+
+    override fun refreshRadarQuietly() {
+        if (radarRefreshJob?.isActive == true) return
+        loadRadarList(isQuiet = true)
+    }
+
+    private fun loadRadarList(isQuiet: Boolean) {
         radarRefreshJob = viewModelScope.launch {
             val wifiPreload = RadarPreloadPolicy.isUnmeteredWifi(appContext)
             _uiState.update {
                 it.copy(
-                    radarState = it.radarState.copy(
-                        isLoading = true,
-                        errorMessage = null,
-                        isWifiPreloadEnabled = wifiPreload,
-                    ),
+                    radarState = RadarListState.started(it.radarState, isQuiet)
+                        .copy(isWifiPreloadEnabled = wifiPreload),
                 )
             }
             try {
                 val manifest = forecastClient.fetchRadarManifest()
                 val normalizedFrames = RadarMath.normalizeFrames(manifest.frames)
                 radarManifestFetchedAtMillis = System.currentTimeMillis()
+                if (isQuiet) {
+                    if (normalizedFrames.isNotEmpty() && normalizedFrames == _uiState.value.radarState.frames) {
+                        _uiState.update { it.copy(radarState = it.radarState.copy(isLoading = false, errorMessage = null)) }
+                        return@launch
+                    }
+                    tileCache.resetBackoff()
+                }
                 lastStormTrackKey = null
                 _uiState.update { state ->
                     val prevRadar = state.radarState
@@ -2458,38 +2472,13 @@ class SkysplitViewModel(
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: CaptivePortalException) {
-                connectivityRecoveryGate.markFailure()
-                _uiState.update { state ->
-                    state.copy(
-                        radarState = state.radarState.copy(
-                            isLoading = false,
-                            isPlaying = if (state.radarState.frames.size < 2) false else state.radarState.isPlaying,
-                            errorMessage = if (state.radarState.frames.isEmpty()) {
-                                "Network sign-in required for radar"
-                            } else {
-                                "Network sign-in required · showing last loaded radar"
-                            },
-                        ),
-                    )
-                }
             } catch (e: Exception) {
-                connectivityRecoveryGate.markFailure()
-                val isServerBusy = e is HttpStatusException && (e.code == 429 || e.code == 503)
                 _uiState.update { state ->
                     state.copy(
-                        radarState = state.radarState.copy(
-                            isLoading = false,
-                            isPlaying = if (state.radarState.frames.size < 2) false else state.radarState.isPlaying,
-                            errorMessage = when {
-                                isServerBusy && state.radarState.frames.isEmpty() -> "The radar server is busy. Try again later"
-                                isServerBusy -> "Radar server busy · showing last loaded radar"
-                                state.radarState.frames.isEmpty() -> "Offline or unable to load radar frames"
-                                else -> "Offline · showing last loaded radar"
-                            },
-                        ),
+                        radarState = RadarListState.failed(state.radarState, e, isQuiet, System.currentTimeMillis()),
                     )
                 }
+                if (_uiState.value.radarState.errorMessage != null) connectivityRecoveryGate.markFailure()
             }
         }
     }

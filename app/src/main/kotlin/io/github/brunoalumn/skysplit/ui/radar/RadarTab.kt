@@ -135,9 +135,6 @@ import kotlin.math.roundToInt
 /** After this long, playback repeats the images that have loaded. */
 private const val MAX_FRAME_LOADING_MILLIS = 4_000L
 
-/** How long after a failure the list of images is asked for again. */
-private const val FAILED_LIST_RETRY_MILLIS = 30_000L
-
 private val DefaultFallbackGeo = GeoPoint(latitude = 48.8566, longitude = 2.3522)
 
 @Composable
@@ -190,14 +187,11 @@ fun RadarTab(
     val latestActions by rememberUpdatedState(actions)
     // Without a list of images there is nothing to show, so it is asked for again while the tab is on screen. A server
     // that asked to be left alone still is: the request fails without being sent.
-    val hasNoList = state.radarState.frames.isEmpty() && !state.radarState.isLoading && state.radarState.errorMessage != null
+    val hasNoList = RadarListState.hasFailed(state.radarState)
     LaunchedEffect(lifecycleOwner, hasNoList) {
         if (!hasNoList) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                delay(FAILED_LIST_RETRY_MILLIS)
-                latestActions.refreshRadar()
-            }
+            RadarListState.keepAsking { latestActions.refreshRadarQuietly() }
         }
     }
 
@@ -325,7 +319,7 @@ fun RadarTab(
     }
 
     // Lightweight 60-second RESUMED-only minute tick keeps relative radar timestamps fresh and
-    // auto-refreshes expired RainViewer manifests (debounced so delayed upstream feeds never loop).
+    // asks for new images when they should be there (debounced so delayed upstream feeds never loop).
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (true) {
@@ -337,10 +331,11 @@ fun RadarTab(
                         frames = currentRadar.frames,
                         nowMillis = now,
                         lastRefreshAttemptMillis = lastAutoRefreshMillis,
+                        maxAgeMillis = RadarListState.NEW_IMAGE_AGE_MILLIS,
                     )
                 ) {
                     lastAutoRefreshMillis = now
-                    latestActions.refreshRadar()
+                    latestActions.refreshRadarQuietly()
                 }
                 delay(60_000L)
             }
