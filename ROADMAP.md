@@ -3,6 +3,7 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.16.1** — Radar Maps Without Holes, AEMET Key Changes Used at Once (Android, macOS, iOS/iPadOS).
 - **v2.16.0** — Forecasts That Stay Put & Say Their Age, Tomorrow Comparison (Android, macOS, iOS/iPadOS, Home Assistant).
 - **v2.15.0** — Large-Text Legibility, Calmer Controls & Radar Label Clarity (Android, macOS, iOS/iPadOS).
 - **v2.14.0** — Unified Tailscale Accuracy Mesh, Home Assistant Integration & Native iOS/iPadOS App.

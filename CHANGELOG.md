@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.1
+
+**Android, Mac & iOS/iPadOS — Radar Maps Without Holes**
+- **Android:** the Radar map no longer loses parts of itself on Wi-Fi: rain images loaded ahead pushed the visible map out of memory; the map loads from its middle, and no longer waits for rain images
+- **Android:** a changed AEMET key is used at once, also when the previous one had already brought a forecast
+- **All apps:** a part of the Radar map that failed to load is asked for again by itself, without moving the map
+- **iPhone & iPad:** the Radar legend has the colours of the rain images, up to storms
+
+
 # Skysplit 2.16.0
 
 **Android, Mac, iOS/iPadOS & Home Assistant — Forecasts That Stay Put & Say Their Age, Tomorrow Comparison**
