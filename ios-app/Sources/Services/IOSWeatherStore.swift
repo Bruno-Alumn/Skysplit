@@ -618,6 +618,7 @@ final class IOSWeatherStore: ObservableObject {
             return
         }
         startNetworkMonitor()
+        startHourTicks()
         if let city {
             refresh(force: false)
             if tab == .radar {
@@ -683,7 +684,8 @@ final class IOSWeatherStore: ObservableObject {
         hourTicksTask = Task { [weak self] in
             while !Task.isCancelled {
                 let elapsed = Date().timeIntervalSince1970.truncatingRemainder(dividingBy: secondsPerHour)
-                try? await Task.sleep(nanoseconds: UInt64((secondsPerHour - elapsed + 1) * 1_000_000_000))
+                // Without a tolerance, the system may wake a long sleep minutes late.
+                try? await Task.sleep(for: .seconds(secondsPerHour - elapsed + 1), tolerance: .seconds(1), clock: .continuous)
                 guard !Task.isCancelled, let self else { return }
                 self.rebuildIfHourChanged()
                 if !self.isRefreshing && !self.isOffline { self.refresh(force: false) }
