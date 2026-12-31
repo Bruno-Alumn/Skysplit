@@ -96,6 +96,9 @@ interface SkysplitActions {
     fun useCurrentLocation()
     fun addCity(city: City)
     fun removeCity(city: City)
+
+    /** Moves a saved city one place up or down in the list. */
+    fun moveCity(city: City, up: Boolean)
     fun updateCitySearchQuery(query: String)
     fun retryCitySearch()
     fun onLocationPermissionResult(granted: Boolean)
@@ -191,6 +194,7 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun useCurrentLocation() = Unit
     override fun addCity(city: City) = Unit
     override fun removeCity(city: City) = Unit
+    override fun moveCity(city: City, up: Boolean) = Unit
     override fun updateCitySearchQuery(query: String) = Unit
     override fun retryCitySearch() = Unit
     override fun onLocationPermissionResult(granted: Boolean) = Unit

@@ -15,6 +15,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -245,7 +246,9 @@ internal fun RadarMapCanvas(
         )
     }
 
-    imageBitmapCache.fit(mapTiles = osmTileSet.visible.size, radarTiles = radarTileSet.visible.size)
+    SideEffect {
+        imageBitmapCache.fit(mapTiles = osmTileSet.visible.size, radarTiles = radarTileSet.visible.size)
+    }
 
     val activeFrame: RadarFrame? = radarState.activeFrame
 
@@ -975,6 +978,12 @@ internal class DrawnTileCache<V> : LinkedHashMap<String, V>(MIN_ENTRIES, 0.75f, 
     /** Makes room for the map and for two images of the radar, which are drawn together while one replaces the other. */
     fun fit(mapTiles: Int, radarTiles: Int) {
         limit = (mapTiles + 2 * radarTiles).coerceIn(MIN_ENTRIES, MAX_ENTRIES)
+        if (size <= limit) return
+        val eldest = entries.iterator()
+        repeat(size - limit) {
+            eldest.next()
+            eldest.remove()
+        }
     }
 
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean = size > limit

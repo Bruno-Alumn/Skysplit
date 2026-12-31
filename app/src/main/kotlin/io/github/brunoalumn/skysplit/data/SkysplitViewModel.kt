@@ -557,6 +557,20 @@ internal data class RemoteSyncCityResolution(
 )
 
 internal object CityStateReducer {
+    /** [cities] with the one of [cityId] one place up or down, or the same list when it can't be moved. */
+    fun moved(cities: List<City>, cityId: String, up: Boolean): List<City> {
+        val from = cities.indexOfFirst { it.id == cityId }
+        val to = if (up) from - 1 else from + 1
+        if (from < 0 || to !in cities.indices) return cities
+        return cities.toMutableList().apply { add(to, removeAt(from)) }
+    }
+
+    /** [cities] in the order of [order]. Those that are not in it stay, at the end. */
+    fun inOrderOf(cities: List<City>, order: List<City>): List<City> {
+        val places = order.withIndex().associate { (place, city) -> city.id to place }
+        return cities.sortedBy { places[it.id] ?: Int.MAX_VALUE }
+    }
+
     fun resolveAfterCityRemoval(
         savedCities: List<City>,
         removedCityId: String,
@@ -2161,6 +2175,19 @@ class SkysplitViewModel(
             syncManager.scheduleAutoSync()
             scheduleBoundedCachePrune(protectedCityId = resolvedCity.id)
             switchCityAndLoad(resolvedCity, gen)
+        }
+    }
+
+    override fun moveCity(city: City, up: Boolean) {
+        val before = _uiState.value.savedCities
+        if (CityStateReducer.moved(before, city.id, up) == before) return
+        _uiState.update { it.copy(savedCities = CityStateReducer.moved(it.savedCities, city.id, up)) }
+        viewModelScope.launch {
+            // Saves may run in another order than the taps, so each one saves the order that is shown by then.
+            appStore.updateSettings {
+                it.copy(savedCities = CityStateReducer.inOrderOf(it.savedCities, _uiState.value.savedCities))
+            }
+            syncManager.scheduleAutoSync()
         }
     }
 

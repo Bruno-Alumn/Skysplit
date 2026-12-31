@@ -387,6 +387,21 @@ class CitySearchAndStateTest {
     }
 
     @Test
+    fun `a saved city moves one place, and the saved order follows the one that is shown`() {
+        val (a, b, c, d) = listOf("a", "b", "c", "d").map { City(it, it, latitude = 1.0, longitude = 1.0) }
+        val cities = listOf(a, b, c)
+        assertEquals(listOf(b, a, c), CityStateReducer.moved(cities, "b", up = true))
+        assertEquals(listOf(a, c, b), CityStateReducer.moved(cities, "b", up = false))
+        assertEquals(cities, CityStateReducer.moved(cities, "a", up = true))
+        assertEquals(cities, CityStateReducer.moved(cities, "c", up = false))
+        assertEquals(cities, CityStateReducer.moved(cities, "gone", up = false))
+        assertEquals(cities, CityStateReducer.moved(cities, "gone", up = true))
+
+        // A city that was added in the meantime stays, and one that was removed doesn't come back.
+        assertEquals(listOf(c, a, d), CityStateReducer.inOrderOf(listOf(a, d, c), listOf(c, b, a)))
+    }
+
+    @Test
     fun `CityStateReducer handles active deletion, last-city GPS fallback, glance pruning, and remote sync deletion`() {
         val madrid = City("es:mad", "Madrid", "Madrid", "Spain", "ES", 40.4168, -3.7038, "Europe/Madrid")
         val oslo = City("no:osl", "Oslo", "Oslo", "Norway", "NO", 59.9139, 10.7522, "Europe/Oslo")

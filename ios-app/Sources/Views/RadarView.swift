@@ -547,7 +547,7 @@ struct RadarView: View {
             parts.append("surface wind \(speed) from \(compass)")
         }
         if radar.hasFailed {
-            parts.append("radar temporarily unavailable")
+            parts.append(radar.isServerBusy && !store.isOffline ? "radar server busy" : "radar temporarily unavailable")
         }
         return parts.joined(separator: ", ")
     }
@@ -967,6 +967,10 @@ struct RadarView: View {
             .accessibilityLabel("Map data OpenStreetMap, radar data RainViewer")
     }
 
+    private func failureTitle(otherwise other: String) -> String {
+        store.isOffline ? "Radar unavailable offline" : radar.isServerBusy ? "Radar server busy" : other
+    }
+
     /// Serene centered offline/error state rendered when zero basemap tiles and no radar timeline are available.
     private func emptyErrorRadarCard(strokeWidth: CGFloat) -> some View {
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -978,11 +982,11 @@ struct RadarView: View {
                 .accessibilityHidden(true)
 
             VStack(spacing: 4) {
-                Text(store.isOffline ? "Radar unavailable offline" : "Couldn't load radar")
+                Text(failureTitle(otherwise: "Couldn't load radar"))
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.primary)
                     .multilineTextAlignment(.center)
-                Text("Check your connection and try again.")
+                Text(radar.isServerBusy && !store.isOffline ? "Try again later." : "Check your connection and try again.")
                     .font(.footnote)
                     .foregroundStyle(secondaryInk)
                     .multilineTextAlignment(.center)
@@ -1171,7 +1175,7 @@ struct RadarView: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(IOSTheme.warning(scheme))
                     .accessibilityHidden(true)
-                Text(store.isOffline ? "Radar unavailable offline" : "Radar temporarily unavailable")
+                Text(failureTitle(otherwise: "Radar temporarily unavailable"))
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)

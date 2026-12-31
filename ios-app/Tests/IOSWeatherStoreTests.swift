@@ -324,7 +324,19 @@ final class IOSWeatherStoreTests: XCTestCase {
         let asked = FlakyTileServer.requestCount
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         XCTAssertEqual(FlakyTileServer.requestCount, asked)
+        await waitUntil("the list is refused") { radar.hasFailed }
+        XCTAssertTrue(radar.isServerBusy)
+        radar.reload()
+        await waitUntil("the list is refused again") { radar.hasFailed }
+        XCTAssertTrue(radar.isServerBusy)
         radar.deactivate()
+
+        FlakyTileServer.reset(hasRain: false)
+        let other = IOSRadarStore(diskCache: nil, protocolClasses: [FlakyTileServer.self])
+        other.activate(for: madrid, isDemo: false)
+        await waitUntil("the list fails") { other.hasFailed }
+        XCTAssertFalse(other.isServerBusy)
+        other.deactivate()
     }
 
     func testPlaybackWaitsForTheNextImage() async {

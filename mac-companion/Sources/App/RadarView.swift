@@ -261,13 +261,14 @@ private struct RadarMap: View {
                     .foregroundStyle(Theme.warning(scheme))
                     .accessibilityHidden(true)
                 VStack(spacing: 3) {
-                    Text(radar.isCaptivePortal ? "Network sign-in required" : "Couldn't load radar")
+                    Text(radar.isCaptivePortal ? "Network sign-in required"
+                        : radar.isServerBusy ? "Radar server busy" : "Couldn't load radar")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(.primary)
                     Text(
                         radar.isCaptivePortal
                             ? "Open a browser to connect."
-                            : "Check your connection and try again."
+                            : radar.isServerBusy ? "Try again later." : "Check your connection and try again."
                     )
                         .font(.system(size: 11.5))
                         .foregroundStyle(secondaryTint)

@@ -2058,7 +2058,7 @@ private fun SettingsToggleRow(
 }
 
 @Composable
-private fun InlineActionTextButton(
+internal fun InlineActionTextButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,

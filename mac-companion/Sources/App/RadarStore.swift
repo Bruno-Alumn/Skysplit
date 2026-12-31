@@ -286,6 +286,8 @@ final class RadarStore: ObservableObject {
     @Published private(set) var hasFailed = false
     /// True when a captive portal intercepted the RainViewer timeline with an HTML sign-in page.
     @Published private(set) var isCaptivePortal = false
+    /// The server of the radar asked to be left alone for a while.
+    @Published private(set) var isServerBusy = false
     /// True when the currently shown RainViewer manifest has aged past expiry (`>= 30 min`) or returned 404/410.
     @Published private(set) var isTimelineStale = false
     @Published private(set) var frameIndex = 0
@@ -488,6 +490,7 @@ final class RadarStore: ObservableObject {
         lastExpiredRefreshAt = nil
         isTimelineStale = false
         isCaptivePortal = false
+        isServerBusy = false
     }
 
     func retry() {
@@ -538,6 +541,7 @@ final class RadarStore: ObservableObject {
             timelineFetchedAt = refreshedAt
             hasFailed = false
             isCaptivePortal = false
+            isServerBusy = false
             isTimelineStale = fresh.isExpired(now: refreshedAt)
             if fresh != timeline {
                 // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise.
@@ -558,6 +562,7 @@ final class RadarStore: ObservableObject {
         } catch {
             if Task.isCancelled { return }
             isCaptivePortal = (error as? RadarTileError) == .captivePortal
+            isServerBusy = error is ServerBusy
             hasFailed = timeline == nil
             if let current = timeline, current.isExpired(now: Date()) {
                 isTimelineStale = true

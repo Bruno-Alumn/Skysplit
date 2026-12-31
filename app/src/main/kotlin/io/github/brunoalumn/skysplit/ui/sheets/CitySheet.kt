@@ -28,16 +28,21 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -54,6 +59,7 @@ import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.CityGlance
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
+import io.github.brunoalumn.skysplit.ui.models.ChevronDisclosureGlyph
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.models.RainDropGlyph
 import io.github.brunoalumn.skysplit.ui.models.SearchGlyph
@@ -100,6 +106,10 @@ fun CitySheet(
     val onAddCity = remember(actions) { actions::addCity }
     val onSelectCity = remember(actions) { actions::selectCity }
     val onRemoveCity = remember(actions) { actions::removeCity }
+    val onMoveCity = remember(actions) { actions::moveCity }
+    var wantsReorder by remember { mutableStateOf(false) }
+    val canReorder = state.savedCities.size > 1
+    val isReordering = wantsReorder && canReorder
     val onRequestOrUseCurrentLocation: () -> Unit = remember(context, actions, locationPermissionLauncher) {
         {
             val hasFine = ContextCompat.checkSelfPermission(
@@ -509,7 +519,21 @@ fun CitySheet(
                 )
             } else if (state.savedCities.isNotEmpty()) {
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
-                SheetSectionLabel(text = "Saved")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SheetSectionLabel(text = "Saved", modifier = Modifier.weight(1f))
+                    if (canReorder) {
+                        InlineActionTextButton(
+                            label = if (isReordering) "Done" else "Reorder",
+                            onClick = { wantsReorder = !isReordering },
+                            modifier = Modifier.semantics {
+                                contentDescription = if (isReordering) "Done reordering" else "Reorder saved cities"
+                            },
+                        )
+                    }
+                }
                 Column(modifier = Modifier.fillMaxWidth()) {
                     state.savedCities.forEachIndexed { index, city ->
                         key(city.id) {
@@ -525,8 +549,12 @@ fun CitySheet(
                                 use24Hour = use24Hour,
                                 useStackedGlance = useStackedGlance,
                                 rowMetrics = rowMetrics,
+                                index = index,
+                                count = state.savedCities.size,
+                                isReordering = isReordering,
                                 onSelectCity = onSelectCity,
                                 onRemoveCity = onRemoveCity,
+                                onMoveCity = onMoveCity,
                             )
                         }
                     }
@@ -614,8 +642,12 @@ private fun SavedCityRow(
     use24Hour: Boolean,
     useStackedGlance: Boolean,
     rowMetrics: CitySheetRowMetrics,
+    index: Int,
+    count: Int,
+    isReordering: Boolean,
     onSelectCity: (City) -> Unit,
     onRemoveCity: (City) -> Unit,
+    onMoveCity: (City, Boolean) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
@@ -647,11 +679,17 @@ private fun SavedCityRow(
             modifier = Modifier
                 .weight(1f)
                 .sizeIn(minHeight = 48.dp)
-                .clickable(role = Role.Button, onClick = onSelect)
+                .then(if (isReordering) Modifier else Modifier.clickable(role = Role.Button, onClick = onSelect))
                 .semantics(mergeDescendants = true) {
                     selected = isActive
-                    stateDescription = if (isActive) "Active" else "Not active"
+                    // With its place, so that TalkBack says where the city went.
+                    stateDescription = (if (isActive) "Active" else "Not active") +
+                        if (count > 1) ", ${index + 1} of $count" else ""
                     contentDescription = rowContentDescription
+                    customActions = listOfNotNull(
+                        moveAction("Move up", index > 0) { onMoveCity(city, true) },
+                        moveAction("Move down", index < count - 1) { onMoveCity(city, false) },
+                    )
                 },
             verticalAlignment = if (useStackedGlance) Alignment.Top else Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -705,7 +743,7 @@ private fun SavedCityRow(
                         )
                     }
                 }
-                if (useStackedGlance && glance != null) {
+                if (useStackedGlance && glance != null && !isReordering) {
                     CityGlancePreview(
                         glance = glance,
                         timeZoneId = city.timeZoneId,
@@ -717,7 +755,7 @@ private fun SavedCityRow(
                 }
             }
 
-            if (!useStackedGlance && glance != null) {
+            if (!useStackedGlance && glance != null && !isReordering) {
                 CityGlancePreview(
                     glance = glance,
                     timeZoneId = city.timeZoneId,
@@ -726,6 +764,14 @@ private fun SavedCityRow(
                     rowMetrics = rowMetrics,
                 )
             }
+        }
+
+        if (isReordering) {
+            Row {
+                MoveCityButton(city, up = true, enabled = index > 0, rowMetrics, onMoveCity)
+                MoveCityButton(city, up = false, enabled = index < count - 1, rowMetrics, onMoveCity)
+            }
+            return@Row
         }
 
         Box(
@@ -741,6 +787,34 @@ private fun SavedCityRow(
                 size = rowMetrics.removeGlyphDp.dp,
             )
         }
+    }
+}
+
+private fun moveAction(label: String, isPossible: Boolean, move: () -> Unit): CustomAccessibilityAction? =
+    if (!isPossible) null else CustomAccessibilityAction(label) { move(); true }
+
+@Composable
+private fun MoveCityButton(
+    city: City,
+    up: Boolean,
+    enabled: Boolean,
+    rowMetrics: CitySheetRowMetrics,
+    onMoveCity: (City, Boolean) -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .alpha(if (enabled) 1f else 0.3f)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button) { onMoveCity(city, up) }
+            .semantics { contentDescription = "Move ${city.name} ${if (up) "up" else "down"}" },
+        contentAlignment = Alignment.Center,
+    ) {
+        ChevronDisclosureGlyph(
+            expanded = up,
+            color = LocalSkysplitColors.current.ink,
+            size = rowMetrics.removeGlyphDp.dp,
+        )
     }
 }
 

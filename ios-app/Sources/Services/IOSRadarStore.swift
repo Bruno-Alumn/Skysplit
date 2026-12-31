@@ -328,6 +328,8 @@ final class IOSRadarStore: ObservableObject {
     @Published var cityPins: [IOSRadarCityPin] = []
     @Published private(set) var isLoading = false
     @Published private(set) var hasFailed = false
+    /// The last failure is that the server of the radar asked to be left alone for a while.
+    @Published private(set) var isServerBusy = false
     @Published private(set) var isTimelineStale = false
     @Published private(set) var tileRevision: UInt64 = 0
     @Published private(set) var stormTrack: StormTrack?
@@ -750,6 +752,7 @@ final class IOSRadarStore: ObservableObject {
                 }
                 self.isLoading = false
                 self.hasFailed = false
+                self.isServerBusy = false
                 self.schedulePrefetch(delay: 0)
             } catch {
                 guard !Task.isCancelled else { return }
@@ -759,6 +762,7 @@ final class IOSRadarStore: ObservableObject {
                 if manifestExpired && self.timeline != nil {
                     self.isTimelineStale = true
                 }
+                self.isServerBusy = error is ServerBusy
                 self.hasFailed = self.timeline == nil || force
             }
             self.timelineTask = nil

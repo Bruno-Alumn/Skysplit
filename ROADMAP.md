@@ -3,6 +3,7 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.16.6** — Your Cities in Your Order, Busy Radar Server Named as Such (Android, macOS, iOS/iPadOS).
 - **v2.16.5** — Radar That Follows Your Hand While It Plays (Android).
 - **v2.16.4** — Radar Playback Without Blinks (Android, macOS, iOS/iPadOS).
 - **v2.16.3** — Radar Playback on Slow & Lost Connections, Exact Server Waits (Android, macOS, iOS/iPadOS).
@@ -27,8 +28,8 @@ Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`,
 - **v2.0.0** — Ground-up single-module Android rewrite (`-87%` to `-90%` APK size), 3-tab Liquid Glass navigation + 3 unified sheets, battery-smart native location/caching/WorkManager, Tailscale Sync parity, 1-button GitHub OTA updates.
 
 ## Up Next (Prioritized Queue)
-1. **v2.17.0 — Smart Travel Briefing, Saved-City Reordering & Wear/Desktop Glance Widgets (Android + macOS)**
-   - Drag-to-reorder saved cities synced via Tailscale Sync, a compact "Morning / Tomorrow Briefing" 1-line editorial summary inside the Hero and Android home-screen widgets, and native macOS Notification Center / Desktop WidgetKit readiness without expanding binary footprint.
+1. **v2.17.0 — Smart Travel Briefing & Wear/Desktop Glance Widgets (Android + macOS)**
+   - A compact "Morning / Tomorrow Briefing" 1-line editorial summary inside the Hero and Android home-screen widgets, and native macOS Notification Center / Desktop WidgetKit readiness without expanding binary footprint.
 2. **v2.18.0 — Cloud Ceiling / Visibility Aviation Layer, Offline Forecast Notes & Adaptive Rain Alerts (Android + macOS)**
    - Compact fog/visibility & freezing-level readout inside Atmosphere & Solar for mountain/driving safety, smart precipitation-intensity escalation alerts (distinguishing light drizzle from sudden heavy downpours in Quiet Hours–aware notifications), and optional 1-tap multi-city weather digest export.
 3. **v2.19.0 — Coastal Swell / Marine Layer, Historical Day-Over-Day Delta & Quick Comparison Snapshots (Android + macOS)**

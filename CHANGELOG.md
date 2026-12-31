@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.6
+
+**Android, Mac & iOS/iPadOS — Your Cities in Your Order**
+- **Android:** saved cities can be moved up and down, as on Mac, iPhone and iPad: tap **Reorder** in the list of cities. With TalkBack, use the actions of a city
+- **Android:** the order is kept, is the one that swiping between cities follows, and goes to your other devices with Tailscale Sync
+- **Android:** the radar frees memory when the map needs fewer images than before
+- **Mac, iPhone & iPad:** when the radar server asks for a break, the radar says that the server is busy, instead of telling you to check your connection
+
+
 # Skysplit 2.16.5
 
 **Android — Radar That Follows Your Hand While It Plays**

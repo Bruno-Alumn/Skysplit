@@ -180,6 +180,7 @@ struct WeatherStoreTests {
             expect(!radar.mapTiles.isEmpty && radar.hasMissingTiles, "the map has holes when its tiles fail\(suffix)")
             await waitUntil { radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil } }
             expect(radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil }, "they fill in while the map stays in place\(suffix)")
+            expect(radar.hasFailed == !hasRain && !radar.isServerBusy, "another failure isn't a busy server\(suffix)")
             running.cancel()
         }
 
@@ -204,6 +205,7 @@ struct WeatherStoreTests {
         let asked = FlakyTileServer.requestCount
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         expect(asked > 0 && FlakyTileServer.requestCount == asked, "a server that asks for time is left alone")
+        expect(patient.hasFailed && patient.isServerBusy, "the radar says that its server is busy")
         waiting.cancel()
 
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")

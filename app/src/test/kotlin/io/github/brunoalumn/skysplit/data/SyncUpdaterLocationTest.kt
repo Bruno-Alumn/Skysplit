@@ -375,6 +375,24 @@ class SyncUpdaterLocationTest {
     }
 
     @Test
+    fun `the order of the saved cities syncs without echo`() {
+        val madrid = City("es:mad", "Madrid", country = "Spain", countryCode = "ES", latitude = 40.4168, longitude = -3.7038, timeZoneId = "Europe/Madrid")
+        val oslo = City("no:osl", "Oslo", country = "Norway", countryCode = "NO", latitude = 59.9139, longitude = 10.7522, timeZoneId = "Europe/Oslo")
+        val start = PersistedAppState(savedCities = listOf(madrid, oslo))
+        val same = start.copy(syncSections = SyncBundleBridge.buildOutgoing(start, resolvedClock24h = true, nowMillis = 1_000L).second)
+        assertFalse(SyncBundleBridge.hasPendingLocalChanges(same, resolvedClock24h = true))
+
+        val moved = same.copy(savedCities = listOf(oslo, madrid))
+        assertTrue(SyncBundleBridge.hasPendingLocalChanges(moved, resolvedClock24h = true))
+        val (sent, _) = SyncBundleBridge.buildOutgoing(moved, resolvedClock24h = true, nowMillis = 2_000L)
+        val (local, sections) = SyncBundleBridge.buildOutgoing(same, resolvedClock24h = true, nowMillis = 3_000L)
+        val merge = SyncBundle.merge(local = local, remote = sent, acceptApiKeys = false)
+        val received = SyncBundleBridge.applyMerged(same, merge.bundle, merge.adopted, sections)
+        assertEquals(listOf(oslo, madrid), received.savedCities)
+        assertFalse(SyncBundleBridge.hasPendingLocalChanges(received, resolvedClock24h = true))
+    }
+
+    @Test
     fun `bidirectional sync converges in one round with zero ping-pong echo and validates synced cities`() {
         val madrid = City("es:mad", "Madrid", country = "Spain", countryCode = "ES", latitude = 40.4168, longitude = -3.7038, timeZoneId = "Europe/Madrid")
         val stateA0 = PersistedAppState(

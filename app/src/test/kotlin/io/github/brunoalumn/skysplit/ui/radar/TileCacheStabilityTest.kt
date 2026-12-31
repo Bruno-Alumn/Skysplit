@@ -521,8 +521,10 @@ class TileCacheStabilityTest {
             }
         }
         // A phone keeps no more than before, and nothing makes it grow without end.
+        val lastDrawn = cache.keys.toList().takeLast(48)
         cache.fit(mapTiles = 8, radarTiles = 8)
         assertEquals(48, cache.limit)
+        assertEquals(lastDrawn, cache.keys.toList())
         cache.fit(mapTiles = 500, radarTiles = 500)
         assertEquals(144, cache.limit)
     }
