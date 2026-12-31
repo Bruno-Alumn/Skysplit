@@ -46,6 +46,8 @@ struct ModelChips: View {
                         isFocused: isOn && status != .needsKey && focusedModelID == model.id,
                         demoTarget: index == 0 ? .modelLegendFirst : nil,
                         status: status,
+                        // The banner above says it when no model could be updated.
+                        marksStale: !store.isShowingStaleForecasts,
                         value: value(of: model),
                         spokenValue: spokenValue(of: model),
                         localTimeLabels: store.localTimeLabels,
@@ -231,6 +233,7 @@ private struct ModelLegendItem: View {
     let isFocused: Bool
     var demoTarget: FocusDemoTarget? = nil
     let status: ModelStatus
+    let marksStale: Bool
     let value: String?
     let spokenValue: String?
     let localTimeLabels: TimeLabels
@@ -264,6 +267,8 @@ private struct ModelLegendItem: View {
                 trailing
             }
             .lineLimit(1)
+            // Rounding of the width would cut the value.
+            .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, 6)
             .frame(height: 21)
             .background(
@@ -336,7 +341,7 @@ private struct ModelLegendItem: View {
         case let .loaded(_, isStale):
             if isOn {
                 HStack(spacing: 2.5) {
-                    if isStale {
+                    if isStale && marksStale {
                         Image(systemName: "clock.arrow.circlepath").font(.system(size: 8.5))
                     }
                     Text(value ?? "–")

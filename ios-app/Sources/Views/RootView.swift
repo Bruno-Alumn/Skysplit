@@ -275,6 +275,7 @@ struct RootView: View {
                             Image(systemName: "square.and.arrow.up")
                         }
                         .accessibilityLabel("Share forecast")
+                        .disabled(store.comparison == nil)
 
                         Button {
                             openSettings()
@@ -420,6 +421,7 @@ struct RootView: View {
                             Image(systemName: "square.and.arrow.up")
                         }
                         .accessibilityLabel("Share forecast")
+                        .disabled(store.comparison == nil)
 
                         Button {
                             openSettings()

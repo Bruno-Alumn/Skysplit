@@ -43,7 +43,7 @@ struct WeatherStoreTests {
 
     /// A store that opens Madrid, with a saved forecast of each global model.
     static func open(
-        in folder: URL, age: TimeInterval, without missing: String? = nil, hidden: Set<String> = [], isWeighted: Bool = false
+        in folder: URL, accuracy: AccuracyStore = AccuracyStore(directory: nil), age: TimeInterval, without missing: String? = nil, hidden: Set<String> = [], isWeighted: Bool = false
     ) async -> WeatherStore {
         let cache = ForecastCache(directory: folder.appendingPathComponent(UUID().uuidString))
         let now = Date()
@@ -71,7 +71,7 @@ struct WeatherStoreTests {
             preferences: preferences,
             cache: cache,
             aemetMunicipalities: AEMETMunicipalityCache(file: nil),
-            accuracy: AccuracyStore(directory: folder.appendingPathComponent("accuracy")),
+            accuracy: accuracy,
             protocolClasses: [FakeServer.self]
         )
         store.start()
@@ -80,7 +80,6 @@ struct WeatherStoreTests {
 
     static func main() async {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitTests-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: folder) }
 
         for status in [400, 403, 404] {
             FakeServer.status = status
@@ -104,11 +103,14 @@ struct WeatherStoreTests {
                 temperatureCount: 60, temperatureErrorSum: model.id == WeatherModel.ecmwf.id ? 6 : 360
             ))
         }
-        AccuracyStore(directory: folder.appendingPathComponent("accuracy"))
+        let accuracyFolder = folder.appendingPathComponent("accuracy")
+        AccuracyStore(directory: accuracyFolder)
             .write(history, for: AccuracyStore.key(latitude: madrid.latitude, longitude: madrid.longitude))
         let plain = await open(in: folder, age: 60)
         await waitUntil { plain.comparison != nil }
-        let weighted = await open(in: folder, age: 60, isWeighted: true)
+        let weighted = await open(
+            in: folder, accuracy: AccuracyStore(directory: accuracyFolder), age: 60, isWeighted: true
+        )
         var shown: [Double] = []
         let observer = weighted.$comparison.sink { _ in
             if let median = weighted.summary?.temperature?.median { shown.append(median) }
@@ -120,6 +122,7 @@ struct WeatherStoreTests {
         expect(shown.first != plain.summary?.temperature?.median, "the weights change it")
 
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
+        try? FileManager.default.removeItem(at: folder)
         exit(failures == 0 ? 0 : 1)
     }
 }

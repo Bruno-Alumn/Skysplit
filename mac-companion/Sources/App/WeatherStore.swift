@@ -940,13 +940,14 @@ final class WeatherStore: ObservableObject {
                 guard let self, !Task.isCancelled else { return }
                 self.networkRecoveryTask = nil
                 guard !self.isSystemSuspended, self.city != nil else { return }
-                let hasFailedEnabled = self.visibleModels.filter(self.isEnabled).contains { model in
-                    if case .failed = self.status(of: model) { return true }
-                    return false
+                let hasOutdatedEnabled = self.visibleModels.filter(self.isEnabled).contains { model in
+                    switch self.status(of: model) {
+                    case .failed, .loaded(_, isStale: true): return true
+                    default: return false
+                    }
                 }
                 let needsRecovery = self.comparison == nil
-                    || self.isShowingStaleForecasts
-                    || hasFailedEnabled
+                    || hasOutdatedEnabled
                     || self.failedAttempts > 0
                     || (self.showAirQuality && self.airQuality == nil)
                 if self.networkRecovery.consumeScheduledRecovery(

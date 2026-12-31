@@ -375,6 +375,8 @@ final class ForecastService: Sendable {
                 }
                 return data
             case 401, 403:
+                // The data itself is at a temporary address that takes no key.
+                if apiKey == nil { throw FetchFailure.server }
                 throw AEMETError.unauthorized
             case 429:
                 let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))

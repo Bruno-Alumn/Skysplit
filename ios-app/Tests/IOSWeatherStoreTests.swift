@@ -175,23 +175,23 @@ final class IOSWeatherStoreTests: XCTestCase {
     }
 
     func testAgeStaysFromOfflineUntilNewerForecasts() async {
-        let store = await open(age: ForecastCache.freshFor - 3)
+        let store = await open(age: ForecastCache.freshFor - 6)
         await finishRefresh(store)
         XCTAssertNil(store.staleSince)
         store.handleNetworkPathUpdate(isSatisfied: false)
         XCTAssertNotNil(store.staleSince)
-        await wait(3.5)
+        await wait(6.5)
         store.handleNetworkPathUpdate(isSatisfied: true)
         XCTAssertNotNil(store.staleSince)
         await waitUntil("coming back online refreshes") { store.refreshFailed }
     }
 
     func testForecastsExpireOnScreen() async {
-        let store = await open(age: 6 * hour - 3)
+        let store = await open(age: 6 * hour - 6)
         await finishRefresh(store)
         XCTAssertNotNil(store.comparison)
         store.handleNetworkPathUpdate(isSatisfied: false)
-        await wait(3.5)
+        await wait(6.5)
         store.handleSceneActive()
         await finishRefresh(store)
         XCTAssertNil(store.comparison)

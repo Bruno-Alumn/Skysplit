@@ -481,6 +481,8 @@ final class IOSForecastService: Sendable {
                 guard Self.looksLikeJSON(data) else { throw FetchFailure.server }
                 return data
             case 401, 403:
+                // The data itself is at a temporary address that takes no key.
+                if apiKey == nil { throw FetchFailure.server }
                 throw AEMETError.unauthorized
             case 429:
                 let retryAfter = HTTPResilience.parseRetryAfter(
