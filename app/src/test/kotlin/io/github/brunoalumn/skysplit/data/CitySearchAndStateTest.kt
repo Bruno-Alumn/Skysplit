@@ -666,6 +666,34 @@ class CitySearchAndStateTest {
     }
 
     @Test
+    fun `a model that only has an error is fetched again and one with a forecast is not`() {
+        val cache = CityScopedMemoryCache()
+        val failed = ModelForecast(WeatherModel.AEMET, 1L, emptyList(), error = "Invalid key")
+        val good = ModelForecast(WeatherModel.ECMWF, 1L, listOf(ForecastPoint(1L, temperatureC = 20.0)))
+        cache.updateForecasts("madrid", listOf(failed, good).associateBy { it.model }, emptyMap())
+        assertEquals(
+            setOf(WeatherModel.AEMET, WeatherModel.GFS),
+            cache.modelsWithoutForecast("madrid", setOf(WeatherModel.ECMWF, WeatherModel.AEMET, WeatherModel.GFS)),
+        )
+    }
+
+    @Test
+    fun `fetching one more model does not make older forecasts look current`() {
+        fun forecast(model: WeatherModel, at: Long) =
+            ModelForecast(model, at, listOf(ForecastPoint(at, temperatureC = 20.0)))
+        val now = 1_780_000_000_000L
+        val old = now - 3 * 3_600_000L
+        val merged = mapOf(
+            WeatherModel.ECMWF to forecast(WeatherModel.ECMWF, old),
+            WeatherModel.GFS to forecast(WeatherModel.GFS, now),
+        )
+        val both = setOf(WeatherModel.ECMWF, WeatherModel.GFS)
+        assertEquals(old, ForecastSwrMerger.partialCacheTimestamp(merged, both, now))
+        // A model that is turned off does not count.
+        assertEquals(now, ForecastSwrMerger.partialCacheTimestamp(merged, setOf(WeatherModel.GFS), now))
+    }
+
+    @Test
     fun `a refresh and the fetch of a model enabled meanwhile keep each other's forecasts`() = runTest {
         val city = "madrid"
         val now = 1_797_984_000_000L

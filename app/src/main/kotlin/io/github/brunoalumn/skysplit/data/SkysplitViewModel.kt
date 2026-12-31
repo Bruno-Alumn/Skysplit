@@ -307,6 +307,12 @@ internal class CityScopedMemoryCache {
     fun forecastsFor(cityId: String?): Map<WeatherModel, ModelForecast> =
         if (cityId != null && boundCityId == cityId) forecasts else emptyMap()
 
+    /** Includes models that only have an error, such as AEMET after a rejected key: they still have to be fetched. */
+    fun modelsWithoutForecast(cityId: String, models: Set<WeatherModel>): Set<WeatherModel> {
+        val known = forecastsFor(cityId)
+        return models.filterTo(LinkedHashSet()) { known[it]?.let { f -> f.error == null && f.points.isNotEmpty() } != true }
+    }
+
     fun failuresFor(cityId: String?): Map<WeatherModel, String> =
         if (cityId != null && boundCityId == cityId) failures else emptyMap()
 
@@ -732,6 +738,21 @@ internal object ForecastSwrMerger {
             allFetchedFailed = allFetchedFailed,
         )
     }
+
+    /**
+     * Cache time after fetching only some models: that of the oldest enabled forecast, so the ones that were not
+     * fetched are still refreshed when due.
+     */
+    fun partialCacheTimestamp(
+        merged: Map<WeatherModel, ModelForecast>,
+        enabledModels: Set<WeatherModel>,
+        nowMillis: Long,
+    ): Long = merged
+        .filter { (model, forecast) ->
+            model in enabledModels && forecast.error == null && forecast.points.isNotEmpty() &&
+                forecast.fetchedAtMillis > 0L
+        }
+        .minOfOrNull { it.value.fetchedAtMillis } ?: nowMillis
 
     fun buildOfflineOrPartialErrorMessage(
         result: SwrMergeResult,
@@ -2294,6 +2315,7 @@ class SkysplitViewModel(
 
         // If a newly enabled model isn't in memory yet, fetch only eligible missing model(s).
         val city = _uiState.value.activeCity ?: return
+        if (model !in next) return
         val missing = eligibleMissingModels(city, next)
         if (missing.isNotEmpty()) {
             fetchMissingModels(city, missing, expectedGeneration = citySwitchGuard.currentGeneration())
@@ -2313,10 +2335,15 @@ class SkysplitViewModel(
         }
     }
 
+    /** Drops an AEMET answer when its key was removed during the request. */
+    private fun withoutRemovedAemet(
+        response: Map<WeatherModel, ModelForecast>,
+        requestKey: String,
+    ): Map<WeatherModel, ModelForecast> =
+        if (requestKey.isNotEmpty() && cachedAemetApiKey.isEmpty()) response - WeatherModel.AEMET else response
+
     private fun eligibleMissingModels(city: City, enabled: Set<WeatherModel>): Set<WeatherModel> {
-        val currentForecasts = cityMemory.forecastsFor(city.id)
-        return enabled.filterTo(LinkedHashSet()) { model ->
-            if (model in currentForecasts) return@filterTo false
+        return cityMemory.modelsWithoutForecast(city.id, enabled).filterTo(LinkedHashSet()) { model ->
             if (model == WeatherModel.AEMET) {
                 AemetCoverage.isInSpain(city) && cachedAemetApiKey.isNotEmpty()
             } else {
@@ -3223,11 +3250,12 @@ class SkysplitViewModel(
             try {
                 val nowMillis = System.currentTimeMillis()
                 val settings = _uiState.value.settings
-                val fetched = forecastClient.fetchForecasts(
+                val aemetApiKey = cachedAemetApiKey
+                val response = forecastClient.fetchForecasts(
                     city = city,
                     models = settings.enabledModels,
                     nowMillis = nowMillis,
-                    aemetApiKey = cachedAemetApiKey,
+                    aemetApiKey = aemetApiKey,
                 )
 
                 // Discard immediately if user switched city while this fetch was in flight.
@@ -3235,6 +3263,7 @@ class SkysplitViewModel(
                     return@launch
                 }
 
+                val fetched = withoutRemovedAemet(response, aemetApiKey)
                 cityMemory.mergeLock.withLock {
                     // Merge against the latest city-scoped baseline so concurrent completions never clobber newer data.
                     val latestBaseline = cityMemory.forecastsFor(city.id)
@@ -3337,10 +3366,12 @@ class SkysplitViewModel(
                             ),
                         )
                     }
+                    // A model was turned on or off while this was computed.
+                    if (_uiState.value.settings != currentSettings) recomputeFromMemory()
                 }
 
                 // If the user enabled additional models mid-refresh, fetch only the newly missing ones.
-                val newlyMissing = eligibleMissingModels(city, _uiState.value.settings.enabledModels)
+                val newlyMissing = eligibleMissingModels(city, _uiState.value.settings.enabledModels) - fetched.keys
                 if (newlyMissing.isNotEmpty() && isCurrentCityGeneration(expectedGeneration, city.id)) {
                     fetchMissingModels(city, newlyMissing, expectedGeneration = expectedGeneration)
                 }
@@ -3362,6 +3393,22 @@ class SkysplitViewModel(
                 }
             }
         }
+        clearRefreshingWhenIdle(forecastRefreshJob, expectedGeneration)
+    }
+
+    /**
+     * Each job leaves the refresh indicator on while the other one runs, but the last to end can still look active
+     * to the other. Completion settles it. A city switch sets the indicator itself, so older jobs leave it alone.
+     */
+    private fun clearRefreshingWhenIdle(job: Job?, expectedGeneration: Long) {
+        job?.invokeOnCompletion {
+            if (forecastRefreshJob?.isActive != true &&
+                missingModelsJob?.isActive != true &&
+                expectedGeneration == citySwitchGuard.currentGeneration()
+            ) {
+                _uiState.update { it.copy(isRefreshing = false) }
+            }
+        }
     }
 
     private fun fetchMissingModels(city: City, missingModels: Set<WeatherModel>, expectedGeneration: Long) {
@@ -3378,12 +3425,14 @@ class SkysplitViewModel(
             _uiState.update { it.copy(isRefreshing = true) }
             try {
                 val nowMillis = System.currentTimeMillis()
-                val fetched = forecastClient.fetchForecasts(
+                val aemetApiKey = cachedAemetApiKey
+                val response = forecastClient.fetchForecasts(
                     city = city,
                     models = targets,
                     nowMillis = nowMillis,
-                    aemetApiKey = cachedAemetApiKey,
+                    aemetApiKey = aemetApiKey,
                 )
+                val fetched = withoutRemovedAemet(response, aemetApiKey)
                 if (!isCurrentCityGeneration(expectedGeneration, city.id)) {
                     return@launch
                 }
@@ -3408,17 +3457,25 @@ class SkysplitViewModel(
                         }
                     }
                     cityMemory.updateFailureReasons(city.id, nextFailures)
+                    val enabledNow = _uiState.value.settings.enabledModels
+                    // After a refresh that failed, one more model does not make the others current.
+                    val recovered = mergeResult.refreshedModelCount > 0 && enabledNow.none { it in nextFailures }
+                    val cacheTimestamp = if (mergeResult.refreshedModelCount > 0) {
+                        ForecastSwrMerger.partialCacheTimestamp(mergeResult.mergedForecasts, enabledNow, nowMillis)
+                    } else {
+                        mergeResult.cacheTimestampMillis
+                    }
 
                     if (mergeResult.allFetchedFailed) {
                         connectivityRecoveryGate.markFailure()
-                    } else if (mergeResult.refreshedModelCount > 0) {
+                    } else if (recovered) {
                         connectivityRecoveryGate.clearFailure()
                     }
 
                     val combined = mergeResult.mergedForecasts
                     // Never overwrite valid cache timestamps when toggled models fail offline.
                     if (mergeResult.refreshedModelCount > 0) {
-                        appStore.writeForecastCache(city.id, combined.values, mergeResult.cacheTimestampMillis)
+                        appStore.writeForecastCache(city.id, combined.values, cacheTimestamp)
                         if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
                         ConsensusWidgetProvider.requestUpdate(appContext)
                     }
@@ -3447,7 +3504,7 @@ class SkysplitViewModel(
                             city = city,
                             forecasts = combined.values,
                             enabledModels = currentSettings.enabledModels,
-                            fetchedAtMillis = mergeResult.cacheTimestampMillis,
+                            fetchedAtMillis = cacheTimestamp,
                             nowMillis = shownAt,
                         )
                         Triple(comp, accSummary, glance)
@@ -3469,7 +3526,7 @@ class SkysplitViewModel(
                             state.cityGlances
                         }
                         val nextError = when {
-                            mergeResult.refreshedModelCount > 0 -> null
+                            recovered || (mergeResult.refreshedModelCount > 0 && state.comparisonData == null) -> null
                             mergeResult.allFetchedFailed && state.comparisonData == null &&
                                 forecastRefreshJob?.isActive != true ->
                                 "Could not reach weather providers. Check your connection."
@@ -3483,6 +3540,7 @@ class SkysplitViewModel(
                             cityGlances = nextGlances,
                         )
                     }
+                    if (_uiState.value.settings != currentSettings) recomputeFromMemory()
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -3493,6 +3551,7 @@ class SkysplitViewModel(
                 }
             }
         }
+        clearRefreshingWhenIdle(missingModelsJob, expectedGeneration)
     }
 
     private fun resolveAndApplyCurrentLocation(dismissSheet: Boolean) {
@@ -3584,22 +3643,24 @@ class SkysplitViewModel(
                     fetchMissingModels(activeCity, setOf(WeatherModel.AEMET), expectedGeneration = citySwitchGuard.currentGeneration())
                 }
             } else if (clean.isEmpty() && previous.isNotEmpty()) {
-                val activeForecasts = cityMemory.forecastsFor(activeCity?.id)
-                if (activeCity != null && WeatherModel.AEMET in activeForecasts) {
-                    val trimmed = activeForecasts - WeatherModel.AEMET
-                    cityMemory.updateForecasts(activeCity.id, trimmed, cityMemory.failuresFor(activeCity.id) - WeatherModel.AEMET)
-                    if (!deletedCityTombstones.contains(activeCity.id)) {
-                        if (trimmed.isEmpty()) {
-                            appStore.deleteForecastCache(activeCity.id)
-                        } else {
-                            appStore.writeForecastCache(
-                                activeCity.id,
-                                trimmed.values,
-                                _uiState.value.comparisonData?.lastUpdatedMillis ?: System.currentTimeMillis(),
-                            )
+                cityMemory.mergeLock.withLock {
+                    val activeForecasts = cityMemory.forecastsFor(activeCity?.id)
+                    if (activeCity != null && WeatherModel.AEMET in activeForecasts) {
+                        val trimmed = activeForecasts - WeatherModel.AEMET
+                        cityMemory.updateForecasts(activeCity.id, trimmed, cityMemory.failuresFor(activeCity.id) - WeatherModel.AEMET)
+                        if (!deletedCityTombstones.contains(activeCity.id)) {
+                            if (trimmed.isEmpty()) {
+                                appStore.deleteForecastCache(activeCity.id)
+                            } else {
+                                appStore.writeForecastCache(
+                                    activeCity.id,
+                                    trimmed.values,
+                                    _uiState.value.comparisonData?.lastUpdatedMillis ?: System.currentTimeMillis(),
+                                )
+                            }
                         }
+                        recomputeFromMemory()
                     }
-                    recomputeFromMemory()
                 }
             }
         }
