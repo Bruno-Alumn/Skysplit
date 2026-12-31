@@ -257,9 +257,8 @@ private struct HourlyMatrixGridView: View {
         let safeValue = rawValue.flatMap { $0.isFinite ? $0 : nil }
         let text = safeValue.map { formatter.matrixCell($0, metric: metric) } ?? "—"
         let wash = safeValue.map { IOSTheme.cellColor(metric: metric, value: $0, scheme: scheme) } ?? .clear
-        let accentBar = safeValue.map { IOSTheme.cellAccentColor(metric: metric, value: $0, scheme: scheme) } ?? .clear
 
-        return ZStack(alignment: .bottom) {
+        return ZStack {
             RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .fill(wash)
                 .overlay(
@@ -271,13 +270,6 @@ private struct HourlyMatrixGridView: View {
                             lineWidth: isConsensus ? IOSTheme.hairlineWidth(contrast) : (contrast == .increased ? 0.5 : 0)
                         )
                 )
-
-            if safeValue != nil {
-                Rectangle()
-                    .fill(accentBar)
-                    .frame(height: 2)
-                    .padding(.horizontal, 6)
-            }
 
             Text(text)
                 .font(.caption.weight(isConsensus || isHighlighted ? .semibold : .regular))

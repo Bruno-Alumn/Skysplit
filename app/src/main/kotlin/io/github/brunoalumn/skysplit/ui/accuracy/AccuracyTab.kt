@@ -49,10 +49,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -370,7 +368,7 @@ fun AccuracyTab(
                         compactHorizontalPadding = true,
                     )
 
-                    if (headline.isNotBlank() && !isWarming) {
+                    if (headline.isNotBlank() && !isWarming && leaderHighlight == null) {
                         Text(
                             text = headline,
                             style = MaterialTheme.typography.bodyMedium,
@@ -565,7 +563,7 @@ fun AccuracyTab(
                 onSelectMetric = actions::selectAccuracyMetric,
             )
 
-            if (headline.isNotBlank() && !isWarming) {
+            if (headline.isNotBlank() && !isWarming && leaderHighlight == null) {
                 Text(
                     text = headline,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1159,7 +1157,7 @@ private fun AccuracyLeaderHighlight(
     val sublineParts = remember(leadPts, leader.sampleCount, biasNote, fontScale) {
         formatWrappedMetadataLines(
             parts = buildList {
-                add("+${Formatters.formatCount(leadPts, "pt", "pts")} ahead")
+                add("${Formatters.formatCount(leadPts, "point", "points")} ahead")
                 add(Formatters.formatCount(leader.sampleCount, "check", "checks"))
                 if (biasNote != null) add(biasNote)
             },
@@ -1173,31 +1171,13 @@ private fun AccuracyLeaderHighlight(
         if (biasNote != null) append(". $biasNote")
     }
 
-    val shape = RoundedCornerShape(10.dp)
-    val accent = colors.positive
-    // Whisper semantic wash + leading accent rail (zero 4-sided card border)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(accent.copy(alpha = if (colors.isDark) 0.08f else 0.05f))
-            .drawBehind {
-                val railW = 2.5.dp.toPx()
-                val insetY = 7.dp.toPx().coerceAtMost(size.height * 0.25f)
-                val railH = (size.height - insetY * 2f).coerceAtLeast(4f)
-                val railX = if (layoutDirection == LayoutDirection.Rtl) size.width - railW else 0f
-                drawRoundRect(
-                    color = accent.copy(alpha = if (colors.isDark) 0.85f else 0.78f),
-                    topLeft = Offset(railX, insetY),
-                    size = Size(railW, railH),
-                    cornerRadius = CornerRadius(railW / 2f, railW / 2f),
-                )
-            }
             .semantics(mergeDescendants = true) {
                 heading()
                 contentDescription = spokenLeader
-            }
-            .padding(start = 14.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+            },
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         val leaderDotSize = glyphMetrics.leaderDotDp.dp

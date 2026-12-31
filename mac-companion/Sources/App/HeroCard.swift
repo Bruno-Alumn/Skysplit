@@ -20,6 +20,10 @@ struct HeroCard: View {
         effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
     }
 
+    private var highLow: (text: String, spoken: String)? {
+        DailyOutlook.headlineText(of: store.days, formatter: store.formatter)
+    }
+
     var body: some View {
         let hairline = Theme.border(scheme, contrast: effectiveContrast)
         let hairlineWidth: CGFloat = effectiveContrast == .increased ? 1 : 0.5
@@ -55,6 +59,13 @@ struct HeroCard: View {
                         .minimumScaleFactor(0.82)
                         .contentTransition(reduceMotion ? .identity : .numericText())
                         .padding(.vertical, -4)
+                    if let highLow {
+                        Text(highLow.text)
+                            .font(.system(size: 12, weight: .medium))
+                            .monospacedDigit()
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                    }
                     if let temperature = summary.temperature, temperature.count >= 2 {
                         Text(range(of: temperature))
                             .font(.system(size: 11, weight: .medium))
@@ -160,6 +171,9 @@ struct HeroCard: View {
         let header = store.comparison?.isAccuracyWeighted == true ? "Accuracy-weighted consensus now" : "Consensus now"
         guard let temp = summary.temperature else { return "\(header), no temperature data" }
         var parts = ["\(header), \(store.formatter.temperature(temp.median)) \(store.formatter.temperature.spokenName)"]
+        if let highLow {
+            parts.append(highLow.spoken)
+        }
         if temp.count >= 2 {
             parts.append("\(UnitFormatter.plural(temp.count, "model")) ranging from \(store.formatter.temperature(temp.min, decimals: 1)) to \(store.formatter.temperature(temp.max, decimals: 1))")
         }

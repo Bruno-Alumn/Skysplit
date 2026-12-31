@@ -123,6 +123,18 @@ struct DailyOutlook: Equatable, Sendable {
         return (today, false)
     }
 
+    /// "H 26°  L 16°", or "Tomorrow H 26°  L 16°", and how to say it.
+    static func headlineText(of days: [DailyOutlook], formatter: UnitFormatter) -> (text: String, spoken: String)? {
+        guard let (day, isTomorrow) = headline(of: days),
+              let high = day.high?.median, let low = day.low?.median, high.isFinite, low.isFinite
+        else { return nil }
+        let (hi, lo) = (formatter.temperature(high), formatter.temperature(low))
+        return (
+            "\(isTomorrow ? "Tomorrow " : "")H\u{00A0}\(hi)  L\u{00A0}\(lo)",
+            "\(isTomorrow ? "tomorrow" : "today") high \(hi), low \(lo)"
+        )
+    }
+
     private static func day(_ hours: Range<Int>, in comparison: Comparison) -> DailyOutlook? {
         let useWeights = comparison.isAccuracyWeighted
         var highs: [(value: Double, weight: Double, isRanked: Bool)] = []

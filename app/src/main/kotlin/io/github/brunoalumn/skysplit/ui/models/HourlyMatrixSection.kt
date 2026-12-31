@@ -290,7 +290,7 @@ fun HourlyMatrixSection(
                 return PrecomputedMatrixCell(
                     measured = dashMeasured,
                     isMissing = true,
-                    accentColor = null,
+                    fillColor = null,
                     windDir = null,
                 )
             }
@@ -301,12 +301,14 @@ fun HourlyMatrixSection(
                 isConsensus -> consensusMap.getOrPut(str) { textMeasurer.measure(str, consensusValStyle) }
                 else -> modelMap.getOrPut(str) { textMeasurer.measure(str, modelValStyle) }
             }
-            val accent = colors.metricAccentColor(metric, valueSi).takeIf { it.alpha > 0.02f }
+            val fill = colors.metricAccentColor(metric, valueSi).let {
+                it.copy(alpha = it.alpha * if (colors.isDark) 0.44f else 0.24f)
+            }.takeIf { it.alpha > 0.01f }
             val safeDir = windDir?.takeIf { it.isFinite() }
             return PrecomputedMatrixCell(
                 measured = measured,
                 isMissing = false,
-                accentColor = accent,
+                fillColor = fill,
                 windDir = if (metric == MetricKind.WIND) safeDir else null,
             )
         }
@@ -730,7 +732,6 @@ fun HourlyMatrixSection(
                             colWidthPx = colWidthPx,
                             rowTop = rowTop(0),
                             rowHeightPx = rowPx,
-                            isConsensus = true,
                             inkColor = colors.ink,
                             arrowPath = arrowPath,
                         )
@@ -743,7 +744,6 @@ fun HourlyMatrixSection(
                                 colWidthPx = colWidthPx,
                                 rowTop = rowTop(mIdx + 1),
                                 rowHeightPx = rowPx,
-                                isConsensus = false,
                                 inkColor = colors.softInk,
                                 arrowPath = arrowPath,
                             )
@@ -805,7 +805,7 @@ fun HourlyMatrixSection(
 private class PrecomputedMatrixCell(
     val measured: TextLayoutResult,
     val isMissing: Boolean,
-    val accentColor: Color?,
+    val fillColor: Color?,
     val windDir: Double?,
 )
 
@@ -823,7 +823,6 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPrecomputedMatr
     colWidthPx: Float,
     rowTop: Float,
     rowHeightPx: Float,
-    isConsensus: Boolean,
     inkColor: Color,
     arrowPath: Path,
 ) {
@@ -840,30 +839,26 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPrecomputedMatr
     val windDir = cell.windDir
     val showWindArrow = windDir != null
 
+    // The value as a soft fill, so that a row reads as a gradient
+    cell.fillColor?.let { fill ->
+        val inset = 1.5.dp.toPx()
+        drawRoundRect(
+            color = fill,
+            topLeft = Offset(colLeft + inset, rowTop + inset),
+            size = Size((colWidthPx - inset * 2f).coerceAtLeast(1f), (rowHeightPx - inset * 2f).coerceAtLeast(1f)),
+            cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+        )
+    }
+
     val textY = if (showWindArrow) {
         rowTop + rowHeightPx - measured.size.height - 6.dp.toPx()
     } else {
-        rowTop + (rowHeightPx - measured.size.height) / 2f - 1.dp.toPx()
+        rowTop + (rowHeightPx - measured.size.height) / 2f
     }
     drawText(
         measured,
         topLeft = Offset(cx - measured.size.width / 2f, textY),
     )
-
-    // Colored underline tick beneath value (keeps paper pure white / OLED black)
-    val accentColor = cell.accentColor
-    if (accentColor != null) {
-        val minTickW = minOf(12.dp.toPx(), colWidthPx)
-        val tickW = (colWidthPx * 0.44f).coerceIn(minTickW, colWidthPx)
-        val tickH = if (isConsensus) 2.2.dp.toPx() else 1.75.dp.toPx()
-        val tickY = rowTop + rowHeightPx - tickH - 2.dp.toPx()
-        drawRoundRect(
-            color = accentColor,
-            topLeft = Offset(cx - tickW / 2f, tickY),
-            size = Size(tickW, tickH),
-            cornerRadius = CornerRadius(tickH / 2f, tickH / 2f),
-        )
-    }
 
     // Rotated wind arrow above value
     if (windDir != null && windDir.isFinite()) {

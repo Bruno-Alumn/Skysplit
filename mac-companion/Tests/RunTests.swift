@@ -1254,6 +1254,10 @@ enum RunTests {
                 let full = Comparison(grid: grid, modelIDs: ["a"], samples: ["a": grid.indices.map { _ in sample(12) }])
                 expectEqual(DailyOutlook.headline(of: DailyOutlook.days(in: full, timeZone: utc))?.isTomorrow, isTomorrow)
             }
+            let shown = DailyOutlook.headlineText(of: outlook, formatter: UnitFormatter())
+            expectEqual(shown?.text, "Tomorrow H\u{00A0}12°  L\u{00A0}12°")
+            expectEqual(shown?.spoken, "tomorrow high 12°, low 12°")
+            expectEqual(DailyOutlook.headlineText(of: [outlook[1]], formatter: UnitFormatter())?.text, "H\u{00A0}12°  L\u{00A0}12°")
             // Tomorrow, or everything after today, missing.
             expect(DailyOutlook.headline(of: [outlook[0], outlook[2]])?.isTomorrow == false)
             expect(DailyOutlook.headline(of: [outlook[0]])?.isTomorrow == false)

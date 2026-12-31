@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.core.engine
 
+import io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
@@ -1011,5 +1012,30 @@ class AccuracyEngineTest {
         assertEquals(1, dstVerified.buckets.size)
         assertEquals(4, dstVerified.buckets[0].sampleCount)
         assertEquals(4.0, dstVerified.buckets[0].temperatureErrorSum, 1e-6)
+    }
+
+    @Test
+    fun `without a clear leader the headline names the two best models of the metric`() {
+        fun score(model: WeatherModel, rank: Int?, overall: Double, rain: Double) = ModelAccuracyScore(
+            model = model,
+            rank = rank,
+            overallScore = overall,
+            rainScore = rain,
+            sampleCount = 20,
+            rainSampleCount = 20,
+        )
+        val scores = listOf(
+            score(WeatherModel.GFS, null, 99.0, 99.0),
+            score(WeatherModel.ICON, 2, 81.2, 70.4),
+            score(WeatherModel.ECMWF, 1, 85.0, 70.0),
+        )
+        assertEquals(
+            "ECMWF is ahead of ICON, but not clearly yet",
+            AccuracyEngine.buildHeadline(scores, AccuracyMetric.OVERALL, leader = null),
+        )
+        assertEquals(
+            "ECMWF and ICON are level so far",
+            AccuracyEngine.buildHeadline(scores, AccuracyMetric.RAIN, leader = null),
+        )
     }
 }

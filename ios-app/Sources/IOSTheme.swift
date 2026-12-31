@@ -250,37 +250,20 @@ enum IOSTheme {
     /// Calm subtle background wash for Hourly Comparison matrix cells.
     static func cellColor(metric: Metric, value: Double, scheme: ColorScheme) -> Color {
         guard value.isFinite else { return .clear }
-        let maxOpacity = scheme == .dark ? 0.16 : 0.20
+        let maxOpacity = scheme == .dark ? 0.50 : 0.36
         func scaled(_ hex: UInt32, _ intensity: Double) -> Color {
             let safe = intensity.isFinite ? intensity : 0
             return Color(hex: hex, opacity: min(max(safe, 0), 1) * maxOpacity)
         }
         switch metric {
         case .temperature:
-            return temperatureColor(value, scheme: scheme, opacity: scheme == .dark ? 0.13 : 0.16)
+            return temperatureColor(value, scheme: scheme, opacity: scheme == .dark ? 0.28 : 0.24)
         case .wind:
-            return scaled(scheme == .dark ? 0x28C48B : 0x1BAF7A, max(value, 0) / 20)
+            return scaled(scheme == .dark ? 0x28C48B : 0x1BAF7A, 0.12 + max(value, 0) / 20)
         case .rain:
             return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.25 + (max(value, 0) / 6).squareRoot())
         case .clouds:
             return scaled(0x8A8F9A, max(value, 0) / 100)
-        }
-    }
-
-    /// Crisp 2pt bottom thermal/metric accent bar for Hourly Comparison cells, especially legible in Dark mode.
-    static func cellAccentColor(metric: Metric, value: Double, scheme: ColorScheme) -> Color {
-        guard value.isFinite else { return .clear }
-        switch metric {
-        case .temperature:
-            return temperatureColor(value, scheme: scheme, opacity: scheme == .dark ? 0.78 : 0.72)
-        case .wind:
-            let intensity = min(max(value / 20, 0), 1)
-            return intensity < 0.15 ? .clear : Color(hex: scheme == .dark ? 0x28C48B : 0x1BAF7A, opacity: 0.35 + 0.55 * intensity)
-        case .rain:
-            return value < 0.05 ? .clear : rainIntensityColor(mm: value, scheme: scheme)
-        case .clouds:
-            let intensity = min(max(value / 100, 0), 1)
-            return Color(hex: 0x8A8F9A, opacity: 0.20 + 0.50 * intensity)
         }
     }
 

@@ -24,6 +24,7 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 /**
  * Observed actual weather for a UTC hour, used to verify matured forecast snapshots.
@@ -1339,7 +1340,7 @@ object AccuracyEngine {
         return earliest
     }
 
-    private fun buildHeadline(
+    internal fun buildHeadline(
         scores: List<ModelAccuracyScore>,
         metric: AccuracyMetric,
         leader: AccuracyLeader?,
@@ -1357,8 +1358,13 @@ object AccuracyEngine {
             val only = scores.first { it.rank != null }
             return "${only.model.displayName} ranked · waiting for more models"
         }
-        val metricWord = if (metric == AccuracyMetric.OVERALL) "overall" else metric.label.lowercase(Locale.US)
-        return "Models are closely matched on $metricWord"
+        val (first, second) = scores.filter { it.rank != null }.sortedBy { it.rank }
+        val names = first.model.shortName to second.model.shortName
+        return if (first.scoreFor(metric)?.roundToInt() == second.scoreFor(metric)?.roundToInt()) {
+            "${names.first} and ${names.second} are level so far"
+        } else {
+            "${names.first} is ahead of ${names.second}, but not clearly yet"
+        }
     }
 
     private fun findStepStart(forecast: ModelForecast, targetTime: Long, stepHours: Int): Long? {

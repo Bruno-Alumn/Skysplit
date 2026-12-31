@@ -273,33 +273,26 @@ struct AccuracyView: View {
         return "Accuracy mesh active across your Tailscale devices."
     }
 
-    // MARK: - Leader Callout (Borderless Editorial Accent Rule)
+    // MARK: - Leader Callout
 
     @ViewBuilder
     private var leaderCallout: some View {
         if let leader = store.accuracy.leader(of: store.accuracyMetric),
            let best = WeatherModel.named(leader.modelID),
            let runner = WeatherModel.named(leader.runnerUpID) {
-            HStack(alignment: .center, spacing: 11) {
-                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                    .fill(best.color(scheme))
-                    .frame(width: contrast == .increased ? 4 : 3)
-                    .accessibilityHidden(true)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("\(best.name) leads in \(store.city?.name ?? "this area")")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text("Ahead of \(runner.shortName) by \(UnitFormatter.fixed(leader.margin, 1))\u{00A0}pts (\(AccuracyLabels.unit(of: store.accuracyMetric)))")
-                        .font(.caption)
-                        .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
-                        .monospacedDigit()
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(best.name) leads in \(store.city?.name ?? "this area")")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                // Whole points, like the scores below.
+                Text("\(UnitFormatter.fixed(leader.margin, 0))\u{00A0}points ahead of \(runner.shortName)")
+                    .font(.caption)
+                    .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 2)
             .accessibilityElement(children: .combine)
         }

@@ -820,10 +820,7 @@ private struct ModelsHeroHeaderView: View {
             .accessibilityElement(children: .contain)
         } else {
             let condition = IOSTheme.conditionLabel(for: summary.symbolName)
-            let headline = DailyOutlook.headline(of: store.days)
-            let isTomorrow = headline?.isTomorrow == true
-            let high = headline?.day.high?.median
-            let low = headline?.day.low?.median
+            let highLow = DailyOutlook.headlineText(of: store.days, formatter: store.formatter)
 
             layout {
                 if let temp = summary.temperature {
@@ -859,9 +856,7 @@ private struct ModelsHeroHeaderView: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    if let hi = high, let lo = low, hi.isFinite, lo.isFinite {
-                        let hlString = "\(isTomorrow ? "Tomorrow " : "")H\u{00A0}\(store.formatter.temperature(hi))  L\u{00A0}\(store.formatter.temperature(lo))"
-
+                    if let hlString = highLow?.text {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 6) {
                                 conditionLeadSingleLine
@@ -934,7 +929,7 @@ private struct ModelsHeroHeaderView: View {
                 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(heroAccessibilityLabel(summary, condition: condition, high: high, low: low, isTomorrow: isTomorrow))
+            .accessibilityLabel(heroAccessibilityLabel(summary, condition: condition, highLow: highLow?.spoken))
         }
     }
 
@@ -1105,9 +1100,7 @@ private struct ModelsHeroHeaderView: View {
     private func heroAccessibilityLabel(
         _ summary: ConsensusSummary,
         condition: String,
-        high: Double?,
-        low: Double?,
-        isTomorrow: Bool
+        highLow: String?
     ) -> String {
         var parts: [String] = []
         if let city = store.city {
@@ -1117,8 +1110,8 @@ private struct ModelsHeroHeaderView: View {
             parts.append("consensus \(store.formatter.temperature(temp.median))")
         }
         parts.append(condition)
-        if let hi = high, let lo = low, hi.isFinite, lo.isFinite {
-            parts.append("\(isTomorrow ? "tomorrow" : "today") high \(store.formatter.temperature(hi)), low \(store.formatter.temperature(lo))")
+        if let highLow {
+            parts.append(highLow)
         }
         if let temp = summary.temperature, temp.count >= 2 {
             parts.append("range \(store.formatter.temperature(temp.min)) to \(store.formatter.temperature(temp.max)) across \(temp.count) models")
