@@ -666,4 +666,32 @@ class AemetClientTest {
         assertEquals("AEMET rate limited", second.error)
         assertEquals(countAfter429, requests.size)
     }
+
+    @Test
+    fun `only a refusal of a request with the key blames the key`() = runTest {
+        val madrid = City("es:mad", "Madrid", country = "Spain", countryCode = "ES", latitude = 40.4168, longitude = -3.7038)
+        val datos = "https://opendata.aemet.es/opendata/sh/abc"
+        suspend fun errorWhen(answer: (url: String, hasKey: Boolean) -> Pair<Int, String>): String? {
+            val http = OkHttpClient.Builder().addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                val (code, body) = if (url.startsWith(AemetEndpoints.GEOLOCATION_URL)) {
+                    200 to "<html>no id</html>"
+                } else if (url == AemetEndpoints.MAESTRO_MUNICIPIOS_URL) {
+                    200 to """[{"id":"id28079","latitud_dec":"40.4165","longitud_dec":"-3.7026"}]"""
+                } else {
+                    answer(url, chain.request().header("api_key") != null)
+                }
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("-")
+                    .body(body.toResponseBody("application/json".toMediaType())).build()
+            }.build()
+            return AemetClient(httpClient = http).fetchHourlyForecast(madrid, apiKey = "k", nowMillis = 1_000_000L).error
+        }
+        val envelope = """{"estado":200,"datos":"$datos"}"""
+        assertEquals(AemetClient.INVALID_KEY_ERROR, errorWhen { _, _ -> 403 to "" })
+        assertEquals("AEMET server error (403)", errorWhen { _, hasKey -> if (hasKey) 200 to envelope else 403 to "" })
+        assertEquals(
+            "AEMET server error (401)",
+            errorWhen { _, hasKey -> 200 to if (hasKey) envelope else """{"estado":401,"descripcion":"no"}""" },
+        )
+    }
 }

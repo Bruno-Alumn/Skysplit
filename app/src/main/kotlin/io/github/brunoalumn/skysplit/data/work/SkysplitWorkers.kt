@@ -1248,7 +1248,7 @@ class SkysplitBackgroundWorker(
                         nowMillis = alertCheckNowMillis,
                         aemetApiKey = aemetApiKey,
                     )
-                    if (mergeResult.refreshedModelCount > 0) {
+                    if (mergeResult.refreshedModelCount > 0 || mergeResult.droppedModels.isNotEmpty()) {
                         store.writeForecastCache(
                             activeCity.id,
                             mergeResult.mergedForecasts.values,

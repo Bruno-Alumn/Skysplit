@@ -145,6 +145,7 @@ class AemetClient(
             )
             if (hourlyText.removePrefix("\uFEFF").trimStart().startsWith("{")) {
                 val dataEnvelope = AemetParsers.parseEnvelope(hourlyText)
+                if (dataEnvelope != null && dataEnvelope.estado in KEY_REFUSED) throw AemetDataRefusedException(dataEnvelope.estado)
                 if (dataEnvelope != null && dataEnvelope.estado != 0) {
                     throw AemetEnvelopeException(dataEnvelope.estado, dataEnvelope.descripcion)
                 }
@@ -170,6 +171,13 @@ class AemetClient(
                 points = emptyList(),
                 error = mapEnvelopeError(e.estado, e.description, cleanKey),
             )
+        } catch (e: AemetDataRefusedException) {
+            ModelForecast(
+                model = WeatherModel.AEMET,
+                fetchedAtMillis = nowMillis,
+                points = emptyList(),
+                error = "AEMET server error (${e.status})",
+            )
         } catch (_: RedirectSecurityException) {
             ModelForecast(
                 model = WeatherModel.AEMET,
@@ -182,7 +190,7 @@ class AemetClient(
                 recordRateLimit(retryAfterHeader = e.retryAfterHeader, nowMillis = nowMillis)
             }
             val message = when (e.code) {
-                401, 403 -> "Invalid AEMET API key"
+                in KEY_REFUSED -> INVALID_KEY_ERROR
                 429 -> "AEMET rate limited"
                 400, 404, 422 -> "Not available for this location"
                 else -> "AEMET server error (${e.code})"
@@ -373,7 +381,7 @@ class AemetClient(
     }
 
     private fun mapEnvelopeError(estado: Int, descripcion: String?, apiKey: String): String = when (estado) {
-        401, 403 -> "Invalid AEMET API key"
+        in KEY_REFUSED -> INVALID_KEY_ERROR
         429 -> "AEMET rate limited"
         404 -> "AEMET forecast unavailable"
         else -> SecretRedactor.sanitizeErrorMessage(
@@ -398,21 +406,29 @@ class AemetClient(
                 put("api_key", apiKey)
             }
         }
-        val response = retryPolicy.execute {
-            ValidatedHttp.getResponse(
-                client = safeHttpClient,
-                url = url,
-                allowlist = allowlist,
-                redirectAllowlist = allowlist,
-                headers = headers,
-                maxBytes = MAX_AEMET_RESPONSE_BYTES,
-                rejectCaptivePortalHtml = expectJson,
-            )
+        val response = try {
+            retryPolicy.execute {
+                ValidatedHttp.getResponse(
+                    client = safeHttpClient,
+                    url = url,
+                    allowlist = allowlist,
+                    redirectAllowlist = allowlist,
+                    headers = headers,
+                    maxBytes = MAX_AEMET_RESPONSE_BYTES,
+                    rejectCaptivePortalHtml = expectJson,
+                )
+            }
+        } catch (e: HttpStatusException) {
+            // Without a key in the request, a refusal says nothing about the key.
+            if (apiKey == null && e.code in KEY_REFUSED) throw AemetDataRefusedException(e.code)
+            throw e
         }
         return AemetParsers.decodeResponseBytes(response.bytes, response.charset)
     }
 
     companion object {
+        const val INVALID_KEY_ERROR: String = "Invalid AEMET API key"
+        private val KEY_REFUSED = setOf(401, 403)
         const val DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS: Long = 60_000L
         const val MIN_RATE_LIMIT_COOLDOWN_MILLIS: Long = 15_000L
         const val MAX_RATE_LIMIT_COOLDOWN_MILLIS: Long = 10L * 60_000L
@@ -421,6 +437,9 @@ class AemetClient(
         private const val MAX_NEGATIVE_CACHE_ENTRIES: Int = 256
     }
 }
+
+/** The temporary address of the data, which takes no key, refused the request. */
+private class AemetDataRefusedException(val status: Int) : IOException("AEMET data refused: $status")
 
 private class AemetEnvelopeException(
     val estado: Int,

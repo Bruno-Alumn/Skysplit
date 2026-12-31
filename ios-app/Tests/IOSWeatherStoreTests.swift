@@ -174,6 +174,32 @@ final class IOSWeatherStoreTests: XCTestCase {
         store.handleSceneBackground()
     }
 
+    func testReturningAsksForOneRefusedModelOnlyOnceInAWhile() async {
+        FakeServer.answer = .status(400)
+        let store = await open(age: 60, ages: [gfs: hour])
+        await finishRefresh(store)
+        XCTAssertTrue(store.hasStaleData)
+        store.handleSceneBackground()
+        store.handleSceneActive()
+        XCTAssertFalse(store.isRefreshing)
+
+        FakeServer.answer = .never
+        store.refresh(force: false)
+        store.handleSceneBackground()
+        store.handleSceneActive()
+        XCTAssertTrue(store.isRefreshing, "A cancelled refresh doesn't count")
+        store.handleSceneBackground()
+    }
+
+    func testReturningAsksAgainWhenEverythingIsOld() async {
+        let store = await open(age: hour)
+        await finishRefresh(store)
+        store.handleSceneBackground()
+        store.handleSceneActive()
+        XCTAssertTrue(store.isRefreshing)
+        store.handleSceneBackground()
+    }
+
     func testAgeStaysFromOfflineUntilNewerForecasts() async {
         let store = await open(age: ForecastCache.freshFor - 6)
         await finishRefresh(store)

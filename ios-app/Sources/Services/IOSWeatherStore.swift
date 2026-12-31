@@ -172,6 +172,8 @@ final class IOSWeatherStore: ObservableObject {
     @Published private(set) var accuracy = AccuracyReport()
     /// Whether `accuracy` is that of the city on screen.
     private var hasCityAccuracy = false
+    /// When all models were last asked.
+    private var lastAttempt = Date.distantPast
     @Published private(set) var accuracyTrend = AccuracyTrend()
     @Published var accuracyMetric: AccuracyMetric = .overall {
         didSet { refreshAccuracyTrend() }
@@ -424,10 +426,12 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     var hasStaleData: Bool {
-        statuses.values.contains {
-            if case let .loaded(_, isStale) = $0 { return isStale }
-            return false
-        }
+        !loadedTimes.stale.isEmpty
+    }
+
+    /// A model that a server refuses stays stale while the others are fresh. It isn't asked again at every return.
+    private var isStaleDataDue: Bool {
+        isShowingStaleForecasts || (hasStaleData && Date().timeIntervalSince(lastAttempt) >= Self.refreshInterval)
     }
 
     /// The time of the forecasts on screen.
@@ -713,7 +717,7 @@ final class IOSWeatherStore: ObservableObject {
         // Going to the background may have cancelled a refresh.
         let isWaiting = forecasts.isEmpty || isWaitingForModels
         let stale = isWaiting
-            || hasStaleData
+            || isStaleDataDue
             || (lastUpdated.map { Date().timeIntervalSince($0) >= Self.refreshInterval } ?? true)
         if stale && !isRefreshing && (!isOffline || isWaiting) {
             refresh(force: false)
@@ -963,6 +967,7 @@ final class IOSWeatherStore: ObservableObject {
         }
         cancelRefresh()
         isRefreshing = true
+        lastAttempt = Date()
         refreshFailed = false
         failure = nil
         slowRefreshTask = Task { [weak self] in
@@ -1067,6 +1072,7 @@ final class IOSWeatherStore: ObservableObject {
         refreshTask = nil
         slowRefreshTask?.cancel()
         slowRefreshTask = nil
+        if isRefreshing { lastAttempt = .distantPast }
         isRefreshing = false
         if pendingRebuildTask != nil {
             pendingRebuildTask?.cancel()

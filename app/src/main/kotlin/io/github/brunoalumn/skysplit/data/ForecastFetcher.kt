@@ -138,6 +138,13 @@ internal class ForecastFetcher(
                     // cached forecasts untouched and surface an actionable offline banner.
                     if (mergeResult.allFetchedFailed || !mergeResult.hasAnyValidData) {
                         recoveryGate.markFailure()
+                        if (mergeResult.droppedModels.isNotEmpty()) {
+                            val refreshedAt = memory.refreshedAtFor(city.id) ?: mergeResult.cacheTimestampMillis
+                            val remaining = mergeResult.mergedForecasts
+                            memory.updateForecasts(city.id, remaining, mergeResult.failedModels, refreshedAt)
+                            appStore.writeForecastCache(city.id, remaining.values, refreshedAt)
+                            if (isCurrent(expectedGeneration, city.id)) hooks.recompute()
+                        }
                         if (isCurrent(expectedGeneration, city.id)) {
                             uiState.update { state ->
                                 state.copy(
@@ -328,7 +335,7 @@ internal class ForecastFetcher(
 
                     val combined = mergeResult.mergedForecasts
                     // Never overwrite valid cache timestamps when toggled models fail offline.
-                    if (mergeResult.refreshedModelCount > 0) {
+                    if (mergeResult.refreshedModelCount > 0 || mergeResult.droppedModels.isNotEmpty()) {
                         appStore.writeForecastCache(city.id, combined.values, cacheTimestamp)
                         if (!isCurrent(expectedGeneration, city.id)) return@launch
                         hooks.onForecastsSaved()

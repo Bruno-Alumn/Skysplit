@@ -15,6 +15,7 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel.ECMWF
 import io.github.brunoalumn.skysplit.core.model.WeatherModel.GEM
 import io.github.brunoalumn.skysplit.core.model.WeatherModel.GFS
 import io.github.brunoalumn.skysplit.data.ForecastFetcher.Needs
+import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.CachedCityForecast
 import kotlinx.coroutines.CompletableDeferred
@@ -278,6 +279,31 @@ class ForecastFetcherTest {
         assertNull(state.value.errorMessage)
         assertEquals(listOf(ECMWF), state.value.comparisonData!!.models)
         assertFalse(state.value.isRefreshing)
+    }
+
+    @Test
+    fun `a refused key removes the forecast it brought, on screen and on disk`() {
+        val refused = mapOf(AEMET to ModelForecast(AEMET, now, emptyList(), error = AemetClient.INVALID_KEY_ERROR))
+        // The other models answer, or fail too.
+        for (others in listOf(ok(ECMWF), failed(ECMWF))) {
+            rigTest(ECMWF, AEMET) { test ->
+                key = "old"
+                refresh()
+                answerAll()
+                assertTrue(AEMET in state.value.comparisonData!!.models)
+                refresh()
+                requests.last().response.complete(others + refused)
+                answerAll()
+                assertEquals(AemetClient.INVALID_KEY_ERROR, memory.forecastsFor(madrid.id).getValue(AEMET).error)
+                assertTrue(memory.forecastsFor(madrid.id).getValue(ECMWF).points.isNotEmpty())
+                assertEquals(listOf(ECMWF), disk().forecasts.filter { it.points.isNotEmpty() }.map { it.model })
+                if (others.getValue(ECMWF).error == null) {
+                    assertEquals(listOf(ECMWF), state.value.comparisonData!!.models)
+                } else {
+                    assertEquals(1, recomputed)
+                }
+            }
+        }
     }
 
     @Test

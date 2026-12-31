@@ -681,6 +681,8 @@ internal data class SwrMergeResult(
     val refreshedModelCount: Int,
     val failedModels: Map<WeatherModel, String>,
     val preservedStaleModels: Set<WeatherModel>,
+    /** Forecasts removed because their key was refused. */
+    val droppedModels: Set<WeatherModel>,
     val cacheTimestampMillis: Long,
     val hasAnyValidData: Boolean,
     val allFetchedFailed: Boolean,
@@ -701,6 +703,7 @@ internal object ForecastSwrMerger {
         var refreshedCount = 0
         val failedModels = LinkedHashMap<WeatherModel, String>()
         val preservedStale = LinkedHashSet<WeatherModel>()
+        val dropped = LinkedHashSet<WeatherModel>()
 
         for ((model, rawForecast) in fetched) {
             val forecast = sanitizeForecast(rawForecast, knownSecrets)
@@ -718,10 +721,12 @@ internal object ForecastSwrMerger {
             } else {
                 val safeError = forecast.error ?: "No forecast data"
                 failedModels[model] = safeError
-                if (hasValidExisting) {
+                val isKeyRefused = forecast.error == AemetClient.INVALID_KEY_ERROR
+                if (hasValidExisting && !isKeyRefused) {
                     // Never clobber richer valid cached data with degraded empty/failed responses.
                     preservedStale.add(model)
                 } else {
+                    if (hasValidExisting) dropped.add(model)
                     merged[model] = forecast.copy(error = safeError)
                 }
             }
@@ -745,6 +750,7 @@ internal object ForecastSwrMerger {
             refreshedModelCount = refreshedCount,
             failedModels = failedModels,
             preservedStaleModels = preservedStale,
+            droppedModels = dropped,
             cacheTimestampMillis = cacheTimestampMillis,
             hasAnyValidData = hasAnyValid,
             allFetchedFailed = allFetchedFailed,
@@ -1514,7 +1520,7 @@ class SkysplitViewModel(
                         model = WeatherModel.AEMET,
                         fetchedAtMillis = System.currentTimeMillis(),
                         points = emptyList(),
-                        error = "Invalid AEMET API key",
+                        error = AemetClient.INVALID_KEY_ERROR,
                     )
                     state.copy(
                         syncState = state.syncState.copy(
