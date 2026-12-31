@@ -88,6 +88,7 @@ class ForecastFetcherTest {
         val requests = ArrayList<Request>()
         var key = ""
         var recomputed = 0
+        var saved = 0
         var whileComputing: () -> Unit = {}
         var generation = guard.advance(madrid.id)
 
@@ -128,7 +129,7 @@ class ForecastFetcherTest {
                 override fun recompute() { recomputed++ }
                 override fun knownSecrets() = emptyList<String>()
                 override fun deletedCityIds() = emptySet<String>()
-                override fun onForecastsSaved() = Unit
+                override fun onForecastsSaved() { saved++ }
                 override fun onRefreshWritten(cityId: String, nowMillis: Long) = Unit
                 override fun onAccuracyCaptured() = Unit
             },
@@ -292,8 +293,10 @@ class ForecastFetcherTest {
                 answerAll()
                 assertTrue(AEMET in state.value.comparisonData!!.models)
                 refresh()
+                val savedBefore = saved
                 requests.last().response.complete(others + refused)
                 answerAll()
+                assertEquals(savedBefore + 1, saved) // tells the widget
                 assertEquals(AemetClient.INVALID_KEY_ERROR, memory.forecastsFor(madrid.id).getValue(AEMET).error)
                 assertTrue(memory.forecastsFor(madrid.id).getValue(ECMWF).points.isNotEmpty())
                 assertEquals(listOf(ECMWF), disk().forecasts.filter { it.points.isNotEmpty() }.map { it.model })
@@ -304,6 +307,25 @@ class ForecastFetcherTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `a refusal of the old key leaves the forecast of the new one`() = rigTest(ECMWF, AEMET) { test ->
+        val refused = mapOf(AEMET to ModelForecast(AEMET, now, emptyList(), error = AemetClient.INVALID_KEY_ERROR))
+        key = "old"
+        refresh()
+        test.advanceUntilIdle()
+        key = "new"
+        enable(AEMET)
+        test.advanceUntilIdle()
+        requests[1].response.complete(ok(AEMET))
+        test.advanceUntilIdle()
+        requests[0].response.complete(ok(ECMWF) + refused)
+        answerAll()
+        assertNull(memory.forecastsFor(madrid.id).getValue(AEMET).error)
+        assertEquals(setOf(ECMWF, AEMET), state.value.comparisonData!!.models.toSet())
+        assertEquals(setOf(ECMWF, AEMET), disk().forecasts.filter { it.points.isNotEmpty() }.map { it.model }.toSet())
+        assertTrue(memory.failuresFor(madrid.id).isEmpty())
     }
 
     @Test

@@ -12,6 +12,7 @@ import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.CachedCityForecast
 import kotlinx.coroutines.CancellationException
@@ -85,13 +86,6 @@ internal class ForecastFetcher(
             uiState.value.activeCity?.id == cityId &&
             cityId !in hooks.deletedCityIds()
 
-    /** Drops an AEMET answer when its key was removed during the request. */
-    private fun withoutRemovedAemet(
-        response: Map<WeatherModel, ModelForecast>,
-        requestKey: String,
-    ): Map<WeatherModel, ModelForecast> =
-        if (requestKey.isNotEmpty() && aemetApiKey().isEmpty()) response - WeatherModel.AEMET else response
-
     fun eligibleMissingModels(city: City, enabled: Set<WeatherModel>): Set<WeatherModel> {
         return memory.modelsWithoutForecast(city.id, enabled)
             .filterTo(LinkedHashSet()) { canFetch(it, city, aemetApiKey()) }
@@ -122,7 +116,7 @@ internal class ForecastFetcher(
                     return@launch
                 }
 
-                val fetched = withoutRemovedAemet(response, requestKey)
+                val fetched = withoutOutdatedAemet(response, requestKey, aemetApiKey())
                 memory.mergeLock.withLock {
                     // Merge against the latest city-scoped baseline so concurrent completions never clobber newer data.
                     val latestBaseline = memory.forecastsFor(city.id)
@@ -143,7 +137,10 @@ internal class ForecastFetcher(
                             val remaining = mergeResult.mergedForecasts
                             memory.updateForecasts(city.id, remaining, mergeResult.failedModels, refreshedAt)
                             appStore.writeForecastCache(city.id, remaining.values, refreshedAt)
-                            if (isCurrent(expectedGeneration, city.id)) hooks.recompute()
+                            if (isCurrent(expectedGeneration, city.id)) {
+                                hooks.onForecastsSaved()
+                                hooks.recompute()
+                            }
                         }
                         if (isCurrent(expectedGeneration, city.id)) {
                             uiState.update { state ->
@@ -296,7 +293,7 @@ internal class ForecastFetcher(
                 val nowMillis = System.currentTimeMillis()
                 val requestKey = aemetApiKey()
                 val response = fetchForecasts(city, targets, nowMillis, requestKey)
-                val fetched = withoutRemovedAemet(response, requestKey)
+                val fetched = withoutOutdatedAemet(response, requestKey, aemetApiKey())
                 if (!isCurrent(expectedGeneration, city.id)) {
                     return@launch
                 }
@@ -439,6 +436,17 @@ internal class ForecastFetcher(
     }
 
     companion object {
+        /** Drops an AEMET answer when its key was removed during the request, or a refusal of a key changed since. */
+        fun withoutOutdatedAemet(
+            response: Map<WeatherModel, ModelForecast>,
+            requestKey: String,
+            currentKey: String,
+        ): Map<WeatherModel, ModelForecast> {
+            val refused = response[WeatherModel.AEMET]?.error == AemetClient.INVALID_KEY_ERROR
+            val outdated = requestKey != currentKey && (currentKey.isEmpty() || refused)
+            return if (outdated) response - WeatherModel.AEMET else response
+        }
+
         /** AEMET only covers Spain and needs a key. */
         private fun canFetch(model: WeatherModel, city: City, aemetApiKey: String): Boolean =
             model != WeatherModel.AEMET || (aemetApiKey.isNotEmpty() && AemetCoverage.isInSpain(city))

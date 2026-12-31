@@ -43,6 +43,7 @@ import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
+import io.github.brunoalumn.skysplit.data.ForecastFetcher
 import io.github.brunoalumn.skysplit.data.ForecastSwrMerger
 import io.github.brunoalumn.skysplit.data.SwrMergeResult
 import io.github.brunoalumn.skysplit.data.network.AemetClient
@@ -1244,18 +1245,21 @@ class SkysplitBackgroundWorker(
                     )
                     val mergeResult = SkysplitBackgroundPolicy.mergeBackgroundFetch(
                         baseline = baselineMap,
-                        fetched = fetched,
+                        fetched = ForecastFetcher.withoutOutdatedAemet(
+                            response = fetched,
+                            requestKey = aemetApiKey,
+                            currentKey = store.readSyncSecrets().aemetApiKey,
+                        ),
                         nowMillis = alertCheckNowMillis,
                         aemetApiKey = aemetApiKey,
                     )
                     if (mergeResult.refreshedModelCount > 0 || mergeResult.droppedModels.isNotEmpty()) {
-                        store.writeForecastCache(
-                            activeCity.id,
-                            mergeResult.mergedForecasts.values,
-                            mergeResult.cacheTimestampMillis,
-                        )
+                        // Dropping a refused model does not make the others newer.
+                        val refreshedAt = baseline?.fetchedAtMillis.takeIf { mergeResult.refreshedModelCount == 0 }
+                            ?: mergeResult.cacheTimestampMillis
+                        store.writeForecastCache(activeCity.id, mergeResult.mergedForecasts.values, refreshedAt)
                         updatedForecastCache = true
-                        refreshedAtMillis = mergeResult.cacheTimestampMillis
+                        refreshedAtMillis = refreshedAt
                     }
                     mergeResult.mergedForecasts
                 }
