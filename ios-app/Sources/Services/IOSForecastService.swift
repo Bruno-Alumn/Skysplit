@@ -11,6 +11,9 @@ enum FetchFailure: Error, Equatable, Sendable {
     case notAvailable
     case invalidKey
 
+    /// Asking again won't help.
+    var isFinal: Bool { self == .notAvailable || self == .invalidKey }
+
     var message: String {
         switch self {
         case .offline: return "Can't reach the server. Check your connection."
@@ -66,7 +69,7 @@ private actor IOSHostRateLimiter {
 /// Fetches all 7 weather models (Open-Meteo, MET Norway, and AEMET in Spain), Air Quality,
 /// official severe weather warnings, geocoding, and past-hour observations using shared Core parsers.
 final class IOSForecastService: Sendable {
-    static let staleFor: TimeInterval = 6 * 3600
+    static let staleFor = RefreshRules.usableFor
     static let forcedRefreshMinAge: TimeInterval = 60
     static let maxResponseBytes = 4 * 1024 * 1024
     static let maxAEMETMaestroBytes = 8 * 1024 * 1024

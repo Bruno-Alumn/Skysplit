@@ -75,6 +75,16 @@ struct ModelsView: View {
                     }
 
                     if let summary = store.summary, let chartComparison = store.activeChartComparison {
+                        if let staleSince = store.staleSince {
+                            // The toolbar already says when the phone is offline.
+                            Text("\(store.isOffline ? "" : "Couldn't refresh · ")Updated \(store.localTimeLabels.time(staleSince))")
+                                .font(.subheadline)
+                                .monospacedDigit()
+                                .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+
                         if !store.advisories.isEmpty {
                             SevereAdvisoryBanner(
                                 advisories: store.advisories,

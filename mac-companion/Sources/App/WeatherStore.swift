@@ -1713,7 +1713,8 @@ final class WeatherStore: ObservableObject {
                 guard let self, !Task.isCancelled,
                       self.cityGeneration == cGen,
                       self.refreshGeneration == rGen,
-                      self.city?.id == city.id else { return }
+                      self.city?.id == city.id,
+                      RefreshRules.accepts(model, requestKey: key, currentKey: self.aemetAPIKey) else { return }
                 self.apply(outcome, to: model)
             }
             guard !Task.isCancelled,
@@ -1820,10 +1821,8 @@ final class WeatherStore: ObservableObject {
             statuses[model.id] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
         case let .failed(failure):
             // Preserve valid in-memory offline fallback when network transiently fails.
-            if failure != .notAvailable && failure != .invalidKey,
-               let existing = forecasts[model.id],
-               let age = Optional(Date().timeIntervalSince(existing.fetchedAt)),
-               age >= 0 && age < ForecastService.staleFor {
+            let existing = forecasts[model.id]
+            if let existing, RefreshRules.keeps(existing, afterFinalFailure: failure.isFinal, now: Date()) {
                 statuses[model.id] = .loaded(fetchedAt: existing.fetchedAt, isStale: true)
             } else {
                 forecasts[model.id] = nil
@@ -1843,7 +1842,7 @@ final class WeatherStore: ObservableObject {
             return nil
         }
         failedAttempts = fresh.isEmpty ? failedAttempts + 1 : 0
-        if let latest = fresh.max() ?? anyLoaded.max() {
+        if let latest = RefreshRules.updatedAt(fresh: fresh, stale: anyLoaded) {
             lastUpdated = latest
         } else if forecasts.isEmpty {
             lastUpdated = nil

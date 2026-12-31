@@ -222,6 +222,7 @@ struct SkysplitIOSApp: App {
             demoNoAEMETKey: demoNoAEMETKey,
             demoAccuracyScrubIndex: demoAccuracyScrubIndex,
             demoOffline: demoOffline,
+            demoStale: args.contains("-demo-stale"),
             demoAccuracyEmpty: demoAccuracyEmpty,
             demoExpandDayIndex: demoExpandDayIndex,
             demoScrubHour: demoScrubHour,

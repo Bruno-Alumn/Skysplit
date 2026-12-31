@@ -14,7 +14,9 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel.AEMET
 import io.github.brunoalumn.skysplit.core.model.WeatherModel.ECMWF
 import io.github.brunoalumn.skysplit.core.model.WeatherModel.GEM
 import io.github.brunoalumn.skysplit.core.model.WeatherModel.GFS
+import io.github.brunoalumn.skysplit.data.ForecastFetcher.Needs
 import io.github.brunoalumn.skysplit.data.store.AppStore
+import io.github.brunoalumn.skysplit.data.store.CachedCityForecast
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -135,6 +137,8 @@ class ForecastFetcherTest {
 
         fun refresh() = main.run { fetcher.refresh(madrid, generation) }
 
+        fun open(needs: Needs) = main.run { fetcher.open(madrid, needs, generation) }
+
         fun removeAemetKey() {
             key = ""
             main.run { scope.launch { fetcher.removeAemet(madrid) } }
@@ -235,14 +239,45 @@ class ForecastFetcherTest {
     }
 
     @Test
-    fun `a recent cache without one of the models that can be fetched is not complete`() {
+    fun `opening a city fetches everything, only what its cache lacks, or nothing`() {
         val lisbon = City("lisbon", "Lisbon", countryCode = "PT", latitude = 38.72, longitude = -9.14)
-        fun lacks(city: City, cached: Set<WeatherModel>, key: String = "") =
-            ForecastFetcher.lacksModels(city, setOf(ECMWF, AEMET), cached, key)
-        assertTrue(lacks(madrid, setOf(GEM)))
-        assertFalse(lacks(madrid, setOf(ECMWF)))
-        assertTrue(lacks(madrid, setOf(ECMWF), key = "key"))
-        assertFalse(lacks(lisbon, setOf(ECMWF), key = "key"))
+        val enabled = setOf(ECMWF, GFS, AEMET)
+        fun needs(forecasts: Map<WeatherModel, ModelForecast>?, city: City = madrid, age: Long = 0L, key: String = "") =
+            ForecastFetcher.needs(
+                city, enabled, forecasts?.let { CachedCityForecast(city.id, now - age, it.values.toList()) }, now, key,
+            )
+        assertEquals(Needs.ALL, needs(null))
+        assertEquals(Needs.ALL, needs(ok(ECMWF, GFS), age = HOUR))
+        assertEquals(Needs.ALL, needs(ok(GEM))) // nothing to show
+        assertEquals(Needs.ALL, needs(failed(ECMWF, GFS)))
+        assertEquals(Needs.MISSING, needs(ok(ECMWF)))
+        assertEquals(Needs.NOTHING, needs(ok(ECMWF, GFS)))
+        assertEquals(Needs.NOTHING, needs(ok(ECMWF) + failed(GFS))) // not retried at every launch
+        assertEquals(Needs.MISSING, needs(ok(ECMWF, GFS), key = "key"))
+        assertEquals(Needs.NOTHING, needs(ok(ECMWF, GFS), city = lisbon, key = "key"))
+    }
+
+    @Test
+    fun `a failed model stays in the cache with its error, and is not asked for again`() = rigTest(ECMWF, GFS) { test ->
+        refresh()
+        test.advanceUntilIdle()
+        requests[0].response.complete(ok(ECMWF) + failed(GFS))
+        answerAll()
+        assertEquals(Needs.NOTHING, ForecastFetcher.needs(madrid, setOf(ECMWF, GFS), disk(), now, ""))
+    }
+
+    @Test
+    fun `failing to complete a recent cache keeps it without a failure notice`() = rigTest(ECMWF, GFS) { test ->
+        memory.setCitySnapshot(madrid.id, ok(ECMWF), emptyMap(), AccuracyHistoryFile(cityId = madrid.id), null, now)
+        state.update { it.copy(comparisonData = ConsensusEngine.compute(madrid, ok(ECMWF), setOf(ECMWF, GFS))) }
+        open(Needs.MISSING)
+        test.advanceUntilIdle()
+        assertEquals(listOf(setOf(GFS)), requests.map { it.models })
+        requests[0].response.complete(failed(GFS))
+        answerAll()
+        assertNull(state.value.errorMessage)
+        assertEquals(listOf(ECMWF), state.value.comparisonData!!.models)
+        assertFalse(state.value.isRefreshing)
     }
 
     @Test

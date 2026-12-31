@@ -582,6 +582,29 @@ enum RunTests {
     // MARK: ConsensusEngine
 
     static func consensusTests() {
+        test("refresh rules: what a failure keeps, whose answer counts, and the time shown") {
+            let now = Date(timeIntervalSince1970: 1_780_000_000)
+            func forecast(age: TimeInterval) -> ModelForecast {
+                ModelForecast(modelID: "ecmwf", fetchedAt: now.addingTimeInterval(-age), points: [])
+            }
+            expect(RefreshRules.keeps(forecast(age: 3600), afterFinalFailure: false, now: now))
+            expect(!RefreshRules.keeps(forecast(age: 3600), afterFinalFailure: true, now: now))
+            expect(!RefreshRules.keeps(forecast(age: 6 * 3600), afterFinalFailure: false, now: now))
+            expect(!RefreshRules.keeps(forecast(age: -60), afterFinalFailure: false, now: now))
+            expect(!RefreshRules.keeps(nil, afterFinalFailure: false, now: now))
+
+            let global = WeatherModel.globalModels[0]
+            expect(RefreshRules.accepts(global, requestKey: "old", currentKey: "new"))
+            expect(RefreshRules.accepts(.aemet, requestKey: "key", currentKey: "key"))
+            expect(!RefreshRules.accepts(.aemet, requestKey: "old", currentKey: "new"))
+            expect(!RefreshRules.accepts(.aemet, requestKey: "key", currentKey: ""))
+
+            let old = now.addingTimeInterval(-3 * 3600)
+            expectEqual(RefreshRules.updatedAt(fresh: [], stale: [old, old.addingTimeInterval(-60)]), old)
+            expectEqual(RefreshRules.updatedAt(fresh: [now], stale: [old]), now)
+            expect(RefreshRules.updatedAt(fresh: [], stale: []) == nil)
+        }
+
         test("median of an odd number of models is the middle one") {
             expectEqual(ConsensusEngine.median([3, 1, 2]), 2)
             expectEqual(ConsensusEngine.median([18.4]), 18.4)

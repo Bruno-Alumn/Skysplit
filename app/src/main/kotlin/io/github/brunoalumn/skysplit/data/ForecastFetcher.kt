@@ -13,6 +13,7 @@ import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.data.store.AppStore
+import io.github.brunoalumn.skysplit.data.store.CachedCityForecast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -94,6 +95,12 @@ internal class ForecastFetcher(
     fun eligibleMissingModels(city: City, enabled: Set<WeatherModel>): Set<WeatherModel> {
         return memory.modelsWithoutForecast(city.id, enabled)
             .filterTo(LinkedHashSet()) { canFetch(it, city, aemetApiKey()) }
+    }
+
+    fun open(city: City, needs: Needs, expectedGeneration: Long) = when (needs) {
+        Needs.NOTHING -> Unit
+        Needs.MISSING -> fetchMissing(city, emptySet(), expectedGeneration)
+        Needs.ALL -> refresh(city, expectedGeneration)
     }
 
     fun refresh(city: City, expectedGeneration: Long) {
@@ -429,8 +436,24 @@ internal class ForecastFetcher(
         private fun canFetch(model: WeatherModel, city: City, aemetApiKey: String): Boolean =
             model != WeatherModel.AEMET || (aemetApiKey.isNotEmpty() && AemetCoverage.isInSpain(city))
 
-        /** A cache can be recent and still lack models, if the app closed after one of two overlapping fetches. */
-        fun lacksModels(city: City, enabled: Set<WeatherModel>, cached: Set<WeatherModel>, aemetApiKey: String): Boolean =
-            (enabled - cached).any { canFetch(it, city, aemetApiKey) }
+        /**
+         * What a city needs when it is opened. A recent cache can still lack models, if the app closed after one of
+         * two overlapping fetches; the others in it are current, so only those are fetched.
+         */
+        fun needs(
+            city: City,
+            enabled: Set<WeatherModel>,
+            cached: CachedCityForecast?,
+            nowMillis: Long,
+            aemetApiKey: String,
+        ): Needs {
+            val usable = cached?.forecasts.orEmpty().any { it.model in enabled && it.error == null && it.points.isNotEmpty() }
+            if (cached == null || !usable || nowMillis - cached.fetchedAtMillis > AppStore.FRESH_CACHE_AGE_MILLIS) return Needs.ALL
+            // A model that failed is in the cache too, with its error. Counting it here would retry it at every launch.
+            val lacking = enabled - cached.forecasts.map { it.model }.toSet()
+            return if (lacking.any { canFetch(it, city, aemetApiKey) }) Needs.MISSING else Needs.NOTHING
+        }
     }
+
+    enum class Needs { NOTHING, MISSING, ALL }
 }

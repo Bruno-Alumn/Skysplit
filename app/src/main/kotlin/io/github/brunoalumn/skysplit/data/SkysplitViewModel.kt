@@ -1022,10 +1022,9 @@ class SkysplitViewModel(
                 Triple(summary, comparison, glance)
             }
 
-            val cacheAge = cachedForecast?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
-            val willRefreshImmediately = cachedForecast == null ||
-                cacheAge > AppStore.FRESH_CACHE_AGE_MILLIS ||
-                ForecastFetcher.lacksModels(initialCity, persisted.settings.enabledModels, cachedMap.keys, cachedAemetApiKey)
+            val needs = ForecastFetcher.needs(
+                initialCity, persisted.settings.enabledModels, cachedForecast, nowMillis, cachedAemetApiKey,
+            )
 
             val currentWind = initialComparison?.current?.windSpeedMs?.median
             val currentWindDir = initialComparison?.current?.windDirectionDeg
@@ -1040,7 +1039,7 @@ class SkysplitViewModel(
                     isUsingCurrentLocation = persisted.isUsingCurrentLocation && initialCity.isCurrentLocation,
                     settings = persisted.settings,
                     comparisonData = initialComparison,
-                    isRefreshing = initialComparison == null && willRefreshImmediately,
+                    isRefreshing = initialComparison == null && needs != ForecastFetcher.Needs.NOTHING,
                     airQuality = cachedAirQuality,
                     officialWarnings = cachedWarnings?.warnings.orEmpty(),
                     accuracySummary = initialAccuracySummary,
@@ -1060,9 +1059,7 @@ class SkysplitViewModel(
 
             // Only refresh over the network if disk cache is missing or stale (> 15 min old),
             // or if it lacks an enabled model.
-            if (willRefreshImmediately) {
-                forecastFetcher.refresh(city = initialCity, expectedGeneration = initialGen)
-            }
+            forecastFetcher.open(initialCity, needs, initialGen)
             if (persisted.settings.showAirQuality) {
                 val aqAge = cachedAirQuality?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
                 if (cachedAirQuality == null || aqAge > AppStore.AIR_QUALITY_FRESH_AGE_MILLIS) {
@@ -3133,9 +3130,7 @@ class SkysplitViewModel(
         }
         if (!isCurrentCityGeneration(expectedGeneration, city.id)) return
 
-        val age = cached?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
-        val willRefresh = cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS ||
-            ForecastFetcher.lacksModels(city, settings.enabledModels, cachedMap.keys, cachedAemetApiKey)
+        val needs = ForecastFetcher.needs(city, settings.enabledModels, cached, nowMillis, cachedAemetApiKey)
 
         cityMemory.setCitySnapshot(
             cityId = city.id,
@@ -3161,7 +3156,7 @@ class SkysplitViewModel(
             state.copy(
                 comparisonData = comparison,
                 // Prevent 1-frame flash of ModelsEmptyState when switching to an uncached city.
-                isRefreshing = comparison == null && willRefresh,
+                isRefreshing = comparison == null && needs != ForecastFetcher.Needs.NOTHING,
                 airQuality = cachedAirQuality,
                 officialWarnings = cachedWarnings?.warnings.orEmpty(),
                 accuracySummary = summary,
@@ -3177,9 +3172,7 @@ class SkysplitViewModel(
             )
         }
 
-        if (willRefresh) {
-            forecastFetcher.refresh(city = city, expectedGeneration = expectedGeneration)
-        }
+        forecastFetcher.open(city, needs, expectedGeneration)
         if (settings.showAirQuality) {
             val aqAge = cachedAirQuality?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
             if (cachedAirQuality == null || aqAge > AppStore.AIR_QUALITY_FRESH_AGE_MILLIS) {

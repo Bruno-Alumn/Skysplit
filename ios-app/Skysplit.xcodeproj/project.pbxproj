@@ -44,6 +44,7 @@
 		9D954E434AC02DD3D1F86F52 /* RadarMap.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C57E7E2AFA25749EDA3582C /* RadarMap.swift */; };
 		9EA044647E346FCEA1D5914D /* RadarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85030645AF9B4CA6CA6B28B2 /* RadarView.swift */; };
 		9FD95C37A1394E6BCCB3B8DF /* RainTimeline.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48172F27EFAC508790490A14 /* RainTimeline.swift */; };
+		9FD95C37A1394E6BCCB3B8E0 /* RefreshRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = 48172F27EFAC508790490A15 /* RefreshRules.swift */; };
 		A1933C2B23381748BF0EE90B /* IOSTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B68DE76A1FF1BC8179C05263 /* IOSTheme.swift */; };
 		AF249D3C13AE3C8B160F97F1 /* CurrentLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F542C49EC8469B5C0DB815DA /* CurrentLocation.swift */; };
 		B100D7DD06AD017107D24606 /* UpdateRules.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA45B99FA546E7A6F98A1EA8 /* UpdateRules.swift */; };
@@ -89,6 +90,7 @@
 		35896AD55F3609B6BC71831F /* AccuracyView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccuracyView.swift; sourceTree = "<group>"; };
 		4719E874E3E3CE9544C1DFED /* AEMET.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AEMET.swift; sourceTree = "<group>"; };
 		48172F27EFAC508790490A14 /* RainTimeline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RainTimeline.swift; sourceTree = "<group>"; };
+		48172F27EFAC508790490A15 /* RefreshRules.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RefreshRules.swift; sourceTree = "<group>"; };
 		4B499F8F867FEDEBCF1AF6AC /* WeatherModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeatherModel.swift; sourceTree = "<group>"; };
 		4DA7D5F661C10918A2FF9CBC /* ForecastAligner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastAligner.swift; sourceTree = "<group>"; };
 		52BF2A4250FDB052344D5295 /* ForecastCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForecastCache.swift; sourceTree = "<group>"; };
@@ -210,6 +212,7 @@
 				165093CAD274BFCE797751AD /* Preferences.swift */,
 				0C57E7E2AFA25749EDA3582C /* RadarMap.swift */,
 				48172F27EFAC508790490A14 /* RainTimeline.swift */,
+				48172F27EFAC508790490A15 /* RefreshRules.swift */,
 				DA9D589BD0C045CC40D84546 /* ReleaseCheck.swift */,
 				EEADAA025ECF7176F2313564 /* SevereWeather.swift */,
 				6A858EB0BDAA38E4DEF93C57 /* ShareCardData.swift */,
@@ -391,6 +394,7 @@
 				9D954E434AC02DD3D1F86F52 /* RadarMap.swift in Sources */,
 				9EA044647E346FCEA1D5914D /* RadarView.swift in Sources */,
 				9FD95C37A1394E6BCCB3B8DF /* RainTimeline.swift in Sources */,
+				9FD95C37A1394E6BCCB3B8E0 /* RefreshRules.swift in Sources */,
 				704A52FBDB7E534C4DD02853 /* ReleaseCheck.swift in Sources */,
 				F9C88E8FDC578F6E6361F701 /* RootView.swift in Sources */,
 				7D7047D9AF207DA09C2377ED /* SettingsSyncSheet.swift in Sources */,

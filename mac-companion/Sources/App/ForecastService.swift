@@ -11,6 +11,9 @@ enum FetchFailure: Error, Equatable, Sendable {
     case notAvailable
     case invalidKey
 
+    /// Asking again won't help.
+    var isFinal: Bool { self == .notAvailable || self == .invalidKey }
+
     var message: String {
         switch self {
         case .offline: return "Can't reach the server. Check your connection."
@@ -71,7 +74,7 @@ private actor HostRateLimiter {
 /// Talks to Open-Meteo, MET Norway, and AEMET. Each model has its own request, so that one failing leaves the others alone.
 final class ForecastService: Sendable {
     /// When the network is down, an old forecast is better than none. Up to a point.
-    static let staleFor: TimeInterval = 6 * 3600
+    static let staleFor = RefreshRules.usableFor
     /// Clicking Refresh over and over doesn't hammer the servers.
     static let forcedRefreshMinAge: TimeInterval = 60
     /// Bounds response payloads so malformed or hostile endpoints cannot exhaust RAM.
