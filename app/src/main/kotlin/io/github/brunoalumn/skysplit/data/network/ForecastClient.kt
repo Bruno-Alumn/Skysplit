@@ -381,7 +381,14 @@ class ForecastClient(
             if (e.code == 429 || e.code == 503) {
                 val defaultMillis =
                     if (e.code == 429) DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS else DEFAULT_RADAR_BUSY_COOLDOWN_MILLIS
-                recordRateLimit(host, e.retryAfterHeader, nowMillis, defaultMillis, MAX_RADAR_COOLDOWN_MILLIS)
+                recordRateLimit(
+                    host = host,
+                    retryAfterHeader = e.retryAfterHeader,
+                    nowMillis = nowMillis,
+                    defaultMillis = defaultMillis,
+                    minMillis = MIN_RADAR_COOLDOWN_MILLIS,
+                    maxMillis = MAX_RADAR_COOLDOWN_MILLIS,
+                )
             }
             throw e
         }
@@ -516,13 +523,14 @@ class ForecastClient(
         retryAfterHeader: String?,
         nowMillis: Long,
         defaultMillis: Long = DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS,
+        minMillis: Long = MIN_RATE_LIMIT_COOLDOWN_MILLIS,
         maxMillis: Long = MAX_RATE_LIMIT_COOLDOWN_MILLIS,
     ) {
         val clamped = RetryAfterParser.resolveCooldownMillis(
             header = retryAfterHeader,
             nowMillis = nowMillis,
             defaultMillis = defaultMillis,
-            minMillis = MIN_RATE_LIMIT_COOLDOWN_MILLIS,
+            minMillis = minMillis,
             maxMillis = maxMillis,
         )
         val until = nowMillis + clamped
@@ -539,6 +547,7 @@ class ForecastClient(
         internal const val MIN_RATE_LIMIT_COOLDOWN_MILLIS: Long = 15_000L
         internal const val MAX_RATE_LIMIT_COOLDOWN_MILLIS: Long = 10L * 60_000L
         internal const val DEFAULT_RADAR_BUSY_COOLDOWN_MILLIS: Long = 30_000L
+        internal const val MIN_RADAR_COOLDOWN_MILLIS: Long = 10_000L
         internal const val MAX_RADAR_COOLDOWN_MILLIS: Long = 60L * 60_000L
 
         internal fun isValidCoordinate(latitude: Double, longitude: Double): Boolean =

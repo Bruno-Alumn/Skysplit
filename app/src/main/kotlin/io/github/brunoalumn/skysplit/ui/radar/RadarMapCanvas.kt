@@ -64,6 +64,9 @@ import kotlin.math.floor
 import kotlin.math.ln
 import kotlin.math.sin
 
+/** How long playback keeps the previous rain while an image is read from the disk. */
+private const val MAX_RAIN_HOLD_MILLIS = 1_500L
+
 /**
  * Full-bleed Web Mercator slippy-map canvas displaying OSM base tiles (with true-dark color matrix
  * inversion/desaturation in dark mode), RainViewer precipitation tiles, and a high-contrast marker.
@@ -78,6 +81,7 @@ internal fun RadarMapCanvas(
     radarState: RadarState,
     useImperialDistance: Boolean,
     getCachedTile: (String) -> Bitmap?,
+    isTileSettled: (String) -> Boolean,
     onRequestTiles: (visibleUrls: List<String>, prefetchUrls: List<String>, awaitedUrls: List<String>) -> Unit,
     onTransform: (newCenter: GeoPoint, newZoom: Float) -> Unit,
     onDoubleTapZoom: (focalOffsetFromCenterPxX: Float, focalOffsetFromCenterPxY: Float) -> Unit,
@@ -164,6 +168,7 @@ internal fun RadarMapCanvas(
     val latestOnTransform by rememberUpdatedState(onTransform)
     val latestOnDoubleTapZoom by rememberUpdatedState(onDoubleTapZoom)
     val latestGetCachedTile by rememberUpdatedState(getCachedTile)
+    val latestIsTileSettled by rememberUpdatedState(isTileSettled)
     val latestOnRequestTiles by rememberUpdatedState(onRequestTiles)
     val latestOnBaseTilesReady by rememberUpdatedState(onBaseTilesReady)
     val latestOnNextFrameTiles by rememberUpdatedState(onNextFrameTiles)
@@ -258,6 +263,14 @@ internal fun RadarMapCanvas(
     val latestRadarFrames by rememberUpdatedState(radarState.frames)
     val latestRadarHost by rememberUpdatedState(radarState.host)
     val latestRadarTileSet by rememberUpdatedState(radarTileSet)
+    val latestIsPlaying by rememberUpdatedState(radarState.isPlaying)
+
+    // Also images that left the memory, but were drawn just now.
+    fun hasImages(frame: RadarFrame?): Boolean = frame != null && latestRadarHost.isNotBlank() &&
+        latestRadarTileSet.visible.any { tile ->
+            val url = RadarMath.rainViewerTileUrl(latestRadarHost, frame.path, tile.coord)
+            latestGetCachedTile(url) != null || imageBitmapCache.containsKey(url)
+        }
 
     LaunchedEffect(activeFrame?.path, isLifecycleResumed) {
         val nextPath = activeFrame?.path
@@ -269,17 +282,18 @@ internal fun RadarMapCanvas(
         }
         if (nextPath != null && lastFramePath != null && nextPath != lastFramePath) {
             val candidatePrev = latestRadarFrames.firstOrNull { it.path == lastFramePath }
-            val candidateHasCachedTile = candidatePrev != null && latestRadarHost.isNotBlank() &&
-                latestRadarTileSet.visible.any { tile ->
-                    val url = RadarMath.rainViewerTileUrl(latestRadarHost, candidatePrev.path, tile.coord)
-                    latestGetCachedTile(url) != null
-                }
-            if (candidateHasCachedTile || previousFrame == null) {
+            if (hasImages(candidatePrev) || previousFrame == null) {
                 previousFrame = candidatePrev
             }
             lastFramePath = nextPath
             val durationMs = if (latestPlaybackSpeed >= 2) 110 else 185
             crossfadeAnim.snapTo(0f)
+            // An image that left the memory comes back from the disk: the previous rain stays until then,
+            // but not over an image that failed.
+            if (latestIsPlaying && latestRadarHost.isNotBlank()) {
+                val urls = latestRadarTileSet.visible.map { RadarMath.rainViewerTileUrl(latestRadarHost, nextPath, it.coord) }
+                RadarMath.awaitTiles(urls, MAX_RAIN_HOLD_MILLIS) { latestIsTileSettled(it) }
+            }
             crossfadeAnim.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = durationMs, easing = LinearOutSlowInEasing),
@@ -318,7 +332,13 @@ internal fun RadarMapCanvas(
         }
     }
 
-    val outgoingFrame = previousFrame?.takeIf { activeFrame != null && it.path != activeFrame.path }
+    // The effect above comes a moment after the new image: until then the last one is still on screen.
+    val isFrameSwapPending = activeFrame != null && lastFramePath != null && lastFramePath != activeFrame.path
+    val outgoingFrame = remember(previousFrame, lastFramePath, radarState.frames, activeFrame) {
+        val lastFrame = radarState.frames.firstOrNull { isFrameSwapPending && it.path == lastFramePath }
+        (lastFrame?.takeIf(::hasImages) ?: previousFrame ?: lastFrame)
+            ?.takeIf { activeFrame != null && it.path != activeFrame.path }
+    }
     val outgoingRadarUrls = remember(radarTileSet, radarState.host, outgoingFrame) {
         if (radarState.host.isNotBlank() && outgoingFrame != null) {
             radarTileSet.visible.map { tile ->
@@ -518,8 +538,10 @@ internal fun RadarMapCanvas(
 
         val osmFilter = if (colors.isDark) darkOsmColorFilter else lightOsmColorFilter
 
-        fun resolveImageBitmap(url: String): ImageBitmap? {
+        fun resolveImageBitmap(url: String, isOutgoing: Boolean = false): ImageBitmap? {
             val bitmap = latestGetCachedTile(url)
+                // The image that is replaced may have left the memory for the new one.
+                ?: if (isOutgoing) imageBitmapCache[url]?.first else null
             if (bitmap == null || bitmap.isRecycled) {
                 imageBitmapCache.remove(url)
                 return null
@@ -601,7 +623,7 @@ internal fun RadarMapCanvas(
         // 2. RainViewer precipitation overlay tiles with smooth frame crossfade + flicker-free fallback
         if (activeRadarVisibleWithUrls.isNotEmpty()) {
             val radarAlpha = if (colors.isDark) 0.80f else 0.72f
-            val blend = crossfadeAnim.value.coerceIn(0f, 1f)
+            val blend = if (isFrameSwapPending) 0f else crossfadeAnim.value.coerceIn(0f, 1f)
             val hasOutgoing = outgoingRadarUrls.size == activeRadarVisibleWithUrls.size
 
             for (i in activeRadarVisibleWithUrls.indices) {
@@ -617,7 +639,7 @@ internal fun RadarMapCanvas(
                 val activeIsReady = activeImage != null
                 val activeHasRain = activeImage != null && !(activeImage.width <= 1 && activeImage.height <= 1)
 
-                val prevImage = if (hasOutgoing) resolveImageBitmap(outgoingRadarUrls[i]) else null
+                val prevImage = if (hasOutgoing) resolveImageBitmap(outgoingRadarUrls[i], isOutgoing = true) else null
                 val prevHasRain = prevImage != null && !(prevImage.width <= 1 && prevImage.height <= 1)
 
                 if (!activeIsReady) {

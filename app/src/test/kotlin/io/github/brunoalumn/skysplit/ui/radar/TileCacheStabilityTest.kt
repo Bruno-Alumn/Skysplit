@@ -9,7 +9,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -474,6 +477,22 @@ class TileCacheStabilityTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `the previous rain stays until the next image is read, but not for long`() = runTest {
+        val loaded = mutableSetOf("a")
+        RadarMath.awaitTiles(listOf("a"), maxMillis = 500L) { it in loaded }
+        assertEquals(0L, currentTime)
+        launch {
+            delay(100L)
+            loaded += "b"
+        }
+        RadarMath.awaitTiles(listOf("a", "b"), maxMillis = 500L) { it in loaded }
+        assertTrue(currentTime in 100L..150L)
+        val start = currentTime
+        RadarMath.awaitTiles(listOf("missing"), maxMillis = 500L) { it in loaded }
+        assertEquals(500L, currentTime - start)
     }
 
     @Test

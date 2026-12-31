@@ -10125,6 +10125,7 @@ enum RunTests {
             expectEqual(play(8, count: 3, since: 9, loaded: [8, 9]), [2, 2])
             expectEqual(play(8, count: 3, since: 1, loaded: [0, 1]), [0, 1])
             expectEqual(play(0, count: 0, since: 0, loaded: []), [0, 0])
+            expectEqual(play(4, count: -1, since: 3, loaded: []), [0, 0])
 
             var backoff = RadarFailureBackoff()
             var waiting = RadarFailureBackoff()

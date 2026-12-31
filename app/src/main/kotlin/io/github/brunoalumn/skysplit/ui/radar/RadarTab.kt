@@ -256,9 +256,10 @@ fun RadarTab(
         state.radarState.playbackSpeed,
         state.radarState.frames.size,
     ) {
+        // Also when it stops, so that playing again elsewhere does not ask for it.
+        awaitedFramePath = null
         if (!state.radarState.isPlaying || state.radarState.frames.size < 2) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            awaitedFramePath = null
             // The images since this one have loaded, for this place of the map.
             var loopStart = latestRadarState.activeFrameIndex
             var loopCamera = Triple(cameraLat, cameraLon, cameraZoom)
@@ -490,6 +491,7 @@ fun RadarTab(
                         radarState = state.radarState,
                         useImperialDistance = useImperialDistance,
                         getCachedTile = actions::getCachedRadarTile,
+                        isTileSettled = actions::isRadarTileSettled,
                         onRequestTiles = actions::requestRadarTiles,
                         onTransform = { nextCenter, nextZoom ->
                             zoomAnimJob?.cancel()
@@ -684,6 +686,7 @@ fun RadarTab(
                     radarState = state.radarState,
                     useImperialDistance = useImperialDistance,
                     getCachedTile = actions::getCachedRadarTile,
+                    isTileSettled = actions::isRadarTileSettled,
                     onRequestTiles = actions::requestRadarTiles,
                     onTransform = { nextCenter, nextZoom ->
                         zoomAnimJob?.cancel()

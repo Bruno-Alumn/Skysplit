@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.4
+
+**Android, Mac & iOS/iPadOS — Radar Playback Without Blinks**
+- **Android:** while the radar plays, the rain stays on screen until the next image is ready, instead of going away for a moment when playback starts over
+- **Android:** playing again after a pause no longer asks for an image that is not needed anymore
+- **Android:** when the radar server asks for a short break, the list of images waits 10 seconds at least, as the map does, instead of 15
+- **Mac, iPhone & iPad:** radar playback is safer when there are no images
+
+
 # Skysplit 2.16.3
 
 **Android, Mac & iOS/iPadOS — Radar Playback on Slow & Lost Connections**

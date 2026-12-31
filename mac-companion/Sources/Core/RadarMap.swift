@@ -1168,10 +1168,14 @@ enum RadarPlayback {
     /// The image to show now. While the following one hasn't loaded, it repeats those since `loopStart`, which have.
     /// The list may have become shorter in the meantime.
     static func next(after frame: Int, count: Int, loopStart: inout Int, isLoaded: (Int) -> Bool) -> Int {
+        guard count > 0 else {
+            loopStart = 0
+            return 0
+        }
         let following = following(frame, count: count)
         if isLoaded(following) { return following }
         if !(0..<count).contains(loopStart) || !isLoaded(loopStart) {
-            loopStart = min(max(frame, 0), max(count - 1, 0))
+            loopStart = min(max(frame, 0), count - 1)
         }
         return loopStart
     }

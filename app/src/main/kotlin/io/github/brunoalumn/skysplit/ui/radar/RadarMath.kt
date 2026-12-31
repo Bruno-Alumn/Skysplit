@@ -3,6 +3,8 @@ package io.github.brunoalumn.skysplit.ui.radar
 import io.github.brunoalumn.skysplit.core.model.PrecipUnit
 import io.github.brunoalumn.skysplit.core.model.RadarFrame
 import io.github.brunoalumn.skysplit.core.model.WindUnit
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -146,6 +148,7 @@ object RadarMath {
     const val MAX_MANIFEST_EXPIRED_AGE_MILLIS: Long = 30L * 60_000L
     const val MANIFEST_AUTO_REFRESH_COOLDOWN_MILLIS: Long = 5L * 60_000L
     const val EXPIRED_FRAME_REFRESH_DEBOUNCE_MILLIS: Long = 30_000L
+    private const val TILE_POLL_MILLIS: Long = 16L
     private const val MAX_SAFE_WORLD_ZOOM: Double = 22.0
 
     private const val OSM_TILE_HOST = "https://tile.openstreetmap.org"
@@ -230,6 +233,13 @@ object RadarMath {
         !isNextLoaded -> nextPath
         hasMoved || awaited == nextPath -> null
         else -> awaited
+    }
+
+    /** Waits until all [urls] have loaded or failed, for up to [maxMillis]. */
+    suspend fun awaitTiles(urls: List<String>, maxMillis: Long, isSettled: (String) -> Boolean) {
+        withTimeoutOrNull(maxMillis) {
+            while (!urls.all(isSettled)) delay(TILE_POLL_MILLIS)
+        }
     }
 
     /**

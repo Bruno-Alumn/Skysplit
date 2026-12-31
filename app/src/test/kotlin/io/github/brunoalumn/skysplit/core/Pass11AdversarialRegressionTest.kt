@@ -739,6 +739,14 @@ class Pass11AdversarialRegressionTest {
         assertFalse(isAsked(busy, 29_000L))
         assertTrue(isAsked(busy, 30_000L))
 
+        // A short break is as short as for the tiles.
+        retryAfter = "10"
+        val brief = client()
+        assertTrue(isAsked(brief, 0L))
+        assertFalse(isAsked(brief, 9_000L))
+        assertTrue(isAsked(brief, 10_000L))
+        retryAfter = null
+
         // Nothing changes for an answer that does not ask for time.
         code = 500
         val failing = client()
