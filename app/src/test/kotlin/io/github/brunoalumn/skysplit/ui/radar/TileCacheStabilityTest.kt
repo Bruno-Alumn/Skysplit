@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -260,5 +261,94 @@ class TileCacheStabilityTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    /** Counts the requests for each URL and answers all with a server error. */
+    private fun failingCache(dir: File, hits: ConcurrentHashMap<String, AtomicInteger>, backoffMillis: Long) = TileCache(
+        cacheDir = dir,
+        httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            hits.computeIfAbsent(chain.request().url.toString()) { AtomicInteger() }.incrementAndGet()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(500).message("Error")
+                .body(ByteArray(0).toResponseBody("text/plain".toMediaType())).build()
+        }.build(),
+        retryPolicy = HttpRetryPolicy(maxRetries = 0, baseDelayMillis = 1L),
+        failureBackoffMillis = backoffMillis,
+    )
+
+    private suspend fun waitUntil(condition: () -> Boolean): Boolean {
+        repeat(200) {
+            if (condition()) return true
+            delay(25L)
+        }
+        return false
+    }
+
+    @Test
+    fun `visible tiles that fail are asked for again while the map stays in place`(@TempDir tempDir: File) = runBlocking {
+        val hits = ConcurrentHashMap<String, AtomicInteger>()
+        val cache = failingCache(tempDir, hits, backoffMillis = 300L)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val url = "https://tile.openstreetmap.org/7/62/48.png"
+        try {
+            cache.requestTiles(scope, listOf(url), onTileLoaded = {})
+            assertTrue(waitUntil { (hits[url]?.get() ?: 0) >= 3 }, "asked ${hits[url]} times")
+            // Also when the map comes back to it before its wait is over.
+            cache.requestTiles(scope, listOf(url), onTileLoaded = {})
+            val before = hits.getValue(url).get()
+            assertTrue(waitUntil { hits.getValue(url).get() > before })
+            cache.cancelPendingLoads()
+            assertTrue(waitUntil { cache.inFlightCount() == 0 })
+            val after = hits.getValue(url).get()
+            delay(900L)
+            assertEquals(after, hits.getValue(url).get(), "nothing is asked for once the map is closed")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `failed tiles are asked for at once when the connection is back`(@TempDir tempDir: File) = runBlocking {
+        val hits = ConcurrentHashMap<String, AtomicInteger>()
+        val cache = failingCache(tempDir, hits, backoffMillis = 60_000L)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val url = "https://tile.openstreetmap.org/7/62/48.png"
+        try {
+            cache.requestTiles(scope, listOf(url), onTileLoaded = {})
+            assertTrue(waitUntil { hits[url]?.get() == 1 && cache.inFlightCount() == 0 })
+            delay(400L)
+            assertEquals(1, hits.getValue(url).get())
+            cache.resetBackoff()
+            assertTrue(waitUntil { hits.getValue(url).get() == 2 })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `radar tiles waiting for their limit do not hold back the map`(@TempDir tempDir: File) = runBlocking {
+        val hits = ConcurrentHashMap<String, AtomicInteger>()
+        val cache = failingCache(tempDir, hits, backoffMillis = 60_000L)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val radar = (0 until 110).map { "https://tilecache.rainviewer.com/v2/radar/1700000000/512/7/$it/40/2/1_1.png" }
+        val map = "https://tile.openstreetmap.org/7/62/48.png"
+        try {
+            cache.requestTiles(scope, radar, onTileLoaded = {})
+            assertTrue(waitUntil { hits.size >= 90 })
+            cache.requestTiles(scope, radar + map, onTileLoaded = {})
+            assertTrue(waitUntil { hits.containsKey(map) }, "the map waited for the radar")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `the middle of the map loads first`() {
+        val center = GeoPoint(40.42, -3.70)
+        val tiles = RadarMath.computeVisibleTiles(center, 6.6, 1080f, 2200f, 512f).visible
+        val (width, height) = 1080f to 2200f
+        val first = tiles.first()
+        assertTrue(width / 2 in first.leftPx..(first.leftPx + first.sizePx))
+        assertTrue(height / 2 in first.topPx..(first.topPx + first.sizePx))
+        assertEquals(tiles.size, tiles.map { it.coord }.toSet().size)
     }
 }

@@ -75,6 +75,16 @@ internal class ForecastFetcher(
     private var missingModelsJob: Job? = null
     /** The models [missingModelsJob] fetches. */
     private var missingModels: Set<WeatherModel> = emptySet()
+    /** The AEMET key changed, and AEMET has not answered to the new one yet. Its forecast may be from the old one. */
+    private var isAemetKeyNew = false
+
+    fun onAemetKeyChanged() {
+        isAemetKeyNew = true
+    }
+
+    private fun noteAnswers(models: Set<WeatherModel>, requestKey: String) {
+        if (WeatherModel.AEMET in models && requestKey == aemetApiKey()) isAemetKeyNew = false
+    }
 
     fun cancel() {
         forecastRefreshJob?.cancel()
@@ -86,9 +96,12 @@ internal class ForecastFetcher(
             uiState.value.activeCity?.id == cityId &&
             cityId !in hooks.deletedCityIds()
 
+    /** The models to ask for: those without a forecast, and AEMET when its forecast may be from an old key. */
     fun eligibleMissingModels(city: City, enabled: Set<WeatherModel>): Set<WeatherModel> {
-        return memory.modelsWithoutForecast(city.id, enabled)
-            .filterTo(LinkedHashSet()) { canFetch(it, city, aemetApiKey()) }
+        val missing = memory.modelsWithoutForecast(city.id, enabled)
+        return enabled.filterTo(LinkedHashSet()) {
+            (it in missing || (it == WeatherModel.AEMET && isAemetKeyNew)) && canFetch(it, city, aemetApiKey())
+        }
     }
 
     fun open(city: City, needs: Needs, expectedGeneration: Long) = when (needs) {
@@ -117,6 +130,7 @@ internal class ForecastFetcher(
                 }
 
                 val fetched = withoutOutdatedAemet(response, requestKey, aemetApiKey())
+                noteAnswers(fetched.keys, requestKey)
                 memory.mergeLock.withLock {
                     // Merge against the latest city-scoped baseline so concurrent completions never clobber newer data.
                     val latestBaseline = memory.forecastsFor(city.id)
@@ -297,6 +311,7 @@ internal class ForecastFetcher(
                 if (!isCurrent(expectedGeneration, city.id)) {
                     return@launch
                 }
+                noteAnswers(fetched.keys, requestKey)
                 if (fetched.isEmpty()) {
                     uiState.update { it.copy(isRefreshing = forecastRefreshJob?.isActive == true) }
                     return@launch

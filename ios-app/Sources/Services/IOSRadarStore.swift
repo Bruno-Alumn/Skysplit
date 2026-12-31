@@ -44,8 +44,9 @@ private actor IOSRadarTileLoader {
     private var limiter = RateLimiter(maxRequests: 90, window: 60)
     private var rainViewerCooldownUntil: Date?
 
-    init(disk: TileDiskCache?) {
+    init(disk: TileDiskCache?, protocolClasses: [AnyClass]?) {
         let config = URLSessionConfiguration.ephemeral
+        if let protocolClasses { config.protocolClasses = protocolClasses }
         config.timeoutIntervalForRequest = 15
         config.timeoutIntervalForResource = 30
         config.httpMaximumConnectionsPerHost = 4
@@ -354,6 +355,9 @@ final class IOSRadarStore: ObservableObject {
     private var lastExpiredRefreshAt: Date?
     private var playbackTask: Task<Void, Never>?
     private var prefetchDebounceTask: Task<Void, Never>?
+    private let tileRetryDelay: TimeInterval
+    /// Asks again for the tiles on screen that failed.
+    private var missingTilesTask: Task<Void, Never>?
     private var tileTasks: [String: Task<Void, Never>] = [:]
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.ios.radar.net", qos: .utility)
@@ -364,8 +368,12 @@ final class IOSRadarStore: ObservableObject {
     private var resumePlaybackOnActive = false
     private var memoryWarningObserver: NSObjectProtocol?
 
-    init(diskCache: TileDiskCache?) {
-        self.loader = IOSRadarTileLoader(disk: diskCache)
+    /// - Parameters:
+    ///   - tileRetryDelay: how long a tile that failed is left alone.
+    ///   - protocolClasses: answer the requests instead of the network, in tests.
+    init(diskCache: TileDiskCache?, tileRetryDelay: TimeInterval = 30, protocolClasses: [AnyClass]? = nil) {
+        self.loader = IOSRadarTileLoader(disk: diskCache, protocolClasses: protocolClasses)
+        self.tileRetryDelay = tileRetryDelay
         self.memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -385,6 +393,7 @@ final class IOSRadarStore: ObservableObject {
         pathMonitor?.cancel()
         networkRecoveryTask?.cancel()
         prefetchDebounceTask?.cancel()
+        missingTilesTask?.cancel()
         timelineTask?.cancel()
         playbackTask?.cancel()
         tileTasks.values.forEach { $0.cancel() }
@@ -532,6 +541,8 @@ final class IOSRadarStore: ObservableObject {
     }
 
     private func cancelInFlightTiles() {
+        missingTilesTask?.cancel()
+        missingTilesTask = nil
         tileTasks.values.forEach { $0.cancel() }
         tileTasks.removeAll()
         inFlight.removeAll()
@@ -821,15 +832,18 @@ final class IOSRadarStore: ObservableObject {
                         self.prefetchVisibleTiles()
                     }
                 } catch IOSRadarTileError.expiredFrame {
+                    guard !Task.isCancelled else { return }
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     self.failedBackoff.record(address, now: Date(), cooldown: 300)
                     self.handleExpiredManifest()
+                    // The tiles of the map may still be waiting for their turn.
+                    self.prefetchVisibleTiles()
                 } catch {
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     if !Task.isCancelled {
-                        self.failedBackoff.record(address, now: Date(), cooldown: 30)
+                        self.failedBackoff.record(address, now: Date(), cooldown: self.tileRetryDelay)
                         if self.isActive && !self.isDemoMode {
                             self.prefetchVisibleTiles()
                         }
@@ -837,6 +851,20 @@ final class IOSRadarStore: ObservableObject {
                 }
             }
             tileTasks[address] = task
+        }
+        if inFlight.isEmpty { scheduleMissingTiles() }
+    }
+
+    /// The map would keep its holes until it moves otherwise.
+    private func scheduleMissingTiles() {
+        missingTilesTask?.cancel()
+        missingTilesTask = nil
+        let now = Date()
+        guard !failedBackoff.isEmpty, let next = failedBackoff.nextExpiry(of: visibleTileAddresses(), now: now) else { return }
+        missingTilesTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((next.timeIntervalSince(now) + 0.05) * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.prefetchVisibleTiles()
         }
     }
 

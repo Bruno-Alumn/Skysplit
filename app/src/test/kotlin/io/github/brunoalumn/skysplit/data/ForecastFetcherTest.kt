@@ -146,6 +146,12 @@ class ForecastFetcherTest {
             main.run { scope.launch { fetcher.removeAemet(madrid) } }
         }
 
+        fun changeAemetKey(new: String) {
+            key = new
+            fetcher.onAemetKeyChanged()
+            main.run { fetcher.fetchMissing(madrid, setOf(AEMET), generation) }
+        }
+
         fun enable(model: WeatherModel) {
             state.update { it.copy(settings = it.settings.copy(enabledModels = it.settings.enabledModels + model)) }
             main.run { fetcher.fetchMissing(madrid, setOf(model), generation) }
@@ -327,6 +333,47 @@ class ForecastFetcherTest {
         assertEquals(setOf(ECMWF, AEMET), disk().forecasts.filter { it.points.isNotEmpty() }.map { it.model }.toSet())
         assertTrue(memory.failuresFor(madrid.id).isEmpty())
     }
+
+    @Test
+    fun `a changed key is used at once, though the old one brought a forecast`() = rigTest(ECMWF, AEMET) { test ->
+        key = "old"
+        refresh()
+        answerAll()
+        changeAemetKey("new")
+        test.advanceUntilIdle()
+        assertEquals(listOf(setOf(ECMWF, AEMET), setOf(AEMET)), requests.map { it.models })
+        // Until it answers, the forecast stays, and turning on another model does not lose the request.
+        assertTrue(AEMET in state.value.comparisonData!!.models)
+        enable(GFS)
+        test.advanceUntilIdle()
+        assertEquals(setOf(AEMET, GFS), requests.last().models)
+        answerAll()
+        enable(GEM)
+        test.advanceUntilIdle()
+        assertEquals(setOf(GEM), requests.last().models) // the new key was answered
+        answerAll()
+        assertFalse(state.value.isRefreshing)
+    }
+
+    @Test
+    fun `a key changed during a refresh is used at once, though the old one brought a forecast`() =
+        rigTest(ECMWF, AEMET) { test ->
+            val refused = mapOf(AEMET to ModelForecast(AEMET, now, emptyList(), error = AemetClient.INVALID_KEY_ERROR))
+            key = "old"
+            refresh()
+            answerAll()
+            refresh()
+            test.advanceUntilIdle()
+            changeAemetKey("new")
+            test.advanceUntilIdle()
+            assertEquals(setOf(AEMET), requests.last().models)
+            requests[1].response.complete(ok(ECMWF) + refused)
+            requests[2].response.complete(refused)
+            answerAll()
+            assertEquals(3, requests.size)
+            assertEquals(AemetClient.INVALID_KEY_ERROR, memory.forecastsFor(madrid.id).getValue(AEMET).error)
+            assertEquals(listOf(ECMWF), state.value.comparisonData!!.models)
+        }
 
     @Test
     fun `the indicator stays on until both fetches end`() = rigTest(ECMWF, GFS) { test ->

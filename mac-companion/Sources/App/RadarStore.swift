@@ -43,8 +43,10 @@ actor RadarTileLoader {
     private var rainViewerCooldownUntil: Date?
 
     /// - Parameter disk: nil to keep nothing between two launches.
-    init(disk: TileDiskCache?) {
+    /// - Parameter protocolClasses: answer the requests instead of the network, in tests.
+    init(disk: TileDiskCache?, protocolClasses: [AnyClass]? = nil) {
         let configuration = URLSessionConfiguration.ephemeral
+        if let protocolClasses { configuration.protocolClasses = protocolClasses }
         configuration.timeoutIntervalForRequest = 15
         configuration.timeoutIntervalForResource = 30
         configuration.httpMaximumConnectionsPerHost = 4
@@ -289,7 +291,7 @@ final class RadarStore: ObservableObject {
     private static let maxMemoryTiles = RadarTileMemoryCache<RadarTile>.defaultMaxCount
     private static let maxMemoryBytes = RadarTileMemoryCache<RadarTile>.defaultMaxBytes
     /// A tile that failed is not asked again right away.
-    private static let retryDelay: TimeInterval = 30
+    private let tileRetryDelay: TimeInterval
     /// Dead 404/410 expired RainViewer tile URLs stay backed off for 5 minutes until manifest refresh replaces them.
     private static let expiredTileBackoff: TimeInterval = 300
     /// Minimum interval between automatic manifest refreshes triggered by expired 404/410 frames.
@@ -348,13 +350,16 @@ final class RadarStore: ObservableObject {
     private var playTask: Task<Void, Never>?
     private var cameraTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    /// Asks again for the tiles on screen that failed.
+    private var missingTilesTask: Task<Void, Never>?
     private var stormTrackTask: Task<Void, Never>?
     private var lastStormTrackKey: String?
     private var lastNowcastKey: String?
     private var demoFailureActive = false
 
-    init(loader: RadarTileLoader) {
+    init(loader: RadarTileLoader, tileRetryDelay: TimeInterval = 30) {
         self.loader = loader
+        self.tileRetryDelay = tileRetryDelay
     }
 
     deinit {
@@ -365,6 +370,7 @@ final class RadarStore: ObservableObject {
         settleTask?.cancel()
         cameraTask?.cancel()
         retryTask?.cancel()
+        missingTilesTask?.cancel()
         stormTrackTask?.cancel()
         downloads.values.forEach { $0.cancel() }
     }
@@ -486,6 +492,8 @@ final class RadarStore: ObservableObject {
         cameraTask = nil
         retryTask?.cancel()
         retryTask = nil
+        missingTilesTask?.cancel()
+        missingTilesTask = nil
         stormTrackTask?.cancel()
         stormTrackTask = nil
         downloads.values.forEach { $0.cancel() }
@@ -981,7 +989,7 @@ final class RadarStore: ObservableObject {
                         self.failures.record(address, now: now, cooldown: Self.expiredTileBackoff)
                         self.handleExpiredManifest(now: now)
                     } else {
-                        self.failures.record(address, now: now, cooldown: Self.retryDelay)
+                        self.failures.record(address, now: now, cooldown: self.tileRetryDelay)
                     }
                 }
                 if !MapTiles.isMap(address) {
@@ -991,6 +999,21 @@ final class RadarStore: ObservableObject {
                 self.revision += 1
                 self.startDownloads()
             }
+        }
+        if downloads.isEmpty { scheduleMissingTiles() }
+    }
+
+    /// The map would keep its holes until it moves otherwise.
+    private func scheduleMissingTiles() {
+        missingTilesTask?.cancel()
+        missingTilesTask = nil
+        guard !failures.isEmpty else { return }
+        let now = Date()
+        guard let next = failures.nextExpiry(of: neededAddresses(allFrames: false), now: now) else { return }
+        missingTilesTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((next.timeIntervalSince(now) + 0.05) * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.isActive else { return }
+            self.enqueue(self.neededAddresses(allFrames: false), isComplete: false)
         }
     }
 

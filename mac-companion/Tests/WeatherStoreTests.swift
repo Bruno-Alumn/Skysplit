@@ -21,6 +21,28 @@ private final class FakeServer: URLProtocol {
     }
 }
 
+/// Refuses each tile of the map once, then sends an image. The list of radar images always fails.
+private final class FlakyTileServer: URLProtocol {
+    nonisolated(unsafe) private static var asked: Set<String> = []
+    private static let lock = NSLock()
+    private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOYiQMwDC0JANZccsFhdpeBAAAAAElFTkSuQmCC")!
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let address = request.url!.absoluteString
+        let isFirst = Self.lock.withLock { Self.asked.insert(address).inserted }
+        let status = isFirst || !MapTiles.isMap(address) ? 500 : 200
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "image/png"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: status == 200 ? Self.image : Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 @main
 @MainActor
 struct WeatherStoreTests {
@@ -120,6 +142,17 @@ struct WeatherStoreTests {
         observer.cancel()
         expect(Set(shown).count == 1, "the first consensus is already weighted \(shown)")
         expect(shown.first != plain.summary?.temperature?.median, "the weights change it")
+
+        let radar = RadarStore(
+            loader: RadarTileLoader(disk: nil, protocolClasses: [FlakyTileServer.self]), tileRetryDelay: 0.5
+        )
+        radar.setViewport(CGSize(width: 400, height: 400), scale: 2)
+        let running = Task { await radar.run(latitude: madrid.latitude, longitude: madrid.longitude) }
+        await waitUntil { radar.hasMissingTiles }
+        expect(!radar.mapTiles.isEmpty && radar.hasMissingTiles, "the map has holes when its tiles fail")
+        await waitUntil { radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil } }
+        expect(radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil }, "they fill in while the map stays in place")
+        running.cancel()
 
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
         try? FileManager.default.removeItem(at: folder)

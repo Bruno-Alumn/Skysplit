@@ -25,6 +25,28 @@ private final class FakeServer: URLProtocol {
     }
 }
 
+/// Refuses each tile of the map once, then sends an image. The list of radar images always fails.
+private final class FlakyTileServer: URLProtocol {
+    nonisolated(unsafe) private static var asked: Set<String> = []
+    private static let lock = NSLock()
+    private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOYiQMwDC0JANZccsFhdpeBAAAAAElFTkSuQmCC")!
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        let address = request.url!.absoluteString
+        let isFirst = Self.lock.withLock { Self.asked.insert(address).inserted }
+        let status = isFirst || !MapTiles.isMap(address) ? 500 : 200
+        let response = HTTPURLResponse(
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "image/png"]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: status == 200 ? Self.image : Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
 /// What the store shows between a saved forecast, a slow or failing network, and time passing.
 @MainActor
 final class IOSWeatherStoreTests: XCTestCase {
@@ -258,5 +280,15 @@ final class IOSWeatherStoreTests: XCTestCase {
         store.handleSceneBackground()
         XCTAssertEqual(Set(shown).count, 1, "\(shown)")
         XCTAssertNotEqual(shown.first, plain.summary?.temperature?.median, "The weights change nothing here")
+    }
+
+    func testRadarFillsItsHolesWhileTheMapStaysInPlace() async {
+        let radar = IOSRadarStore(diskCache: nil, tileRetryDelay: 0.5, protocolClasses: [FlakyTileServer.self])
+        let size = CGSize(width: 390, height: 420)
+        radar.activate(for: madrid, isDemo: false)
+        let addresses = radar.visibleMapTiles(in: size).map { MapTiles.url(for: $0.id) }
+        XCTAssertFalse(addresses.isEmpty)
+        await waitUntil("every tile loads") { addresses.allSatisfy { radar.cachedImage(for: $0) != nil } }
+        radar.deactivate()
     }
 }

@@ -492,6 +492,16 @@ object RadarMath {
             }
         }
 
+        // The middle of the map loads first. The order only changes when another tile gets there, not at each pan.
+        val middleCol = floor(centerAtTileZoom.x).toInt()
+        val middleRow = floor(centerAtTileZoom.y).toInt()
+        val columns = maxCol - minCol + 1
+        val fromMiddle = visible.indices.sortedBy { i ->
+            val dx = minCol + i % columns - middleCol
+            val dy = minRow + i / columns - middleRow
+            dx * dx + dy * dy
+        }.map { visible[it] }
+
         val prefetch = ArrayList<TileCoord>()
         if (includePrefetchRing) {
             val prefetchSet = LinkedHashSet<TileCoord>()
@@ -514,7 +524,7 @@ object RadarMath {
 
         return VisibleTileSet(
             tileZoom = tileZoom,
-            visible = visible,
+            visible = fromMiddle,
             prefetch = prefetch,
         )
     }

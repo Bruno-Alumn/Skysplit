@@ -1165,6 +1165,13 @@ struct RadarFailureBackoff: Equatable, Sendable {
         return elapsed.isFinite && elapsed >= 0 && elapsed < entry.cooldown
     }
 
+    /// When the first of these keys may be asked for again. Nil if none is waiting.
+    func nextExpiry(of keys: [String], now: Date) -> Date? {
+        keys.lazy.filter { isActive($0, now: now) }
+            .compactMap { entries[$0].map { $0.failedAt.addingTimeInterval($0.cooldown) } }
+            .min()
+    }
+
     mutating func prune(now: Date, retaining keptKeys: Set<String>? = nil) {
         entries = entries.filter { key, entry in
             if let keptKeys, !keptKeys.contains(key) { return false }

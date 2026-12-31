@@ -10090,6 +10090,12 @@ enum RunTests {
 
             // RadarFailureBackoff preserves 300s expired-frame cooldown across prunes while expiring 30s transient failures and healing on backward clock jump
             var backoff = RadarFailureBackoff()
+            var waiting = RadarFailureBackoff()
+            waiting.record("a", now: noon, cooldown: 30)
+            waiting.record("b", now: noon, cooldown: 300)
+            expectEqual(waiting.nextExpiry(of: ["a", "b", "c"], now: noon), noon.addingTimeInterval(30))
+            expectEqual(waiting.nextExpiry(of: ["b"], now: noon), noon.addingTimeInterval(300))
+            expect(waiting.nextExpiry(of: ["a", "c"], now: noon.addingTimeInterval(31)) == nil)
             backoff.record("transient", now: frameTime, cooldown: 30)
             backoff.record("expired404", now: frameTime, cooldown: 300)
             // After 45s: transient (30s) expires, expired404 (300s) MUST survive prune!

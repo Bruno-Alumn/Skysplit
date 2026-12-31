@@ -3327,6 +3327,7 @@ class SkysplitViewModel(
         val clean = newKey.trim()
         val previous = cachedAemetApiKey
         cachedAemetApiKey = clean
+        if (clean != previous) forecastFetcher.onAemetKeyChanged()
         viewModelScope.launch {
             val activeCity = _uiState.value.activeCity
             if (clean.isNotEmpty() && clean != previous) {
