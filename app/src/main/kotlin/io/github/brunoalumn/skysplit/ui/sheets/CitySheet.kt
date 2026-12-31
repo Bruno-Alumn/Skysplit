@@ -2,6 +2,7 @@ package io.github.brunoalumn.skysplit.ui.sheets
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +29,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -110,6 +112,10 @@ fun CitySheet(
     var wantsReorder by remember { mutableStateOf(false) }
     val canReorder = state.savedCities.size > 1
     val isReordering = wantsReorder && canReorder
+    LaunchedEffect(canReorder) {
+        if (!canReorder) wantsReorder = false
+    }
+    val moveTaps = remember { MoveTaps() }
     val onRequestOrUseCurrentLocation: () -> Unit = remember(context, actions, locationPermissionLauncher) {
         {
             val hasFine = ContextCompat.checkSelfPermission(
@@ -528,9 +534,7 @@ fun CitySheet(
                         InlineActionTextButton(
                             label = if (isReordering) "Done" else "Reorder",
                             onClick = { wantsReorder = !isReordering },
-                            modifier = Modifier.semantics {
-                                contentDescription = if (isReordering) "Done reordering" else "Reorder saved cities"
-                            },
+                            description = if (isReordering) "Done reordering" else "Reorder saved cities",
                         )
                     }
                 }
@@ -555,6 +559,11 @@ fun CitySheet(
                                 onSelectCity = onSelectCity,
                                 onRemoveCity = onRemoveCity,
                                 onMoveCity = onMoveCity,
+                                onTapMove = { up ->
+                                    val id = moveTaps.cityToMove(city.id, index, up, SystemClock.uptimeMillis())
+                                    // A sync may have removed the first city in the meantime.
+                                    onMoveCity(state.savedCities.firstOrNull { it.id == id } ?: city, up)
+                                },
                             )
                         }
                     }
@@ -648,6 +657,7 @@ private fun SavedCityRow(
     onSelectCity: (City) -> Unit,
     onRemoveCity: (City) -> Unit,
     onMoveCity: (City, Boolean) -> Unit,
+    onTapMove: (Boolean) -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
@@ -768,8 +778,8 @@ private fun SavedCityRow(
 
         if (isReordering) {
             Row {
-                MoveCityButton(city, up = true, enabled = index > 0, rowMetrics, onMoveCity)
-                MoveCityButton(city, up = false, enabled = index < count - 1, rowMetrics, onMoveCity)
+                MoveCityButton(city, up = true, enabled = index > 0, rowMetrics, onTapMove)
+                MoveCityButton(city, up = false, enabled = index < count - 1, rowMetrics, onTapMove)
             }
             return@Row
         }
@@ -790,6 +800,31 @@ private fun SavedCityRow(
     }
 }
 
+/**
+ * After a move, the button of another city is where the finger is. Quick taps there go on moving the first city,
+ * instead of moving the other one, which would undo the move.
+ */
+internal class MoveTaps {
+    private var cityId = ""
+    private var index = -1
+    private var up = false
+    private var lastTapMillis = 0L
+
+    /** The city to move for a tap on the button of [tappedCityId], which is at [index] in the list. */
+    fun cityToMove(tappedCityId: String, index: Int, up: Boolean, nowMillis: Long): String {
+        val isSameSpot = index == this.index && up == this.up
+        if (!isSameSpot || nowMillis - lastTapMillis > QUICK_TAP_MILLIS) cityId = tappedCityId
+        this.index = index
+        this.up = up
+        lastTapMillis = nowMillis
+        return cityId
+    }
+
+    companion object {
+        const val QUICK_TAP_MILLIS = 700L
+    }
+}
+
 private fun moveAction(label: String, isPossible: Boolean, move: () -> Unit): CustomAccessibilityAction? =
     if (!isPossible) null else CustomAccessibilityAction(label) { move(); true }
 
@@ -799,14 +834,14 @@ private fun MoveCityButton(
     up: Boolean,
     enabled: Boolean,
     rowMetrics: CitySheetRowMetrics,
-    onMoveCity: (City, Boolean) -> Unit,
+    onTapMove: (Boolean) -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(48.dp)
             .alpha(if (enabled) 1f else 0.3f)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button) { onMoveCity(city, up) }
+            .clickable(enabled = enabled, role = Role.Button) { onTapMove(up) }
             .semantics { contentDescription = "Move ${city.name} ${if (up) "up" else "down"}" },
         contentAlignment = Alignment.Center,
     ) {

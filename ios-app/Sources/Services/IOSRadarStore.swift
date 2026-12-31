@@ -344,6 +344,8 @@ final class IOSRadarStore: ObservableObject {
     private var inFlight: Set<String> = []
     private var failedBackoff = RadarFailureBackoff()
     private var timelineTask: Task<Void, Never>?
+    /// Asks again for the list of images when it failed, while the radar is on screen.
+    private var timelineRetryTask: Task<Void, Never>?
     private var timelineFetchedAt: Date?
     private var lastExpiredRefreshAt: Date?
     private var playbackTask: Task<Void, Never>?
@@ -358,11 +360,12 @@ final class IOSRadarStore: ObservableObject {
     private var networkRecoveryTask: Task<Void, Never>?
     private var viewportSize = CGSize(width: 390, height: 420)
     private var isActive = false
+    private var isPaused = false
     private var resumePlaybackOnActive = false
     private var memoryWarningObserver: NSObjectProtocol?
 
     /// - Parameters:
-    ///   - tileRetryDelay: how long a tile that failed is left alone.
+    ///   - tileRetryDelay: how long a tile that failed, or the list of images, is left alone.
     ///   - protocolClasses: answer the requests instead of the network, in tests.
     init(diskCache: TileDiskCache?, tileRetryDelay: TimeInterval = 30, protocolClasses: [AnyClass]? = nil) {
         self.loader = IOSRadarTileLoader(disk: diskCache, protocolClasses: protocolClasses)
@@ -388,6 +391,7 @@ final class IOSRadarStore: ObservableObject {
         prefetchDebounceTask?.cancel()
         missingTilesTask?.cancel()
         timelineTask?.cancel()
+        timelineRetryTask?.cancel()
         playbackTask?.cancel()
         tileTasks.values.forEach { $0.cancel() }
     }
@@ -409,6 +413,7 @@ final class IOSRadarStore: ObservableObject {
 
     func activate(for city: City, isDemo: Bool, demoOffline: Bool = false) {
         isActive = true
+        isPaused = false
         isDemoMode = isDemo
         isDemoOffline = isDemo && demoOffline
         let nextPoint = WorldPoint(latitude: city.latitude, longitude: city.longitude)
@@ -433,6 +438,9 @@ final class IOSRadarStore: ObservableObject {
     }
 
     func pauseForInactive() {
+        isPaused = true
+        timelineRetryTask?.cancel()
+        timelineRetryTask = nil
         if isPlaying {
             resumePlaybackOnActive = true
             stopPlayback()
@@ -466,6 +474,8 @@ final class IOSRadarStore: ObservableObject {
         prefetchDebounceTask = nil
         timelineTask?.cancel()
         timelineTask = nil
+        timelineRetryTask?.cancel()
+        timelineRetryTask = nil
         isLoading = false
         cancelInFlightTiles()
         if purgeMemory {
@@ -690,6 +700,7 @@ final class IOSRadarStore: ObservableObject {
         }
         failedBackoff = RadarFailureBackoff()
         hasFailed = false
+        isServerBusy = false
         isTimelineStale = false
         lastExpiredRefreshAt = nil
         loadTimeline(force: true)
@@ -722,11 +733,16 @@ final class IOSRadarStore: ObservableObject {
         loadTimeline(force: true)
     }
 
-    private func loadTimeline(force: Bool) {
+    /// - Parameter isAutomatic: it leaves the message about the failure on screen until the list has loaded.
+    private func loadTimeline(force: Bool, isAutomatic: Bool = false) {
         if !force, timelineTask != nil { return }
         timelineTask?.cancel()
-        isLoading = true
-        hasFailed = false
+        timelineRetryTask?.cancel()
+        timelineRetryTask = nil
+        if !isAutomatic {
+            isLoading = true
+            hasFailed = false
+        }
         timelineTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -764,8 +780,22 @@ final class IOSRadarStore: ObservableObject {
                 }
                 self.isServerBusy = error is ServerBusy
                 self.hasFailed = self.timeline == nil || force
+                if self.hasFailed {
+                    self.scheduleTimelineRetry(after: retryWait(after: error, delay: self.tileRetryDelay), force: force)
+                }
             }
             self.timelineTask = nil
+        }
+    }
+
+    private func scheduleTimelineRetry(after delay: TimeInterval, force: Bool) {
+        guard isActive, !isPaused else { return }
+        timelineRetryTask = Task { [weak self] in
+            // A bit later, so that the server's wait is surely over.
+            try? await Task.sleep(nanoseconds: UInt64((delay + 0.05) * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.timelineRetryTask = nil
+            self.loadTimeline(force: force, isAutomatic: true)
         }
     }
 
@@ -927,6 +957,7 @@ final class IOSRadarStore: ObservableObject {
         stormTrack = nil
         isLoading = false
         hasFailed = true
+        isServerBusy = false
         isTimelineStale = false
     }
 
@@ -970,6 +1001,7 @@ final class IOSRadarStore: ObservableObject {
         }
         isLoading = false
         hasFailed = false
+        isServerBusy = false
         isTimelineStale = false
     }
 }

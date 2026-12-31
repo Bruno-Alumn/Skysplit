@@ -670,6 +670,7 @@ final class RadarStore: ObservableObject {
         timeline = nil
         isLoadingTimeline = false
         self.isCaptivePortal = isCaptivePortal
+        isServerBusy = false
         hasFailed = true
         isTimelineStale = false
         stormTrack = nil

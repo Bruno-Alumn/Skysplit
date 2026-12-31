@@ -981,7 +981,7 @@ internal class DrawnTileCache<V> : LinkedHashMap<String, V>(MIN_ENTRIES, 0.75f, 
         if (size <= limit) return
         val eldest = entries.iterator()
         repeat(size - limit) {
-            eldest.next()
+            val _ = eldest.next()
             eldest.remove()
         }
     }

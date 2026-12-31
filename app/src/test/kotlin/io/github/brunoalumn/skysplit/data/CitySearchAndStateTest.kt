@@ -26,6 +26,7 @@ import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
 import io.github.brunoalumn.skysplit.data.network.ForecastParsers
 import io.github.brunoalumn.skysplit.data.network.HttpStatusException
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import io.github.brunoalumn.skysplit.ui.sheets.MoveTaps
 import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
 import io.github.brunoalumn.skysplit.ui.sheets.precomputeSavedCityDetails
 import io.github.brunoalumn.skysplit.ui.sheets.prepareSearchResultRows
@@ -399,6 +400,25 @@ class CitySearchAndStateTest {
 
         // A city that was added in the meantime stays, and one that was removed doesn't come back.
         assertEquals(listOf(c, a, d), CityStateReducer.inOrderOf(listOf(a, d, c), listOf(c, b, a)))
+    }
+
+    @Test
+    fun `quick taps on the same spot go on moving the same city`() {
+        var cities = listOf("a", "b", "c", "d").map { City(it, it, latitude = 1.0, longitude = 1.0) }
+        val taps = MoveTaps()
+        fun tap(index: Int, up: Boolean, at: Long): String {
+            cities = CityStateReducer.moved(cities, taps.cityToMove(cities[index].id, index, up, at), up)
+            return cities.joinToString("") { it.id }
+        }
+        assertEquals("bacd", tap(0, up = false, at = 1_000L))
+        assertEquals("bcad", tap(0, up = false, at = 1_300L))
+        assertEquals("bcda", tap(0, up = false, at = 1_600L))
+        assertEquals("bcda", tap(0, up = false, at = 1_900L)) // it is the last one, and nothing is undone
+
+        // Another spot, another direction or a later tap is for the city that is there.
+        assertEquals("bdca", tap(1, up = false, at = 2_000L))
+        assertEquals("dbca", tap(1, up = true, at = 2_100L))
+        assertEquals("bdca", tap(1, up = true, at = 2_100L + MoveTaps.QUICK_TAP_MILLIS + 1L))
     }
 
     @Test

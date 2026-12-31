@@ -339,6 +339,26 @@ final class IOSWeatherStoreTests: XCTestCase {
         other.deactivate()
     }
 
+    func testRadarAsksAgainForItsListOnlyWhileOnScreen() async {
+        FlakyTileServer.reset(hasRain: false)
+        let radar = IOSRadarStore(diskCache: nil, tileRetryDelay: 0.5, protocolClasses: [FlakyTileServer.self])
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list fails") { radar.hasFailed }
+        radar.pauseForInactive()
+        FlakyTileServer.reset(hasRain: true)
+        await wait(1.5)
+        XCTAssertNil(radar.timeline)
+        XCTAssertTrue(radar.hasFailed)
+
+        FlakyTileServer.reset(hasRain: false)
+        radar.resumeFromInactive(for: madrid, isDemo: false)
+        await waitUntil("the list fails again") { radar.hasFailed }
+        FlakyTileServer.reset(hasRain: true)
+        await waitUntil("the list loads by itself") { radar.timeline != nil }
+        XCTAssertFalse(radar.hasFailed)
+        radar.deactivate()
+    }
+
     func testPlaybackWaitsForTheNextImage() async {
         FlakyTileServer.reset(hasRain: true)
         let radar = IOSRadarStore(diskCache: nil, protocolClasses: [FlakyTileServer.self])

@@ -52,6 +52,7 @@ import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -2062,6 +2063,7 @@ internal fun InlineActionTextButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    description: String = label,
     contentColor: Color = LocalSkysplitColors.current.ink,
     horizontalPadding: Dp = 8.dp,
 ) {
@@ -2080,6 +2082,8 @@ internal fun InlineActionTextButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = if (horizontalPadding == 0.dp) TextAlign.Start else TextAlign.Center,
+            // Instead of the label, which would be read out as well.
+            modifier = Modifier.clearAndSetSemantics { contentDescription = description },
         )
     }
 }
@@ -2193,9 +2197,7 @@ private fun SyncPeerRow(
                     InlineActionTextButton(
                         label = "Ping",
                         onClick = onPing,
-                        modifier = Modifier.semantics {
-                            contentDescription = "Ping $peerDisplayName"
-                        },
+                        description = "Ping $peerDisplayName",
                     )
                     Box(
                         modifier = Modifier
@@ -2279,18 +2281,14 @@ private fun SyncPeerRow(
                     label = "Ping",
                     onClick = onPing,
                     horizontalPadding = 0.dp,
-                    modifier = Modifier.semantics {
-                        contentDescription = "Ping $peerDisplayName"
-                    },
+                    description = "Ping $peerDisplayName",
                 )
                 InlineActionTextButton(
                     label = "Remove",
                     onClick = onRemove,
                     contentColor = colors.softInk,
                     horizontalPadding = 0.dp,
-                    modifier = Modifier.semantics {
-                        contentDescription = "Remove peer $peerDisplayName"
-                    },
+                    description = "Remove peer $peerDisplayName",
                 )
             }
         }

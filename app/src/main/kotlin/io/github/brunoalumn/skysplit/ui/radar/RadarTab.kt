@@ -135,6 +135,9 @@ import kotlin.math.roundToInt
 /** After this long, playback repeats the images that have loaded. */
 private const val MAX_FRAME_LOADING_MILLIS = 4_000L
 
+/** How long after a failure the list of images is asked for again. */
+private const val FAILED_LIST_RETRY_MILLIS = 30_000L
+
 private val DefaultFallbackGeo = GeoPoint(latitude = 48.8566, longitude = 2.3522)
 
 @Composable
@@ -184,9 +187,22 @@ fun RadarTab(
         }
     }
 
+    val latestActions by rememberUpdatedState(actions)
+    // Without a list of images there is nothing to show, so it is asked for again while the tab is on screen. A server
+    // that asked to be left alone still is: the request fails without being sent.
+    val hasNoList = state.radarState.frames.isEmpty() && !state.radarState.isLoading && state.radarState.errorMessage != null
+    LaunchedEffect(lifecycleOwner, hasNoList) {
+        if (!hasNoList) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(FAILED_LIST_RETRY_MILLIS)
+                latestActions.refreshRadar()
+            }
+        }
+    }
+
     // Auto-pause playback if frames drop below 2, on ON_PAUSE/ON_STOP (background/screen-off), or when RadarTab disposes.
     // Restores playback safely on ON_RESUME only if it was paused by a lifecycle transition while staying on RadarTab.
-    val latestActions by rememberUpdatedState(actions)
     val latestRadarState by rememberUpdatedState(state.radarState)
     var resumePlayingOnForeground by rememberSaveable { mutableStateOf(false) }
     var isScrubbingTimeline by remember { mutableStateOf(false) }

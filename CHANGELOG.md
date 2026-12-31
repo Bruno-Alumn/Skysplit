@@ -4,6 +4,16 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.7
+
+**Android, Mac & iOS/iPadOS — A Radar That Comes Back by Itself**
+- **Android, iPhone & iPad:** when the list of radar images can't be loaded, it is asked for again while the radar is on screen, as on Mac, instead of only after a tap or when the connection comes back. A server that asks for a break still gets it
+- **Android:** when you reorder cities, tapping quickly on the same spot goes on moving the same city, instead of undoing the move
+- **Android:** the list of cities no longer goes back to reordering by itself after a sync
+- **Android:** TalkBack reads the **Reorder** and **Done** buttons of the cities, and the **Ping** and **Remove** buttons of synced devices, once
+- **Mac:** no visible changes
+
+
 # Skysplit 2.16.6
 
 **Android, Mac & iOS/iPadOS — Your Cities in Your Order**

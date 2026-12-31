@@ -1631,7 +1631,7 @@ final class WeatherStore: ObservableObject {
         let accuracyEntries = rawReports.map {
             HomeAssistantSnapshot.CityAccuracyEntry(city: $0.city, coordKey: $0.coordKey, report: $0.report)
         }
-        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.16.6"
+        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.16.7"
         return HomeAssistantSnapshot(
             appVersion: appVersion,
             deviceName: deviceName,
