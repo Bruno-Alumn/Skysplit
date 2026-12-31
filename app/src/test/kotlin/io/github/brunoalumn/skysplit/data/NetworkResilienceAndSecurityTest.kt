@@ -589,7 +589,7 @@ class NetworkResilienceAndSecurityTest {
         assertEquals(setOf(WeatherModel.ECMWF, WeatherModel.GFS), offlineMerge.preservedStaleModels)
         assertEquals(19.0, offlineMerge.mergedForecasts[WeatherModel.ECMWF]?.points?.first()?.temperatureC)
         assertEquals(
-            "Offline — couldn't refresh",
+            "Couldn't refresh",
             ForecastSwrMerger.buildOfflineOrPartialErrorMessage(offlineMerge, hasVisibleComparison = true),
         )
         assertEquals(

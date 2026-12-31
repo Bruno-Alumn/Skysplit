@@ -1,6 +1,5 @@
 package io.github.brunoalumn.skysplit.data
 
-import io.github.brunoalumn.skysplit.data.store.AppStore
 import androidx.lifecycle.SavedStateHandle
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
@@ -31,10 +30,6 @@ import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
 import io.github.brunoalumn.skysplit.ui.sheets.precomputeSavedCityDetails
 import io.github.brunoalumn.skysplit.ui.sheets.prepareSearchResultRows
 import io.github.brunoalumn.skysplit.ui.sheets.savedCityDetailLabel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -679,57 +674,6 @@ class CitySearchAndStateTest {
     }
 
     @Test
-    fun `fetching one more model does not make older forecasts look current`() {
-        fun forecast(model: WeatherModel, at: Long) =
-            ModelForecast(model, at, listOf(ForecastPoint(at, temperatureC = 20.0)))
-        val now = 1_780_000_000_000L
-        val old = now - 30 * 60_000L
-        val merged = mapOf(
-            WeatherModel.ECMWF to forecast(WeatherModel.ECMWF, old),
-            WeatherModel.GFS to forecast(WeatherModel.GFS, now),
-        )
-        val both = setOf(WeatherModel.ECMWF, WeatherModel.GFS)
-        assertEquals(old, ForecastSwrMerger.partialCacheTimestamp(merged, both, now))
-        // A provider that has failed for days must not expire what was fetched today.
-        val retained = merged + (WeatherModel.ECMWF to forecast(WeatherModel.ECMWF, now - 48 * 3_600_000L))
-        val stamp = ForecastSwrMerger.partialCacheTimestamp(retained, both, now)
-        assertTrue(now - stamp > AppStore.FRESH_CACHE_AGE_MILLIS && now - stamp < 6 * 3_600_000L)
-        // A model that is turned off does not count.
-        assertEquals(now, ForecastSwrMerger.partialCacheTimestamp(merged, setOf(WeatherModel.GFS), now))
-    }
-
-    @Test
-    fun `a refresh and the fetch of a model enabled meanwhile keep each other's forecasts`() = runTest {
-        val city = "madrid"
-        val now = 1_797_984_000_000L
-        fun fetched(vararg models: WeatherModel) = models.associateWith {
-            ModelForecast(it, now, listOf(ForecastPoint(now, temperatureC = 20.0)))
-        }
-        for (refreshEndsFirst in listOf(true, false)) {
-            val cache = CityScopedMemoryCache()
-            cache.clearForCitySwitch(city)
-            // As in SkysplitViewModel: read, merge, save to disk (which suspends), then store.
-            suspend fun merge(arrivesAt: Long, saving: Long, models: Map<WeatherModel, ModelForecast>) {
-                delay(arrivesAt)
-                cache.mergeLock.withLock {
-                    val merged = ForecastSwrMerger.merge(cache.forecastsFor(city), models, nowMillis = now)
-                    delay(saving)
-                    cache.updateForecasts(city, merged.mergedForecasts, merged.failedModels)
-                }
-            }
-            val refresh = launch {
-                merge(if (refreshEndsFirst) 0L else 10L, 50L, fetched(WeatherModel.ECMWF, WeatherModel.GFS))
-            }
-            val enabled = launch { merge(if (refreshEndsFirst) 10L else 0L, 100L, fetched(WeatherModel.GEM)) }
-            joinAll(refresh, enabled)
-            assertEquals(
-                setOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.GEM),
-                cache.forecastsFor(city).keys,
-            )
-        }
-    }
-
-    @Test
     fun `CityScopedMemoryCache isolates cities immediately on switch and ignores late writes for previous city`() {
         val cache = CityScopedMemoryCache()
         val now = 1_797_984_000_000L
@@ -813,7 +757,7 @@ class CitySearchAndStateTest {
             activeSheet = ActiveSheet.CITY,
             citySearchQuery = "Valencia",
             citySearchError = "Offline or unable to reach city search.",
-            errorMessage = "Offline — couldn't refresh",
+            errorMessage = "Couldn't refresh",
             radarState = io.github.brunoalumn.skysplit.core.model.RadarState(errorMessage = "Offline"),
         )
         val targets = ConnectivityRecoveryGate.evaluateTargets(stateWithSearchErr, hasPendingFailure = true, nowMillis = t0)

@@ -1325,9 +1325,9 @@ private fun OfflineOrPartialBanner(
     val bannerText = when {
         errorMessage != null -> {
             val age = formatRelativeAge(comparison.lastUpdatedMillis, nowMillis)
-            if (age.isNotEmpty()) "${stringResource(R.string.offline_cached, age)} · $errorMessage" else errorMessage
+            if (age.isNotEmpty()) "$errorMessage · ${stringResource(R.string.updated_age, age)}" else errorMessage
         }
-        isStale -> stringResource(R.string.offline_cached, formatRelativeAge(comparison.lastUpdatedMillis, nowMillis))
+        isStale -> stringResource(R.string.updated_age, formatRelativeAge(comparison.lastUpdatedMillis, nowMillis))
         failedSummary.isNotEmpty() -> failedSummary
         else -> null
     } ?: return

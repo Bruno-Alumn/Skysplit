@@ -38,7 +38,7 @@
     <string name="forecast_unavailable">Forecast unavailable</string>
     <string name="no_forecast_loaded">No forecast loaded yet.</string>
     <string name="choose_city_cta">Choose a city</string>
-    <string name="offline_cached">Cached · %1$s</string>
+    <string name="updated_age">Updated %1$s</string>
     <string name="update_available_cd">Update available</string>
     <string name="share_chooser_title">Share Skysplit forecast</string>
     <string name="widget_consensus_name">Consensus weather</string>

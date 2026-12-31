@@ -1217,6 +1217,7 @@ class SkysplitBackgroundWorker(
                     nowMillis = alertCheckNowMillis,
                 )
                 var attemptedForecastFetch = false
+                var refreshedAtMillis = freshCache?.fetchedAtMillis
                 val forecasts: Map<WeatherModel, ModelForecast> = if (
                     SkysplitBackgroundPolicy.hasUsableFreshForecasts(
                         forecasts = freshCache?.forecasts,
@@ -1228,13 +1229,13 @@ class SkysplitBackgroundWorker(
                     freshCache!!.forecasts.associateBy { it.model }
                 } else {
                     attemptedForecastFetch = true
-                    val baselineMap = (
-                        freshCache ?: store.readForecastCache(
-                            cityId = activeCity.id,
-                            maxAgeMillis = AppStore.EXTENDED_OFFLINE_CACHE_AGE_MILLIS,
-                            nowMillis = alertCheckNowMillis,
-                        )
-                        )?.forecasts?.associateBy { it.model }.orEmpty()
+                    val baseline = freshCache ?: store.readForecastCache(
+                        cityId = activeCity.id,
+                        maxAgeMillis = AppStore.EXTENDED_OFFLINE_CACHE_AGE_MILLIS,
+                        nowMillis = alertCheckNowMillis,
+                    )
+                    refreshedAtMillis = baseline?.fetchedAtMillis
+                    val baselineMap = baseline?.forecasts?.associateBy { it.model }.orEmpty()
                     val fetched = client.fetchForecasts(
                         city = activeCity,
                         models = persisted.settings.enabledModels,
@@ -1254,6 +1255,7 @@ class SkysplitBackgroundWorker(
                             mergeResult.cacheTimestampMillis,
                         )
                         updatedForecastCache = true
+                        refreshedAtMillis = mergeResult.cacheTimestampMillis
                     }
                     mergeResult.mergedForecasts
                 }
@@ -1292,6 +1294,7 @@ class SkysplitBackgroundWorker(
                             nowMillis = alertCheckNowMillis,
                             modelWeights = weights,
                             customOutdoorThresholds = persisted.settings.customOutdoorThresholds,
+                            refreshedAtMillis = refreshedAtMillis,
                         )
 
                         val resolvedClock = when (persisted.settings.clockFormat) {

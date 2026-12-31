@@ -47,11 +47,11 @@ object CityGlanceEngine {
         val weatherCodes = ArrayList<Int>(activeModels.size)
         var currentRainy = 0
         var currentRainReporting = 0
-        var latestFetched = fetchedAtMillis
+        var newestForecast = 0L
 
         for (model in activeModels) {
             val mf = byModel.getValue(model)
-            if (mf.fetchedAtMillis > latestFetched) latestFetched = mf.fetchedAtMillis
+            if (mf.fetchedAtMillis > newestForecast) newestForecast = mf.fetchedAtMillis
 
             val pt = aligned.getValue(model)[0] ?: continue
             pt.temperatureC?.takeIf { it.isFinite() }?.let { tempsNow.add(it) }
@@ -128,7 +128,7 @@ object CityGlanceEngine {
             isRainNow = currentRainReporting > 0 && currentRainy * 2 >= currentRainReporting && currentRainy > 0,
             tempC = tempEnvelope?.median,
         )
-        val isStale = latestFetched > 0L && (nowMillis - latestFetched) > STALE_GLANCE_MILLIS
+        val isStale = (ConsensusEngine.updatedAt(fetchedAtMillis, newestForecast) ?: 0L) > 0L && (nowMillis - (ConsensusEngine.updatedAt(fetchedAtMillis, newestForecast) ?: 0L)) > STALE_GLANCE_MILLIS
 
         return CityGlance(
             cityId = city.id,
@@ -142,7 +142,7 @@ object CityGlanceEngine {
             isRainNow = isRainNow,
             weatherCode = dominantCode,
             isDaylight = isDaylight,
-            fetchedAtMillis = latestFetched,
+            fetchedAtMillis = (ConsensusEngine.updatedAt(fetchedAtMillis, newestForecast) ?: 0L),
             isStale = isStale,
         )
     }

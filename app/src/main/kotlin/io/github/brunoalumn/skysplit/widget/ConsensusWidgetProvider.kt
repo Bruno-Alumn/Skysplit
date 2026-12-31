@@ -410,6 +410,7 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
                         nowMillis = nowMillis,
                         modelWeights = weights,
                         customOutdoorThresholds = persisted.settings.customOutdoorThresholds,
+                        refreshedAtMillis = cached?.fetchedAtMillis,
                     )
                 } else {
                     null

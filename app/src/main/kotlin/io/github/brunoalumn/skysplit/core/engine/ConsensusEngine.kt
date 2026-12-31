@@ -99,11 +99,21 @@ object ConsensusEngine {
     private const val SUITABLE_HOUR_WEIGHT = 0.5
 
     /**
+     * How current the shown forecasts are: the last refresh of the city ([refreshedAtMillis]), or the newest forecast
+     * shown when that is older, as with a model that failed in the last refresh. Null when neither is known.
+     */
+    internal fun updatedAt(refreshedAtMillis: Long?, newestForecastMillis: Long): Long? =
+        listOfNotNull(refreshedAtMillis, newestForecastMillis).filter { it > 0L }.minOrNull()
+
+    /**
      * Computes the full [ComparisonData] snapshot for [city] from raw [modelForecasts].
      *
      * When [modelWeights] contains at least 2 ranked models, [MetricEnvelope.median] holds the
      * accuracy-weighted consensus and [MetricEnvelope.unweightedMedian] preserves the standard
      * unweighted median for direct comparison.
+     *
+     * [refreshedAtMillis] is when the city was last refreshed. Without it, the newest forecast counts, which is too
+     * recent if only one model was fetched later.
      */
     fun compute(
         city: City,
@@ -113,6 +123,7 @@ object ConsensusEngine {
         nowMillis: Long = System.currentTimeMillis(),
         modelWeights: Map<WeatherModel, Double> = emptyMap(),
         customOutdoorThresholds: CustomOutdoorThresholds = CustomOutdoorThresholds(),
+        refreshedAtMillis: Long? = null,
     ): ComparisonData {
         val timeZone = ForecastAligner.resolveTimeZone(city.timeZoneId)
         val orderedEnabled = WeatherModel.entries.filter { it in enabledModels }
@@ -136,7 +147,7 @@ object ConsensusEngine {
             }
         }
 
-        val lastUpdated = if (latestFetchMillis > 0L) latestFetchMillis else nowMillis
+        val lastUpdated = updatedAt(refreshedAtMillis, latestFetchMillis) ?: nowMillis
         if (activeModels.isEmpty()) {
             return ComparisonData(
                 city = city,

@@ -388,7 +388,7 @@ class Pass11AdversarialRegressionTest {
         assertTrue(portalMerge.hasAnyValidData)
         assertEquals(t0, portalMerge.cacheTimestampMillis)
         assertEquals(
-            "Network sign-in required — showing cached forecast",
+            "Wi-Fi needs you to sign in",
             ForecastSwrMerger.buildOfflineOrPartialErrorMessage(portalMerge, hasVisibleComparison = true),
         )
         assertEquals(
