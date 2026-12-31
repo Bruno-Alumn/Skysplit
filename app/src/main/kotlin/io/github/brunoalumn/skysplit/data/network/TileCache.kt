@@ -399,6 +399,8 @@ class TileCache internal constructor(
     private data class FailureRecord(
         val failedAtMillis: Long,
         val backoffMillis: Long,
+        /** The server or the network rests, and nothing is wrong with the tile. */
+        val isTemporary: Boolean,
     )
 
     private val inFlightLock = Any()
@@ -438,10 +440,14 @@ class TileCache internal constructor(
         return bmp
     }
 
-    /** Whether a visible tile has loaded, or failed by itself. While its server or the network rests, it may still come. */
+    /**
+     * Whether a visible tile has loaded, or failed by itself. It may still come when its server or the network did not
+     * answer.
+     */
     fun isSettled(url: String, nowMillis: Long = System.currentTimeMillis()): Boolean =
         getCached(url) != null || loadedVisible.contains(url) || isFrameExpired(url, nowMillis) ||
-            (millisUntilHostRetry(url, nowMillis) == 0L && millisUntilRetry(url, nowMillis) > 0L)
+            (millisUntilHostRetry(url, nowMillis) == 0L && millisUntilRetry(url, nowMillis) > 0L &&
+                failures[url]?.isTemporary == false)
 
     /** Debug-only helper to pre-populate a synthetic demo radar tile without hitting the network. */
     internal fun putDemoTile(url: String, bitmap: Bitmap) {
@@ -495,16 +501,21 @@ class TileCache internal constructor(
      * next animation frame). Stale visible and prefetch batches are cancelled cleanly while
      * still-visible URLs remain attached to their deduplicated in-flight downloads.
      * Visible tiles that fail are asked for again, until another request or [cancelPendingLoads].
+     *
+     * @param awaitedUrls tiles that are not on screen yet, but are waited for as if they were. They get no protected
+     *   place in the memory: those that left it come back from the disk.
      */
     fun requestTiles(
         scope: CoroutineScope,
         visibleUrls: List<String>,
         optionalUrls: List<String> = emptyList(),
+        awaitedUrls: List<String> = emptyList(),
         onTileLoaded: () -> Unit,
     ) {
         val now = System.currentTimeMillis()
         val visible = visibleUrls.toHashSet()
-        val missingVisible = visibleUrls
+        val awaited = awaitedUrls.filterNot { it in visible }
+        val missingVisible = (visibleUrls + awaited.filterNot { it in loadedVisible })
             .distinct()
             .filter { it.isNotBlank() && getCached(it) == null }
         val pendingVisible = missingVisible.filterNot { shouldSkip(it, now) }
@@ -517,7 +528,7 @@ class TileCache internal constructor(
         synchronized(requestBatchLock) {
             val gen = requestGeneration.incrementAndGet()
             memory.protect(visible)
-            loadedVisible.retainAll(visible)
+            loadedVisible.retainAll(visible + awaited)
             // Cancel any previous prefetch batch immediately so stale prefetch cannot compete with new viewport tiles.
             prefetchJob.getAndSet(null)?.cancel()
 
@@ -833,7 +844,7 @@ class TileCache internal constructor(
                         } else {
                             bumpAtomicMax(rainViewerBackoffUntilMillis, failNow + retryMs)
                         }
-                        recordUrlFailure(url, failNow, backoffMillis = retryMs)
+                        recordUrlFailure(url, failNow, backoffMillis = retryMs, isTemporary = true)
                     }
                     404, 410 -> {
                         recordUrlFailure(url, failNow, backoffMillis = EXPIRED_TILE_BACKOFF_MILLIS)
@@ -852,7 +863,7 @@ class TileCache internal constructor(
                         bumpAtomicMax(offlineBackoffUntilMillis, failNow + OFFLINE_BACKOFF_MILLIS)
                     }
                 }
-                recordUrlFailure(url, failNow)
+                recordUrlFailure(url, failNow, isTemporary = true)
                 null
             } catch (_: Exception) {
                 recordUrlFailure(url)
@@ -911,8 +922,9 @@ class TileCache internal constructor(
         url: String,
         nowMillis: Long = System.currentTimeMillis(),
         backoffMillis: Long = failureBackoffMillis,
+        isTemporary: Boolean = false,
     ) {
-        failures[url] = FailureRecord(failedAtMillis = nowMillis, backoffMillis = backoffMillis)
+        failures[url] = FailureRecord(nowMillis, backoffMillis, isTemporary)
         pruneExpiredFailures(nowMillis)
     }
 

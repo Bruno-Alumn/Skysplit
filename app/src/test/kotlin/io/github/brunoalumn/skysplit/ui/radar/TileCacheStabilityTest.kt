@@ -23,6 +23,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -286,6 +288,18 @@ class TileCacheStabilityTest {
         assertTrue(cache.sizeBytes() <= 1_000L)
     }
 
+    /** Answers with a server error, unless [onRequest] throws. */
+    private fun answeringCache(dir: File, onRequest: (String) -> Unit) = TileCache(
+        cacheDir = dir,
+        httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            onRequest(chain.request().url.toString())
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(500).message("Error")
+                .body(ByteArray(0).toResponseBody("text/plain".toMediaType())).build()
+        }.build(),
+        retryPolicy = HttpRetryPolicy(maxRetries = 0, baseDelayMillis = 1L),
+        failureBackoffMillis = 60_000L,
+    )
+
     /** Counts the requests for each URL and answers all with a server error. */
     private fun failingCache(dir: File, hits: ConcurrentHashMap<String, AtomicInteger>, backoffMillis: Long, code: Int = 500) = TileCache(
         cacheDir = dir,
@@ -413,6 +427,62 @@ class TileCacheStabilityTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test
+    fun `playback does not step onto an image that the network did not deliver`(@TempDir tempDir: File) = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            for ((name, error) in listOf("timeout" to SocketTimeoutException(), "offline" to UnknownHostException())) {
+                val hits = AtomicInteger()
+                val cache = answeringCache(File(tempDir, name)) { hits.incrementAndGet(); throw error }
+                val url = "https://tilecache.rainviewer.com/v2/radar/1700000000/512/7/62/48/2/1_1.png"
+                cache.requestTiles(scope, listOf(url), onTileLoaded = {})
+                assertTrue(waitUntil { hits.get() == 1 && cache.inFlightCount() == 0 }, name)
+                delay(100L)
+                assertFalse(cache.isSettled(url), name)
+                cache.cancelPendingLoads()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `the image that playback waits for goes on loading while others repeat`(@TempDir tempDir: File) = runBlocking {
+        val hits = ConcurrentHashMap<String, AtomicInteger>()
+        val answer = CountDownLatch(1)
+        val cache = answeringCache(tempDir) { url ->
+            hits.computeIfAbsent(url) { AtomicInteger() }.incrementAndGet()
+            answer.await(5L, TimeUnit.SECONDS)
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        fun rain(frame: Int) = "https://tilecache.rainviewer.com/v2/radar/$frame/512/7/62/48/2/1_1.png"
+        try {
+            cache.requestTiles(scope, listOf(rain(3)), onTileLoaded = {})
+            assertTrue(waitUntil { hits.containsKey(rain(3)) })
+            cache.requestTiles(scope, listOf(rain(1)), awaitedUrls = listOf(rain(3)), onTileLoaded = {})
+            cache.requestTiles(scope, listOf(rain(2)), awaitedUrls = listOf(rain(3)), onTileLoaded = {})
+            assertTrue(waitUntil { cache.inFlightCount() == 2 }, "the awaited image and the one on screen")
+            // Nobody waits for the others anymore.
+            cache.requestTiles(scope, listOf(rain(2)), awaitedUrls = listOf(rain(3)), onTileLoaded = {})
+            delay(100L)
+            assertEquals(2, cache.inFlightCount())
+            answer.countDown()
+            assertTrue(waitUntil { cache.inFlightCount() == 0 })
+            assertEquals(1, hits.getValue(rain(3)).get())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `playback waits for one image at a time, and for none once the map moved`() {
+        assertEquals("/6", RadarMath.awaitedFramePath(null, "/6", isNextLoaded = false, hasMoved = false))
+        assertEquals("/6", RadarMath.awaitedFramePath("/6", "/3", isNextLoaded = true, hasMoved = false)) // repeats others
+        assertNull(RadarMath.awaitedFramePath("/6", "/6", isNextLoaded = true, hasMoved = false))
+        assertNull(RadarMath.awaitedFramePath("/6", "/3", isNextLoaded = true, hasMoved = true))
+        assertEquals("/3", RadarMath.awaitedFramePath("/6", "/3", isNextLoaded = false, hasMoved = true))
     }
 
     @Test

@@ -4,6 +4,16 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.3
+
+**Android, Mac & iOS/iPadOS — Radar Playback on Slow & Lost Connections**
+- **Android:** when the connection is lost or too slow, playing the radar repeats the images that have loaded, instead of showing maps without their rain
+- **Android:** on a slow connection, the image that playback waits for goes on loading while others repeat, instead of starting again each time
+- **Android:** when the radar server asks to be left alone, the list of images also waits as long as it asks, up to an hour, and the radar says that the server is busy, not that you are offline
+- **Mac, iPhone & iPad:** a server that asks for a short break is asked again right after it, instead of after 30 seconds
+- **Mac, iPhone & iPad:** playing the radar goes on correctly when the list of images becomes shorter in the meantime
+
+
 # Skysplit 2.16.2
 
 **Android, Mac & iOS/iPadOS — Radar Playback That Waits for the Rain**

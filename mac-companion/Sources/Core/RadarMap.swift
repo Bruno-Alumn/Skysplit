@@ -1153,6 +1153,30 @@ func isTemporaryFailure(_ error: Error) -> Bool {
     return (error as? URLError).map { !own.contains($0.code) } ?? false
 }
 
+/// How long to leave alone what couldn't be downloaded: as long as its server asks, or `delay`.
+func retryWait(after error: Error, delay: TimeInterval) -> TimeInterval {
+    (error as? ServerBusy)?.remaining ?? delay
+}
+
+/// The order in which playback shows the images of the radar.
+enum RadarPlayback {
+    /// The image after `frame`, of `count`.
+    static func following(_ frame: Int, count: Int) -> Int {
+        frame >= 0 && frame < count - 1 ? frame + 1 : 0
+    }
+
+    /// The image to show now. While the following one hasn't loaded, it repeats those since `loopStart`, which have.
+    /// The list may have become shorter in the meantime.
+    static func next(after frame: Int, count: Int, loopStart: inout Int, isLoaded: (Int) -> Bool) -> Int {
+        let following = following(frame, count: count)
+        if isLoaded(following) { return following }
+        if !(0..<count).contains(loopStart) || !isLoaded(loopStart) {
+            loopStart = min(max(frame, 0), max(count - 1, 0))
+        }
+        return loopStart
+    }
+}
+
 /// How long a server that answered 429 or 503 wants to be left alone.
 struct ServerCooldown: Sendable {
     private static let limits: ClosedRange<TimeInterval> = 10...3600

@@ -115,7 +115,12 @@ interface SkysplitActions {
     fun getCachedRadarTile(url: String): Bitmap?
     /** Whether a tile that was requested has loaded, or failed by itself. */
     fun isRadarTileSettled(url: String): Boolean
-    fun requestRadarTiles(urls: List<String>, optionalUrls: List<String> = emptyList())
+    /** @param awaitedUrls the tiles of an image that playback waits for while it shows others. */
+    fun requestRadarTiles(
+        urls: List<String>,
+        optionalUrls: List<String> = emptyList(),
+        awaitedUrls: List<String> = emptyList(),
+    )
 
     // Accuracy
     fun selectAccuracyMetric(metric: AccuracyMetric)
@@ -200,7 +205,11 @@ object NoOpSkysplitActions : SkysplitActions {
     override fun toggleRadarCityPins() = Unit
     override fun getCachedRadarTile(url: String): Bitmap? = null
     override fun isRadarTileSettled(url: String): Boolean = true
-    override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) = Unit
+    override fun requestRadarTiles(
+        urls: List<String>,
+        optionalUrls: List<String>,
+        awaitedUrls: List<String>,
+    ) = Unit
     override fun selectAccuracyMetric(metric: AccuracyMetric) = Unit
     override fun verifyAccuracyNow() = Unit
     override fun exportAccuracy(format: AccuracyExportFormat) = Unit

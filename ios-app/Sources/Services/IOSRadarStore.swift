@@ -849,7 +849,7 @@ final class IOSRadarStore: ObservableObject {
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
                     if !Task.isCancelled {
-                        let wait = max(self.tileRetryDelay, (error as? ServerBusy)?.remaining ?? 0)
+                        let wait = retryWait(after: error, delay: self.tileRetryDelay)
                         self.failedBackoff.record(address, now: Date(), cooldown: wait, isTemporary: isTemporaryFailure(error))
                         if self.isActive && !self.isDemoMode {
                             self.prefetchVisibleTiles()
@@ -892,19 +892,16 @@ final class IOSRadarStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 // Rather a pause than an image with holes in it.
                 var waited: TimeInterval = 0
-                while !self.isDemoMode, !self.isFrameLoaded((self.frameIndex + 1) % tl.frames.count),
+                while !self.isDemoMode, !self.isFrameLoaded(RadarPlayback.following(self.frameIndex, count: tl.frames.count)),
                       waited < Self.maxFrameLoadingTime, !Task.isCancelled, self.isPlaying {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     waited += 0.1
                 }
                 guard !Task.isCancelled, self.isPlaying, let currentTL = self.timeline, !currentTL.frames.isEmpty else { break }
-                let next = (self.frameIndex + 1) % currentTL.frames.count
+                let count = currentTL.frames.count
                 // Then it repeats those that have loaded.
-                if !self.isDemoMode, !self.isFrameLoaded(next) {
-                    if !self.isFrameLoaded(loopStart) { loopStart = self.frameIndex }
-                    self.frameIndex = min(loopStart, currentTL.frames.count - 1)
-                } else {
-                    self.frameIndex = next
+                self.frameIndex = RadarPlayback.next(after: self.frameIndex, count: count, loopStart: &loopStart) {
+                    self.isDemoMode || self.isFrameLoaded($0)
                 }
                 if !self.isDemoMode {
                     self.prefetchVisibleTiles()

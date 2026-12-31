@@ -247,6 +247,7 @@ fun RadarTab(
     }
 
     val nextFrameTiles = remember { AtomicReference<Pair<String?, List<String>>>(null to emptyList()) }
+    var awaitedFramePath by remember { mutableStateOf<String?>(null) }
 
     // Battery-efficient playback loop: runs strictly in RESUMED and stops cleanly on single frame.
     LaunchedEffect(
@@ -257,6 +258,7 @@ fun RadarTab(
     ) {
         if (!state.radarState.isPlaying || state.radarState.frames.size < 2) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            awaitedFramePath = null
             // The images since this one have loaded, for this place of the map.
             var loopStart = latestRadarState.activeFrameIndex
             var loopCamera = Triple(cameraLat, cameraLon, cameraZoom)
@@ -286,6 +288,13 @@ fun RadarTab(
                 val latestCount = latest.frames.size
                 if (!latest.isPlaying || latestCount < 2) break
                 val camera = Triple(cameraLat, cameraLon, cameraZoom)
+                // Before the image changes, so that its downloads go on.
+                awaitedFramePath = RadarMath.awaitedFramePath(
+                    awaited = awaitedFramePath,
+                    nextPath = latest.frames[(latest.activeFrameIndex + 1) % latestCount].path,
+                    isNextLoaded = isNextLoaded,
+                    hasMoved = camera != loopCamera,
+                )
                 if (camera != loopCamera) {
                     loopCamera = camera
                     loopStart = latest.activeFrameIndex
@@ -491,6 +500,7 @@ fun RadarTab(
                         isScrubbing = isScrubbingTimeline,
                         onBaseTilesReady = { hasTabletopBaseTiles = it },
                         onNextFrameTiles = { path, urls -> nextFrameTiles.set(path to urls) },
+                        awaitedFramePath = awaitedFramePath,
                         modifier = Modifier.fillMaxSize(),
                     )
                     RadarWindLayer(
@@ -684,6 +694,7 @@ fun RadarTab(
                     isScrubbing = isScrubbingTimeline,
                     onBaseTilesReady = { hasLoadedBaseTiles = it },
                     onNextFrameTiles = { path, urls -> nextFrameTiles.set(path to urls) },
+                    awaitedFramePath = awaitedFramePath,
                     modifier = Modifier.fillMaxSize(),
                 )
                 RadarWindLayer(

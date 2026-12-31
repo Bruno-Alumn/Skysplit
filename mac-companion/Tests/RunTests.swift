@@ -10105,6 +10105,27 @@ enum RunTests {
             expectEqual(note(429, nil, at: noon.addingTimeInterval(1000)), 30)
             expectEqual(note(429, "999999", at: noon.addingTimeInterval(1000)), 3600)
 
+            // Exactly as long as it asks: neither longer for a short wait, nor shorter for a long one.
+            expectEqual(retryWait(after: ServerBusy(remaining: 10), delay: 30), 10)
+            expectEqual(retryWait(after: ServerBusy(remaining: 900), delay: 30), 900)
+            expectEqual(retryWait(after: URLError(.timedOut), delay: 30), 30)
+
+            // Playback goes on when the next image is there, and repeats those that are until then.
+            func play(_ frame: Int, count: Int, since start: Int, loaded: Set<Int>) -> [Int] {
+                var loopStart = start
+                let next = RadarPlayback.next(after: frame, count: count, loopStart: &loopStart, isLoaded: loaded.contains)
+                return [next, loopStart]
+            }
+            expectEqual(play(5, count: 13, since: 2, loaded: [2, 3, 4, 5, 6]), [6, 2])
+            expectEqual(play(12, count: 13, since: 2, loaded: [0, 2]), [0, 2])
+            expectEqual(play(5, count: 13, since: 2, loaded: [2, 3, 4, 5]), [2, 2])
+            expectEqual(play(5, count: 13, since: 2, loaded: [5]), [5, 5]) // the first ones left the memory, or the map moved
+            // The list became shorter: an image that is no longer in it is never shown, even if nothing of it is missing.
+            expectEqual(play(1, count: 3, since: 9, loaded: [1, 9]), [1, 1])
+            expectEqual(play(8, count: 3, since: 9, loaded: [8, 9]), [2, 2])
+            expectEqual(play(8, count: 3, since: 1, loaded: [0, 1]), [0, 1])
+            expectEqual(play(0, count: 0, since: 0, loaded: []), [0, 0])
+
             var backoff = RadarFailureBackoff()
             var waiting = RadarFailureBackoff()
             waiting.record("a", now: noon, cooldown: 30)

@@ -78,13 +78,14 @@ internal fun RadarMapCanvas(
     radarState: RadarState,
     useImperialDistance: Boolean,
     getCachedTile: (String) -> Bitmap?,
-    onRequestTiles: (visibleUrls: List<String>, prefetchUrls: List<String>) -> Unit,
+    onRequestTiles: (visibleUrls: List<String>, prefetchUrls: List<String>, awaitedUrls: List<String>) -> Unit,
     onTransform: (newCenter: GeoPoint, newZoom: Float) -> Unit,
     onDoubleTapZoom: (focalOffsetFromCenterPxX: Float, focalOffsetFromCenterPxY: Float) -> Unit,
     modifier: Modifier = Modifier,
     isScrubbing: Boolean = false,
     onBaseTilesReady: (Boolean) -> Unit = {},
     onNextFrameTiles: (path: String?, urls: List<String>) -> Unit = { _, _ -> },
+    awaitedFramePath: String? = null,
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
@@ -190,11 +191,11 @@ internal fun RadarMapCanvas(
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     isLifecycleResumed = false
-                    latestOnRequestTiles(emptyList(), emptyList())
+                    latestOnRequestTiles(emptyList(), emptyList(), emptyList())
                 }
                 Lifecycle.Event.ON_STOP -> {
                     isLifecycleResumed = false
-                    latestOnRequestTiles(emptyList(), emptyList())
+                    latestOnRequestTiles(emptyList(), emptyList(), emptyList())
                     imageBitmapCache.clear()
                 }
                 else -> Unit
@@ -203,7 +204,7 @@ internal fun RadarMapCanvas(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            latestOnRequestTiles(emptyList(), emptyList())
+            latestOnRequestTiles(emptyList(), emptyList(), emptyList())
             imageBitmapCache.clear()
         }
     }
@@ -353,6 +354,16 @@ internal fun RadarMapCanvas(
         }
     }
 
+    // Its downloads would start again from the beginning at each turn otherwise, and never end on a slow connection.
+    val awaitedUrls = remember(radarTileSet, radarState.host, radarState.isPlaying, radarState.frames, awaitedFramePath) {
+        val awaited = radarState.frames.firstOrNull { radarState.isPlaying && it.path == awaitedFramePath }
+        if (radarState.host.isNotBlank() && awaited != null) {
+            radarTileSet.visible.map { RadarMath.rainViewerTileUrl(radarState.host, awaited.path, it.coord) }
+        } else {
+            emptyList()
+        }
+    }
+
     val prefetchUrls = remember(
         osmTileSet,
         radarTileSet,
@@ -400,13 +411,13 @@ internal fun RadarMapCanvas(
         }
     }
 
-    LaunchedEffect(isLifecycleResumed, resumeGeneration, visibleUrls, nextFrameUrls, prefetchUrls, isScrubbing) {
+    LaunchedEffect(isLifecycleResumed, resumeGeneration, visibleUrls, nextFrameUrls, awaitedUrls, prefetchUrls, isScrubbing) {
         if (!isLifecycleResumed) {
-            latestOnRequestTiles(emptyList(), emptyList())
+            latestOnRequestTiles(emptyList(), emptyList(), emptyList())
         } else {
             val effectivePrefetch = if (isScrubbing) emptyList() else prefetchUrls
             if (visibleUrls.isNotEmpty() || effectivePrefetch.isNotEmpty()) {
-                latestOnRequestTiles(visibleUrls + nextFrameUrls, effectivePrefetch)
+                latestOnRequestTiles(visibleUrls + nextFrameUrls, effectivePrefetch, awaitedUrls)
             }
             latestOnNextFrameTiles(nextFrame?.path, nextFrameUrls)
         }

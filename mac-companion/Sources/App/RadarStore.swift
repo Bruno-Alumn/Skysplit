@@ -864,21 +864,19 @@ final class RadarStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
                 if Task.isCancelled || !self.isActive { break }
 
-                let next = isLatest ? 0 : self.frameIndex + 1
+                let next = RadarPlayback.following(self.frameIndex, count: timeline.frames.count)
                 // Rather a pause than an image with holes in it.
                 var waited: TimeInterval = 0
                 while !self.isFrameLoaded(next), waited < Self.maxFrameLoadingTime, !Task.isCancelled, self.isActive {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     waited += 0.1
                 }
-                if Task.isCancelled || !self.isActive { break }
+                // The list may have been refreshed in the meantime.
+                guard !Task.isCancelled, self.isActive, let count = self.timeline?.frames.count, count > 1 else { break }
                 // Then it repeats those that have loaded.
-                if !self.isFrameLoaded(next) {
-                    if !self.isFrameLoaded(loopStart) { loopStart = self.frameIndex }
-                    self.frameIndex = min(loopStart, (self.timeline?.latestIndex ?? 0))
-                } else {
-                    self.frameIndex = min(next, (self.timeline?.latestIndex ?? 0))
-                }
+                self.frameIndex = RadarPlayback.next(
+                    after: self.frameIndex, count: count, loopStart: &loopStart, isLoaded: self.isFrameLoaded
+                )
                 // The memory may not hold every image: those that left it come back from the disk.
                 self.enqueue(self.neededAddresses(allFrames: false), isComplete: false)
             }
@@ -983,7 +981,7 @@ final class RadarStore: ObservableObject {
                         self.failures.record(address, now: now, cooldown: Self.expiredTileBackoff)
                         self.handleExpiredManifest(now: now)
                     } else {
-                        let wait = max(self.tileRetryDelay, (error as? ServerBusy)?.remaining ?? 0)
+                        let wait = retryWait(after: error, delay: self.tileRetryDelay)
                         self.failures.record(address, now: now, cooldown: wait, isTemporary: isTemporaryFailure(error))
                     }
                 }

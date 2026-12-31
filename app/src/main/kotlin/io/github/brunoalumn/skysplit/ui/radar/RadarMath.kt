@@ -223,6 +223,16 @@ object RadarMath {
     }
 
     /**
+     * The path of the image that playback waits for while it repeats others, or null. A moved map ([hasMoved]) needs
+     * other tiles, so that an earlier one is no longer worth its requests.
+     */
+    fun awaitedFramePath(awaited: String?, nextPath: String?, isNextLoaded: Boolean, hasMoved: Boolean): String? = when {
+        !isNextLoaded -> nextPath
+        hasMoved || awaited == nextPath -> null
+        else -> awaited
+    }
+
+    /**
      * Adjacent animation frame indices to preload around [activeIndex].
      * Returns an empty list on cellular/metered connections so radio battery and data are preserved.
      */

@@ -2446,17 +2446,19 @@ class SkysplitViewModel(
                         ),
                     )
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 connectivityRecoveryGate.markFailure()
+                val isServerBusy = e is HttpStatusException && (e.code == 429 || e.code == 503)
                 _uiState.update { state ->
                     state.copy(
                         radarState = state.radarState.copy(
                             isLoading = false,
                             isPlaying = if (state.radarState.frames.size < 2) false else state.radarState.isPlaying,
-                            errorMessage = if (state.radarState.frames.isEmpty()) {
-                                "Offline or unable to load radar frames"
-                            } else {
-                                "Offline · showing last loaded radar"
+                            errorMessage = when {
+                                isServerBusy && state.radarState.frames.isEmpty() -> "The radar server is busy. Try again later"
+                                isServerBusy -> "Radar server busy · showing last loaded radar"
+                                state.radarState.frames.isEmpty() -> "Offline or unable to load radar frames"
+                                else -> "Offline · showing last loaded radar"
                             },
                         ),
                     )
@@ -2523,7 +2525,11 @@ class SkysplitViewModel(
 
     override fun isRadarTileSettled(url: String): Boolean = tileCache.isSettled(url)
 
-    override fun requestRadarTiles(urls: List<String>, optionalUrls: List<String>) {
+    override fun requestRadarTiles(
+        urls: List<String>,
+        optionalUrls: List<String>,
+        awaitedUrls: List<String>,
+    ) {
         if (urls.isEmpty() && optionalUrls.isEmpty()) {
             tileVersionBumpJob?.cancel()
             tileCache.cancelPendingLoads()
@@ -2545,6 +2551,7 @@ class SkysplitViewModel(
             scope = viewModelScope,
             visibleUrls = urls,
             optionalUrls = gatedOptional,
+            awaitedUrls = awaitedUrls,
             onTileLoaded = ::scheduleTileVersionBump,
         )
     }

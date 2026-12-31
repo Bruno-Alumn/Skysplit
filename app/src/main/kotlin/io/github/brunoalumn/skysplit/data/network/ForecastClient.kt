@@ -359,12 +359,14 @@ class ForecastClient(
     /**
      * Fetches the RainViewer live radar manifest (`weather-maps.json`).
      */
-    suspend fun fetchRadarManifest(): RadarManifest = withContext(Dispatchers.IO) {
+    suspend fun fetchRadarManifest(
+        nowMillis: Long = System.currentTimeMillis(),
+    ): RadarManifest = withContext(Dispatchers.IO) {
         val url = ForecastEndpoints.RAINVIEWER_MANIFEST_URL
         val host = hostKey(url)
-        val nowMillis = System.currentTimeMillis()
-        val cooldownUntil = rateLimitedUntilByHost[host]
-        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+        val cooldownLeft = rateLimitedUntilByHost[host]?.let { it - nowMillis } ?: 0L
+        // A longer wait than any that is noted means that the clock was set back.
+        if (cooldownLeft in 1L..MAX_RADAR_COOLDOWN_MILLIS) {
             throw HttpStatusException(429, "HTTP 429")
         }
         val body = try {
@@ -375,8 +377,11 @@ class ForecastClient(
                 maxBytes = MAX_MANIFEST_RESPONSE_BYTES,
             )
         } catch (e: HttpStatusException) {
-            if (e.code == 429 || (e.code == 503 && !e.retryAfterHeader.isNullOrBlank())) {
-                recordRateLimit(host, e.retryAfterHeader, nowMillis)
+            // As for the tiles of the radar.
+            if (e.code == 429 || e.code == 503) {
+                val defaultMillis =
+                    if (e.code == 429) DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS else DEFAULT_RADAR_BUSY_COOLDOWN_MILLIS
+                recordRateLimit(host, e.retryAfterHeader, nowMillis, defaultMillis, MAX_RADAR_COOLDOWN_MILLIS)
             }
             throw e
         }
@@ -506,17 +511,23 @@ class ForecastClient(
     private fun hostKey(url: String): String =
         runCatching { url.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault(url)
 
-    private fun recordRateLimit(host: String, retryAfterHeader: String?, nowMillis: Long) {
+    private fun recordRateLimit(
+        host: String,
+        retryAfterHeader: String?,
+        nowMillis: Long,
+        defaultMillis: Long = DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS,
+        maxMillis: Long = MAX_RATE_LIMIT_COOLDOWN_MILLIS,
+    ) {
         val clamped = RetryAfterParser.resolveCooldownMillis(
             header = retryAfterHeader,
             nowMillis = nowMillis,
-            defaultMillis = DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS,
+            defaultMillis = defaultMillis,
             minMillis = MIN_RATE_LIMIT_COOLDOWN_MILLIS,
-            maxMillis = MAX_RATE_LIMIT_COOLDOWN_MILLIS,
+            maxMillis = maxMillis,
         )
         val until = nowMillis + clamped
         rateLimitedUntilByHost.compute(host) { _, prev ->
-            if (prev != null && prev > until) prev else until
+            if (prev != null && prev > until && prev - nowMillis <= maxMillis) prev else until
         }
     }
 
@@ -527,6 +538,8 @@ class ForecastClient(
         internal const val DEFAULT_RATE_LIMIT_COOLDOWN_MILLIS: Long = 60_000L
         internal const val MIN_RATE_LIMIT_COOLDOWN_MILLIS: Long = 15_000L
         internal const val MAX_RATE_LIMIT_COOLDOWN_MILLIS: Long = 10L * 60_000L
+        internal const val DEFAULT_RADAR_BUSY_COOLDOWN_MILLIS: Long = 30_000L
+        internal const val MAX_RADAR_COOLDOWN_MILLIS: Long = 60L * 60_000L
 
         internal fun isValidCoordinate(latitude: Double, longitude: Double): Boolean =
             latitude.isFinite() && longitude.isFinite() &&

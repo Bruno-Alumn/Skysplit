@@ -704,4 +704,45 @@ class Pass11AdversarialRegressionTest {
         assertEquals(1, kolkataBlocks[0].count())
         assertEquals(24, kolkataBlocks[1].count())
     }
+
+    @Test
+    fun `the list of radar images waits as long as its server asks`() {
+        var code = 429
+        var retryAfter: String? = "3600"
+        val asked = AtomicInteger()
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            asked.incrementAndGet()
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("Busy")
+                .apply { retryAfter?.let { header("Retry-After", it) } }
+                .body("".toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val t0 = 1_800_000_000_000L
+        fun isAsked(client: ForecastClient, afterMillis: Long): Boolean {
+            val before = asked.get()
+            assertThrows(IOException::class.java) { runBlocking { client.fetchRadarManifest(nowMillis = t0 + afterMillis) } }
+            return asked.get() > before
+        }
+        fun client() = ForecastClient(httpClient = http, retryPolicy = noDelayRetry)
+
+        val patient = client()
+        assertTrue(isAsked(patient, 0L))
+        assertFalse(isAsked(patient, 59L * 60_000L))
+        assertTrue(isAsked(patient, 60L * 60_000L))
+        // The clock was set back by a day: the wait is not a day longer.
+        assertTrue(isAsked(patient, -24L * 60L * 60_000L))
+        assertFalse(isAsked(patient, -24L * 60L * 60_000L + 1_000L))
+
+        code = 503
+        retryAfter = null
+        val busy = client()
+        assertTrue(isAsked(busy, 0L))
+        assertFalse(isAsked(busy, 29_000L))
+        assertTrue(isAsked(busy, 30_000L))
+
+        // Nothing changes for an answer that does not ask for time.
+        code = 500
+        val failing = client()
+        assertTrue(isAsked(failing, 0L))
+        assertTrue(isAsked(failing, 1L))
+    }
 }
