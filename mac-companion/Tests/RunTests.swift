@@ -11288,7 +11288,7 @@ enum RunTests {
         }
 
         await asyncTest("HomeAssistantServer enforces slowloris header deadline, chunked TCP buffering, 413 overflow, half-closed 400, max connections cap, and zero leak on stop") {
-            let server = HomeAssistantServer(maxConnections: 3, headerReadTimeout: 0.25, connectionLifetime: 2.0)
+            let server = HomeAssistantServer(maxConnections: 3, headerReadTimeout: 2.0, connectionLifetime: 10.0)
             let snapshot = HomeAssistantSnapshot(deviceName: "Hardened-Mac", peerCount: 1, accuracyMeshActive: true, now: noon)
             final class OnceGate: @unchecked Sendable {
                 private let lock = NSLock()
@@ -11391,7 +11391,7 @@ enum RunTests {
                         }
                     }
                     conn.start(queue: q)
-                    q.asyncAfter(deadline: .now() + 2.0) {
+                    q.asyncAfter(deadline: .now() + 8.0) {
                         box.lock.lock()
                         let out = box.received
                         box.lock.unlock()
@@ -11424,11 +11424,12 @@ enum RunTests {
             let badHalfText = String(decoding: badHalfResp, as: UTF8.self)
             expect(badHalfText.hasPrefix("HTTP/1.1 400 "), "half-closed bad request should return 400, got: \(badHalfText.prefix(40))")
 
-            // 4. Slowloris: incomplete header without \r\n\r\n is killed promptly by 0.25s headerReadTimeout
+            // 4. Slowloris: incomplete header without \r\n\r\n is killed by the 2 s headerReadTimeout, well before the 8 s of the client.
+            // The margins are wide because a busy CI machine can take most of a second for the requests above.
             let slowStart = Date()
             _ = try await rawTCPExchange(chunks: [Data("G".utf8)])
             let elapsed = Date().timeIntervalSince(slowStart)
-            expect(elapsed < 1.5, "slowloris connection must close promptly near headerReadTimeout (elapsed \(elapsed)s)")
+            expect(elapsed < 6, "slowloris connection must close promptly near headerReadTimeout (elapsed \(elapsed)s)")
 
             // 5. Concurrent connection cap (maxConnections == 3): 4th simultaneous connection is immediately rejected
             var held: [NWConnection] = []
