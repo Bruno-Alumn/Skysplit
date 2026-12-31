@@ -364,9 +364,9 @@ fun ModelsTab(
                     modifier = Modifier.fillMaxSize(),
                 )
             }
-            comparison == null && state.errorMessage != null -> {
+            comparison == null && (state.errorMessage != null || state.activeCity != null) -> {
                 ModelsErrorState(
-                    message = state.errorMessage,
+                    message = state.errorMessage ?: stringResource(R.string.no_forecast_loaded),
                     onRetry = onRefresh,
                     onChooseCity = onOpenCities,
                     modifier = Modifier.fillMaxSize(),
@@ -1500,11 +1500,15 @@ private fun ModelsMessage(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSkysplitColors.current
+    val bottomClearance = resolveBottomChromeClearanceDp(
+        usesSideRail = false,
+        fontScale = LocalDensity.current.fontScale,
+    )
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(start = 18.dp, end = 18.dp, top = 28.dp, bottom = 108.dp),
+            .padding(start = 18.dp, end = 18.dp, top = 28.dp, bottom = bottomClearance.dp),
     ) {
         Text(
             text = title,

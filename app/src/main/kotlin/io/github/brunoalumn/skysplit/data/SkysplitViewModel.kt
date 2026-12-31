@@ -1526,6 +1526,7 @@ class SkysplitViewModel(
             recomputeJob?.cancel()
             _uiState.update { state ->
                 state.copy(
+                    activeCity = null,
                     isRefreshing = false,
                     comparisonData = null,
                     errorMessage = null,

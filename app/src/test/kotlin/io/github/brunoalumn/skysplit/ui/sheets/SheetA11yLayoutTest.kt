@@ -152,7 +152,7 @@ class SheetA11yLayoutTest {
             return (hi + 0.05f) / (lo + 0.05f)
         }
         val dark = io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
-        val track = dark.strongWash
+        val track = dark.segmentTrack
         assertTrue(ratio(dark.softInk, track) >= 4.5f)
         assertTrue(ratio(dark.ink, DarkSegmentThumb) >= 7f)
         assertTrue(ratio(DarkSegmentThumb, track) >= 1.35f, "selected segment: ${ratio(DarkSegmentThumb, track)}")

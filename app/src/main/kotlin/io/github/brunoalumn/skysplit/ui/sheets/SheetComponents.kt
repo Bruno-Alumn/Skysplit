@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.ui.models.CloseGlyph
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
+import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
 
 /**
@@ -393,11 +394,15 @@ internal fun shouldStackSheetAccessory(
     availableWidthDp: Float = 411f,
 ): Boolean = fontScale >= 1.5f || availableWidthDp < 340f
 
+/** In the dark, wash is all but the colour of a sheet: a track in it would leave the unselected words floating. */
+internal val SkysplitColors.segmentTrack: Color
+    get() = if (isDark) strongWash else wash
+
 internal val DarkSegmentThumb = Color(0xFF34383E)
 
 /**
  * Calm minimalist segmented word strip with a 38dp visual track inside a >= 48dp touch row.
- * Uses a crisp elevated paper/strongWash thumb instead of heavy solid-black blocks.
+ * Uses a crisp elevated thumb instead of heavy solid-black blocks.
  * Automatically wraps 3+ options into a clean 2-column grid (or single-column stack on extreme
  * narrow widths + large font scales) so labels never wrap mid-word.
  */
@@ -411,8 +416,7 @@ internal fun <T> MinimalSegmentedStrip(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
-    // wash is all but the colour of a dark sheet: a track in it would leave the unselected words floating.
-    val track = if (colors.isDark) colors.strongWash else colors.wash
+    val track = colors.segmentTrack
     val activeThumbBg = if (colors.isDark) DarkSegmentThumb else colors.paper
     val activeThumbBorder = if (colors.isDark) Color.Transparent else colors.hairline
 

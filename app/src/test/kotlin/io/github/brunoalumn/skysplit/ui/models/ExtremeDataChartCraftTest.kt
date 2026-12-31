@@ -741,7 +741,7 @@ class ExtremeDataChartCraftTest {
     }
 
     @Test
-    fun `AccuracyTab ranking breaks ties by check count and then by wire id, like the headline`() {
+    fun `AccuracyTab ranking breaks ties by check count and then by wire id`() {
         fun score(model: WeatherModel, overall: Double, checks: Int) =
             io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore(
                 model = model,
