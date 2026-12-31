@@ -37,7 +37,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -68,6 +67,9 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.metricFillColor
 import kotlin.math.floor
+import io.github.brunoalumn.skysplit.ui.theme.SkysplitColors
+import kotlin.math.cos
+import kotlin.math.sin
 
 internal fun computeMatrixHeaderHeightPx(
     baseHeaderHeightPx: Float,
@@ -731,7 +733,7 @@ fun HourlyMatrixSection(
                                 colWidthPx = colWidthPx,
                                 rowTop = rowTop(row),
                                 rowHeightPx = rowPx,
-                                inkColor = colors.ink,
+                                inkColor = colors.windArrowInk,
                                 arrowPath = arrowPath,
                             )
                         }
@@ -804,6 +806,23 @@ private class PrecomputedMatrixColumn(
     val modelCells: List<PrecomputedMatrixCell>,
 )
 
+/** Wind arrows sit on the fill of their cell, so they need the same ink as its value: soft ink fades on strong wind. */
+internal val SkysplitColors.windArrowInk: Color
+    get() = ink
+
+/**
+ * Corners of a wind arrow, tip first. [fromDeg] is where the wind comes from, and the arrow points where it goes,
+ * like on a weather map: a wind from the north points down.
+ */
+internal fun windArrowOutline(fromDeg: Double, center: Offset, size: Float): List<Offset> {
+    val turn = Math.toRadians(fromDeg + 180.0)
+    val cos = cos(turn).toFloat()
+    val sin = sin(turn).toFloat()
+    fun corner(x: Float, y: Float) =
+        Offset(center.x + (x * cos - y * sin) * size, center.y + (x * sin + y * cos) * size)
+    return listOf(corner(0f, -0.55f), corner(0.40f, 0.45f), corner(0f, 0.22f), corner(-0.40f, 0.45f))
+}
+
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPrecomputedMatrixCell(
     cell: PrecomputedMatrixCell,
     colLeft: Float,
@@ -851,14 +870,11 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPrecomputedMatr
     if (windDir != null && windDir.isFinite()) {
         val arrowSize = 8.dp.toPx()
         val arrowCenterY = rowTop + 9.dp.toPx()
-        rotate(degrees = (windDir + 180.0).toFloat(), pivot = Offset(cx, arrowCenterY)) {
-            arrowPath.rewind()
-            arrowPath.moveTo(cx, arrowCenterY - arrowSize * 0.55f)
-            arrowPath.lineTo(cx + arrowSize * 0.40f, arrowCenterY + arrowSize * 0.45f)
-            arrowPath.lineTo(cx, arrowCenterY + arrowSize * 0.22f)
-            arrowPath.lineTo(cx - arrowSize * 0.40f, arrowCenterY + arrowSize * 0.45f)
-            arrowPath.close()
-            drawPath(arrowPath, color = inkColor)
-        }
+        val outline = windArrowOutline(windDir, Offset(cx, arrowCenterY), arrowSize)
+        arrowPath.rewind()
+        arrowPath.moveTo(outline[0].x, outline[0].y)
+        for (i in 1 until outline.size) arrowPath.lineTo(outline[i].x, outline[i].y)
+        arrowPath.close()
+        drawPath(arrowPath, color = inkColor)
     }
 }

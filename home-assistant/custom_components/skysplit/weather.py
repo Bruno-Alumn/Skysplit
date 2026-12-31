@@ -7,7 +7,7 @@ from typing import Any
 
 from homeassistant.components.weather import (
     Forecast,
-    WeatherEntity,
+    SingleCoordinatorWeatherEntity,
     WeatherEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
@@ -17,10 +17,9 @@ from homeassistant.const import (
     UnitOfSpeed,
     UnitOfTemperature,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .api import validate_iso_datetime
 from .const import (
@@ -60,11 +59,11 @@ async def async_setup_entry(
     async_add_entities([SkysplitWeatherEntity(coordinator, entry)])
 
 
-class SkysplitWeatherEntity(
-    CoordinatorEntity[SkysplitDataUpdateCoordinator],
-    WeatherEntity,
-):
-    """Multi-model consensus weather entity backed by Skysplit."""
+class SkysplitWeatherEntity(SingleCoordinatorWeatherEntity[SkysplitDataUpdateCoordinator]):
+    """Multi-model consensus weather entity backed by Skysplit.
+
+    The base class sends each new forecast to the dashboards that are open.
+    """
 
     _attr_has_entity_name = True
     _attr_name = None
@@ -167,7 +166,8 @@ class SkysplitWeatherEntity(
             attrs["solar"] = data.solar
         return sanitize_attributes(attrs)
 
-    async def async_forecast_hourly(self) -> list[Forecast] | None:
+    @callback
+    def _async_forecast_hourly(self) -> list[Forecast] | None:
         """Return 48-hour multi-model consensus forecast."""
         data = self.coordinator.data
         if not data or not data.hourly:
@@ -196,7 +196,8 @@ class SkysplitWeatherEntity(
             forecasts.append(Forecast(**{k: v for k, v in entry.items() if v is not None}))
         return forecasts or None
 
-    async def async_forecast_daily(self) -> list[Forecast] | None:
+    @callback
+    def _async_forecast_daily(self) -> list[Forecast] | None:
         """Return 7-day multi-model consensus forecast."""
         data = self.coordinator.data
         if not data or not data.daily:

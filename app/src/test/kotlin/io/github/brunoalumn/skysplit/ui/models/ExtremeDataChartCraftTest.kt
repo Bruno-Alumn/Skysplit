@@ -313,6 +313,28 @@ class ExtremeDataChartCraftTest {
     }
 
     @Test
+    fun `wind arrows point where the wind goes and stay centred in their cell`() {
+        val center = androidx.compose.ui.geometry.Offset(50f, 20f)
+        fun tip(fromDeg: Double) = windArrowOutline(fromDeg, center, size = 10f).first() - center
+        fun assertTip(x: Float, y: Float, fromDeg: Double) {
+            val tip = tip(fromDeg)
+            assertEquals(x, tip.x, 1e-3f, "from $fromDeg")
+            assertEquals(y, tip.y, 1e-3f, "from $fromDeg")
+        }
+        assertTip(0f, 5.5f, 0.0) // from the north: down
+        assertTip(-5.5f, 0f, 90.0) // from the east: left
+        assertTip(0f, -5.5f, 180.0) // from the south: up
+        assertTip(5.5f, 0f, 270.0) // from the west: right
+        assertTip(0f, 5.5f, 360.0)
+
+        for (deg in 0..355 step 5) {
+            val corners = windArrowOutline(deg.toDouble(), center, size = 10f)
+            assertEquals(4, corners.size)
+            assertTrue(corners.all { (it - center).getDistance() <= 6.1f }, "at $deg")
+        }
+    }
+
+    @Test
     fun `ink stays legible on matrix fills, in a selected column too`() {
         val values = mapOf(
             MetricKind.TEMP to (-40..50 step 2).map { it.toDouble() },
@@ -326,9 +348,11 @@ class ExtremeDataChartCraftTest {
                 for ((metric, samples) in values) {
                     for (value in samples) {
                         val fill = palette.metricFillColor(metric, value).compositeOver(background)
-                        val (light, dark) = listOf(palette.ink, fill).map { it.luminance() }.sortedDescending()
-                        val ratio = (light + 0.05f) / (dark + 0.05f)
-                        assertTrue(ratio >= 4.5f, "$metric $value: $ratio, dark ${palette.isDark}")
+                        for (ink in listOf(palette.ink, palette.windArrowInk)) {
+                            val (light, dark) = listOf(ink, fill).map { it.luminance() }.sortedDescending()
+                            val ratio = (light + 0.05f) / (dark + 0.05f)
+                            assertTrue(ratio >= 4.5f, "$metric $value: $ratio, dark ${palette.isDark}")
+                        }
                     }
                 }
             }

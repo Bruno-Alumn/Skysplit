@@ -15,6 +15,7 @@ import io.github.brunoalumn.skysplit.core.model.ForecastPoint
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricEnvelope
 import io.github.brunoalumn.skysplit.core.model.MetricKind
+import io.github.brunoalumn.skysplit.core.model.ModelForecast
 import io.github.brunoalumn.skysplit.core.model.SkysplitTab
 import io.github.brunoalumn.skysplit.core.model.TempUnit
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -29,6 +30,10 @@ import io.github.brunoalumn.skysplit.ui.sheets.deduplicateSearchResults
 import io.github.brunoalumn.skysplit.ui.sheets.precomputeSavedCityDetails
 import io.github.brunoalumn.skysplit.ui.sheets.prepareSearchResultRows
 import io.github.brunoalumn.skysplit.ui.sheets.savedCityDetailLabel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -658,6 +663,37 @@ class CitySearchAndStateTest {
         assertEquals(24.0, result.mergedForecasts[WeatherModel.ECMWF]!!.points.single().temperatureC)
         assertEquals(tNewer, result.mergedForecasts[WeatherModel.ECMWF]!!.fetchedAtMillis)
         assertEquals(23.0, result.mergedForecasts[WeatherModel.GFS]!!.points.single().temperatureC)
+    }
+
+    @Test
+    fun `a refresh and the fetch of a model enabled meanwhile keep each other's forecasts`() = runTest {
+        val city = "madrid"
+        val now = 1_797_984_000_000L
+        fun fetched(vararg models: WeatherModel) = models.associateWith {
+            ModelForecast(it, now, listOf(ForecastPoint(now, temperatureC = 20.0)))
+        }
+        for (refreshEndsFirst in listOf(true, false)) {
+            val cache = CityScopedMemoryCache()
+            cache.clearForCitySwitch(city)
+            // As in SkysplitViewModel: read, merge, save to disk (which suspends), then store.
+            suspend fun merge(arrivesAt: Long, saving: Long, models: Map<WeatherModel, ModelForecast>) {
+                delay(arrivesAt)
+                cache.mergeLock.withLock {
+                    val merged = ForecastSwrMerger.merge(cache.forecastsFor(city), models, nowMillis = now)
+                    delay(saving)
+                    cache.updateForecasts(city, merged.mergedForecasts, merged.failedModels)
+                }
+            }
+            val refresh = launch {
+                merge(if (refreshEndsFirst) 0L else 10L, 50L, fetched(WeatherModel.ECMWF, WeatherModel.GFS))
+            }
+            val enabled = launch { merge(if (refreshEndsFirst) 10L else 0L, 100L, fetched(WeatherModel.GEM)) }
+            joinAll(refresh, enabled)
+            assertEquals(
+                setOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.GEM),
+                cache.forecastsFor(city).keys,
+            )
+        }
     }
 
     @Test

@@ -359,12 +359,18 @@ def _install_stubs() -> None:
     class Forecast(dict):
         pass
 
-    class WeatherEntity:
-        pass
+    class SingleCoordinatorWeatherEntity(CoordinatorEntity[T]):
+        """Like the real one: forecasts come from the `_async_forecast_*` callbacks."""
+
+        async def async_forecast_daily(self) -> Any:
+            return self._async_forecast_daily()
+
+        async def async_forecast_hourly(self) -> Any:
+            return self._async_forecast_hourly()
 
     ha_weather.WeatherEntityFeature = WeatherEntityFeature
     ha_weather.Forecast = Forecast
-    ha_weather.WeatherEntity = WeatherEntity
+    ha_weather.SingleCoordinatorWeatherEntity = SingleCoordinatorWeatherEntity
 
     # homeassistant.components.sensor
     class SensorDeviceClass(StrEnum):

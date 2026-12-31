@@ -92,6 +92,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
@@ -234,6 +236,13 @@ internal class CitySwitchGuard {
  * forecasts and write them into City B's state or disk cache.
  */
 internal class CityScopedMemoryCache {
+    /**
+     * Held from reading the forecasts to merge into until the result is stored and shown. A refresh and the fetch of
+     * a model enabled meanwhile end in any order, and both save to disk in between: without it, the last one to
+     * finish would drop what the other one fetched.
+     */
+    val mergeLock = Mutex()
+
     @Volatile
     private var boundCityId: String? = null
     @Volatile
@@ -3226,106 +3235,108 @@ class SkysplitViewModel(
                     return@launch
                 }
 
-                // Merge against the latest city-scoped baseline so concurrent completions never clobber newer data.
-                val latestBaseline = cityMemory.forecastsFor(city.id)
-                val mergeResult = ForecastSwrMerger.merge(
-                    baseline = latestBaseline,
-                    fetched = fetched,
-                    nowMillis = nowMillis,
-                    knownSecrets = knownSecretsForRedaction(),
-                )
-                cityMemory.updateFailureReasons(city.id, mergeResult.failedModels)
+                cityMemory.mergeLock.withLock {
+                    // Merge against the latest city-scoped baseline so concurrent completions never clobber newer data.
+                    val latestBaseline = cityMemory.forecastsFor(city.id)
+                    val mergeResult = ForecastSwrMerger.merge(
+                        baseline = latestBaseline,
+                        fetched = fetched,
+                        nowMillis = nowMillis,
+                        knownSecrets = knownSecretsForRedaction(),
+                    )
+                    cityMemory.updateFailureReasons(city.id, mergeResult.failedModels)
 
-                // When every fetched model failed (e.g. offline / airplane mode), keep existing valid
-                // cached forecasts untouched and surface an actionable offline banner.
-                if (mergeResult.allFetchedFailed || !mergeResult.hasAnyValidData) {
-                    connectivityRecoveryGate.markFailure()
-                    if (isCurrentCityGeneration(expectedGeneration, city.id)) {
-                        _uiState.update { state ->
-                            state.copy(
-                                isRefreshing = false,
-                                errorMessage = ForecastSwrMerger.buildOfflineOrPartialErrorMessage(
-                                    result = mergeResult,
-                                    hasVisibleComparison = state.comparisonData != null,
-                                ) ?: if (state.comparisonData == null) {
-                                    "Could not reach weather providers. Check your connection."
-                                } else {
-                                    "Offline — couldn't refresh"
-                                },
-                            )
+                    // When every fetched model failed (e.g. offline / airplane mode), keep existing valid
+                    // cached forecasts untouched and surface an actionable offline banner.
+                    if (mergeResult.allFetchedFailed || !mergeResult.hasAnyValidData) {
+                        connectivityRecoveryGate.markFailure()
+                        if (isCurrentCityGeneration(expectedGeneration, city.id)) {
+                            _uiState.update { state ->
+                                state.copy(
+                                    isRefreshing = missingModelsJob?.isActive == true,
+                                    errorMessage = ForecastSwrMerger.buildOfflineOrPartialErrorMessage(
+                                        result = mergeResult,
+                                        hasVisibleComparison = state.comparisonData != null,
+                                    ) ?: if (state.comparisonData == null) {
+                                        "Could not reach weather providers. Check your connection."
+                                    } else {
+                                        "Offline — couldn't refresh"
+                                    },
+                                )
+                            }
                         }
+                        return@launch
                     }
-                    return@launch
-                }
 
-                connectivityRecoveryGate.clearFailure()
-                val merged = mergeResult.mergedForecasts
-                appStore.writeForecastCache(city.id, merged.values, mergeResult.cacheTimestampMillis)
-                if (forecastWritesSincePrune.incrementAndGet() >= CACHE_PRUNE_WRITE_INTERVAL) {
-                    forecastWritesSincePrune.set(0)
-                    scheduleBoundedCachePrune(protectedCityId = city.id, nowMillis = nowMillis)
-                }
-                if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
-                ConsensusWidgetProvider.requestUpdate(appContext)
+                    connectivityRecoveryGate.clearFailure()
+                    val merged = mergeResult.mergedForecasts
+                    appStore.writeForecastCache(city.id, merged.values, mergeResult.cacheTimestampMillis)
+                    if (forecastWritesSincePrune.incrementAndGet() >= CACHE_PRUNE_WRITE_INTERVAL) {
+                        forecastWritesSincePrune.set(0)
+                        scheduleBoundedCachePrune(protectedCityId = city.id, nowMillis = nowMillis)
+                    }
+                    if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
+                    ConsensusWidgetProvider.requestUpdate(appContext)
 
-                val previousHistory = cityMemory.accuracyFor(city.id)
-                val finalHistory = appStore.updateAccuracyHistory(city.id) { existing ->
-                    AccuracyEngine.capture(existing, merged, nowMillis)
-                }
-                if (finalHistory != previousHistory) {
-                    syncManager.scheduleAccuracySync()
-                }
-                if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
+                    val previousHistory = cityMemory.accuracyFor(city.id)
+                    val finalHistory = appStore.updateAccuracyHistory(city.id) { existing ->
+                        AccuracyEngine.capture(existing, merged, nowMillis)
+                    }
+                    if (finalHistory != previousHistory) {
+                        syncManager.scheduleAccuracySync()
+                    }
+                    if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
 
-                val currentSettings = _uiState.value.settings
-                val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
-                val (comparison, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
-                    // The hour may have changed since the request.
-                    val shownAt = System.currentTimeMillis()
-                    val comp = computeComparison(city, merged, currentSettings, shownAt, accuracyHistory = finalHistory)
-                    val accSummary = summarizeAccuracy(
-                        history = finalHistory,
-                        cityName = city.name,
-                        metric = selectedAccuracyMetric,
-                        settings = currentSettings,
-                    )
-                    val glance = CityGlanceEngine.computeGlance(
-                        city = city,
-                        forecasts = merged.values,
-                        enabledModels = currentSettings.enabledModels,
-                        fetchedAtMillis = mergeResult.cacheTimestampMillis,
-                        nowMillis = shownAt,
-                    )
-                    Triple(comp, accSummary, glance)
-                }
-                if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
-
-                cityMemory.updateForecasts(city.id, merged, mergeResult.failedModels)
-                cityMemory.updateAccuracyHistory(city.id, finalHistory)
-
-                _uiState.update { state ->
-                    val nextGlances = if (updatedGlance != null) {
-                        CityStateReducer.filterGlancesForRetainedCities(
-                            glances = state.cityGlances + (city.id to updatedGlance),
-                            savedCities = state.savedCities,
-                            currentLocationCity = state.currentLocationCity,
-                            activeCity = state.activeCity,
-                            deletedCityIds = deletedCityTombstones.activeIds(),
+                    val currentSettings = _uiState.value.settings
+                    val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
+                    val (comparison, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
+                        // The hour may have changed since the request.
+                        val shownAt = System.currentTimeMillis()
+                        val comp = computeComparison(city, merged, currentSettings, shownAt, accuracyHistory = finalHistory)
+                        val accSummary = summarizeAccuracy(
+                            history = finalHistory,
+                            cityName = city.name,
+                            metric = selectedAccuracyMetric,
+                            settings = currentSettings,
                         )
-                    } else {
-                        state.cityGlances
+                        val glance = CityGlanceEngine.computeGlance(
+                            city = city,
+                            forecasts = merged.values,
+                            enabledModels = currentSettings.enabledModels,
+                            fetchedAtMillis = mergeResult.cacheTimestampMillis,
+                            nowMillis = shownAt,
+                        )
+                        Triple(comp, accSummary, glance)
                     }
-                    state.copy(
-                        isRefreshing = false,
-                        errorMessage = null,
-                        comparisonData = comparison,
-                        accuracySummary = accuracySummary,
-                        cityGlances = nextGlances,
-                        radarState = state.radarState.copy(
-                            windSpeedMs = comparison.current?.windSpeedMs?.median,
-                            windDirectionDeg = comparison.current?.windDirectionDeg,
-                        ),
-                    )
+                    if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
+
+                    cityMemory.updateForecasts(city.id, merged, mergeResult.failedModels)
+                    cityMemory.updateAccuracyHistory(city.id, finalHistory)
+
+                    _uiState.update { state ->
+                        val nextGlances = if (updatedGlance != null) {
+                            CityStateReducer.filterGlancesForRetainedCities(
+                                glances = state.cityGlances + (city.id to updatedGlance),
+                                savedCities = state.savedCities,
+                                currentLocationCity = state.currentLocationCity,
+                                activeCity = state.activeCity,
+                                deletedCityIds = deletedCityTombstones.activeIds(),
+                            )
+                        } else {
+                            state.cityGlances
+                        }
+                        state.copy(
+                            isRefreshing = missingModelsJob?.isActive == true,
+                            errorMessage = null,
+                            comparisonData = comparison,
+                            accuracySummary = accuracySummary,
+                            cityGlances = nextGlances,
+                            radarState = state.radarState.copy(
+                                windSpeedMs = comparison.current?.windSpeedMs?.median,
+                                windDirectionDeg = comparison.current?.windDirectionDeg,
+                            ),
+                        )
+                    }
                 }
 
                 // If the user enabled additional models mid-refresh, fetch only the newly missing ones.
@@ -3340,7 +3351,7 @@ class SkysplitViewModel(
                 if (isCurrentCityGeneration(expectedGeneration, city.id)) {
                     _uiState.update { state ->
                         state.copy(
-                            isRefreshing = false,
+                            isRefreshing = missingModelsJob?.isActive == true,
                             errorMessage = if (state.comparisonData == null) {
                                 "Could not load forecast data."
                             } else {
@@ -3359,7 +3370,11 @@ class SkysplitViewModel(
             if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
             // Include all currently enabled missing models so rapid multi-toggles never drop an earlier toggle.
             val targets = eligibleMissingModels(city, _uiState.value.settings.enabledModels + missingModels)
-            if (targets.isEmpty()) return@launch
+            if (targets.isEmpty()) {
+                // The job cancelled above may have left the indicator on.
+                _uiState.update { it.copy(isRefreshing = forecastRefreshJob?.isActive == true) }
+                return@launch
+            }
             _uiState.update { it.copy(isRefreshing = true) }
             try {
                 val nowMillis = System.currentTimeMillis()
@@ -3373,105 +3388,108 @@ class SkysplitViewModel(
                     return@launch
                 }
                 if (fetched.isEmpty()) {
-                    _uiState.update { it.copy(isRefreshing = false) }
+                    _uiState.update { it.copy(isRefreshing = forecastRefreshJob?.isActive == true) }
                     return@launch
                 }
-                val latestBaseline = cityMemory.forecastsFor(city.id)
-                val mergeResult = ForecastSwrMerger.merge(
-                    baseline = latestBaseline,
-                    fetched = fetched,
-                    nowMillis = nowMillis,
-                    knownSecrets = knownSecretsForRedaction(),
-                )
-                val nextFailures = LinkedHashMap(cityMemory.failuresFor(city.id))
-                for ((model, forecast) in fetched) {
-                    if (forecast.error == null && forecast.points.isNotEmpty()) {
-                        nextFailures.remove(model)
-                    } else {
-                        mergeResult.failedModels[model]?.let { nextFailures[model] = it }
+                cityMemory.mergeLock.withLock {
+                    val latestBaseline = cityMemory.forecastsFor(city.id)
+                    val mergeResult = ForecastSwrMerger.merge(
+                        baseline = latestBaseline,
+                        fetched = fetched,
+                        nowMillis = nowMillis,
+                        knownSecrets = knownSecretsForRedaction(),
+                    )
+                    val nextFailures = LinkedHashMap(cityMemory.failuresFor(city.id))
+                    for ((model, forecast) in fetched) {
+                        if (forecast.error == null && forecast.points.isNotEmpty()) {
+                            nextFailures.remove(model)
+                        } else {
+                            mergeResult.failedModels[model]?.let { nextFailures[model] = it }
+                        }
                     }
-                }
-                cityMemory.updateFailureReasons(city.id, nextFailures)
+                    cityMemory.updateFailureReasons(city.id, nextFailures)
 
-                if (mergeResult.allFetchedFailed) {
-                    connectivityRecoveryGate.markFailure()
-                } else if (mergeResult.refreshedModelCount > 0) {
-                    connectivityRecoveryGate.clearFailure()
-                }
+                    if (mergeResult.allFetchedFailed) {
+                        connectivityRecoveryGate.markFailure()
+                    } else if (mergeResult.refreshedModelCount > 0) {
+                        connectivityRecoveryGate.clearFailure()
+                    }
 
-                val combined = mergeResult.mergedForecasts
-                // Never overwrite valid cache timestamps when toggled models fail offline.
-                if (mergeResult.refreshedModelCount > 0) {
-                    appStore.writeForecastCache(city.id, combined.values, mergeResult.cacheTimestampMillis)
+                    val combined = mergeResult.mergedForecasts
+                    // Never overwrite valid cache timestamps when toggled models fail offline.
+                    if (mergeResult.refreshedModelCount > 0) {
+                        appStore.writeForecastCache(city.id, combined.values, mergeResult.cacheTimestampMillis)
+                        if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
+                        ConsensusWidgetProvider.requestUpdate(appContext)
+                    }
+                    val finalHistory = if (mergeResult.refreshedModelCount > 0) {
+                        appStore.updateAccuracyHistory(city.id) { existing ->
+                            AccuracyEngine.capture(existing, combined, nowMillis)
+                        }
+                    } else {
+                        cityMemory.accuracyFor(city.id)
+                    }
                     if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
-                    ConsensusWidgetProvider.requestUpdate(appContext)
-                }
-                val finalHistory = if (mergeResult.refreshedModelCount > 0) {
-                    appStore.updateAccuracyHistory(city.id) { existing ->
-                        AccuracyEngine.capture(existing, combined, nowMillis)
-                    }
-                } else {
-                    cityMemory.accuracyFor(city.id)
-                }
-                if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
 
-                val currentSettings = _uiState.value.settings
-                val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
-                val (comparison, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
-                    // The hour may have changed since the request.
-                    val shownAt = System.currentTimeMillis()
-                    val comp = computeComparison(city, combined, currentSettings, shownAt, accuracyHistory = finalHistory)
-                    val accSummary = summarizeAccuracy(
-                        history = finalHistory,
-                        cityName = city.name,
-                        metric = selectedAccuracyMetric,
-                        settings = currentSettings,
-                    )
-                    val glance = CityGlanceEngine.computeGlance(
-                        city = city,
-                        forecasts = combined.values,
-                        enabledModels = currentSettings.enabledModels,
-                        fetchedAtMillis = mergeResult.cacheTimestampMillis,
-                        nowMillis = shownAt,
-                    )
-                    Triple(comp, accSummary, glance)
-                }
-                if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
-
-                cityMemory.updateForecasts(city.id, combined, nextFailures)
-                cityMemory.updateAccuracyHistory(city.id, finalHistory)
-                _uiState.update { state ->
-                    val nextGlances = if (updatedGlance != null) {
-                        CityStateReducer.filterGlancesForRetainedCities(
-                            glances = state.cityGlances + (city.id to updatedGlance),
-                            savedCities = state.savedCities,
-                            currentLocationCity = state.currentLocationCity,
-                            activeCity = state.activeCity,
-                            deletedCityIds = deletedCityTombstones.activeIds(),
+                    val currentSettings = _uiState.value.settings
+                    val selectedAccuracyMetric = _uiState.value.selectedAccuracyMetric
+                    val (comparison, accuracySummary, updatedGlance) = withContext(Dispatchers.Default) {
+                        // The hour may have changed since the request.
+                        val shownAt = System.currentTimeMillis()
+                        val comp = computeComparison(city, combined, currentSettings, shownAt, accuracyHistory = finalHistory)
+                        val accSummary = summarizeAccuracy(
+                            history = finalHistory,
+                            cityName = city.name,
+                            metric = selectedAccuracyMetric,
+                            settings = currentSettings,
                         )
-                    } else {
-                        state.cityGlances
+                        val glance = CityGlanceEngine.computeGlance(
+                            city = city,
+                            forecasts = combined.values,
+                            enabledModels = currentSettings.enabledModels,
+                            fetchedAtMillis = mergeResult.cacheTimestampMillis,
+                            nowMillis = shownAt,
+                        )
+                        Triple(comp, accSummary, glance)
                     }
-                    val nextError = when {
-                        mergeResult.refreshedModelCount > 0 -> null
-                        mergeResult.allFetchedFailed && state.comparisonData == null ->
-                            "Could not reach weather providers. Check your connection."
-                        else -> state.errorMessage
+                    if (!isCurrentCityGeneration(expectedGeneration, city.id)) return@launch
+
+                    cityMemory.updateForecasts(city.id, combined, nextFailures)
+                    cityMemory.updateAccuracyHistory(city.id, finalHistory)
+                    _uiState.update { state ->
+                        val nextGlances = if (updatedGlance != null) {
+                            CityStateReducer.filterGlancesForRetainedCities(
+                                glances = state.cityGlances + (city.id to updatedGlance),
+                                savedCities = state.savedCities,
+                                currentLocationCity = state.currentLocationCity,
+                                activeCity = state.activeCity,
+                                deletedCityIds = deletedCityTombstones.activeIds(),
+                            )
+                        } else {
+                            state.cityGlances
+                        }
+                        val nextError = when {
+                            mergeResult.refreshedModelCount > 0 -> null
+                            mergeResult.allFetchedFailed && state.comparisonData == null &&
+                                forecastRefreshJob?.isActive != true ->
+                                "Could not reach weather providers. Check your connection."
+                            else -> state.errorMessage
+                        }
+                        state.copy(
+                            isRefreshing = forecastRefreshJob?.isActive == true,
+                            errorMessage = nextError,
+                            comparisonData = if (mergeResult.hasAnyValidData) comparison else state.comparisonData,
+                            accuracySummary = accuracySummary,
+                            cityGlances = nextGlances,
+                        )
                     }
-                    state.copy(
-                        isRefreshing = false,
-                        errorMessage = nextError,
-                        comparisonData = if (mergeResult.hasAnyValidData) comparison else state.comparisonData,
-                        accuracySummary = accuracySummary,
-                        cityGlances = nextGlances,
-                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
                 connectivityRecoveryGate.markFailure()
                 if (isCurrentCityGeneration(expectedGeneration, city.id)) {
-                    _uiState.update { it.copy(isRefreshing = false) }
+                    _uiState.update { it.copy(isRefreshing = forecastRefreshJob?.isActive == true) }
                 }
             }
         }
