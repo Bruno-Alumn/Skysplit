@@ -351,6 +351,7 @@ final class IOSRadarStore: ObservableObject {
     private var prefetchDebounceTask: Task<Void, Never>?
     private let tileRetryDelay: TimeInterval
     private let timelineFreshFor: TimeInterval
+    private let clock: () -> Date
     /// Asks again for the tiles on screen that failed.
     private var missingTilesTask: Task<Void, Never>?
     private var tileTasks: [String: Task<Void, Never>] = [:]
@@ -367,16 +368,19 @@ final class IOSRadarStore: ObservableObject {
     /// - Parameters:
     ///   - tileRetryDelay: how long a tile that failed, or the list of images, is left alone.
     ///   - timelineFreshFor: how long after it loaded the list of images is asked for again, for new ones.
+    ///   - clock: tells how old the list of images is.
     ///   - protocolClasses: answer the requests instead of the network, in tests.
     init(
         diskCache: TileDiskCache?,
         tileRetryDelay: TimeInterval = 30,
         timelineFreshFor: TimeInterval = 5 * 60,
+        clock: @escaping () -> Date = { Date() },
         protocolClasses: [AnyClass]? = nil
     ) {
         self.loader = IOSRadarTileLoader(disk: diskCache, protocolClasses: protocolClasses)
         self.tileRetryDelay = tileRetryDelay
         self.timelineFreshFor = timelineFreshFor
+        self.clock = clock
         self.memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -421,6 +425,13 @@ final class IOSRadarStore: ObservableObject {
     func activate(for city: City, isDemo: Bool, demoOffline: Bool = false) {
         isActive = true
         isPaused = false
+        if isDemoMode, !isDemo {
+            // The images of the demo are not real.
+            stopPlayback()
+            timeline = nil
+            frameIndex = 0
+            stormTrack = nil
+        }
         isDemoMode = isDemo
         isDemoOffline = isDemo && demoOffline
         let nextPoint = WorldPoint(latitude: city.latitude, longitude: city.longitude)
@@ -436,6 +447,8 @@ final class IOSRadarStore: ObservableObject {
             timelineTask = nil
             timelineRefreshTask?.cancel()
             timelineRefreshTask = nil
+            // What the demo shows is not the list that was loaded.
+            timelineFetchedAt = nil
             cancelInFlightTiles()
             if isDemoOffline {
                 seedDemoOfflineState()
@@ -720,7 +733,7 @@ final class IOSRadarStore: ObservableObject {
     }
 
     private func loadTimelineIfNeeded() {
-        let now = Date()
+        let now = clock()
         let isStale = timelineFetchedAt.map { now.timeIntervalSince($0) >= timelineFreshFor } ?? true
         let isExpired = timeline?.isExpired(now: now) ?? true
         if timeline == nil || hasFailed || isStale || isExpired {
@@ -764,7 +777,7 @@ final class IOSRadarStore: ObservableObject {
             do {
                 let loaded = try await self.loader.timeline()
                 guard !Task.isCancelled else { return }
-                let now = Date()
+                let now = self.clock()
                 let previousTimeline = self.timeline
                 let previousIndex = self.frameIndex
                 self.timelineFetchedAt = now
@@ -773,7 +786,8 @@ final class IOSRadarStore: ObservableObject {
                     let nextIndex = RadarTimeline.resolvedFrameIndex(
                         previousTimeline: previousTimeline,
                         previousIndex: previousIndex,
-                        newTimeline: loaded
+                        newTimeline: loaded,
+                        isPlaying: self.isPlaying
                     )
                     self.timeline = loaded
                     self.frameIndex = nextIndex
@@ -790,7 +804,7 @@ final class IOSRadarStore: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
-                let now = Date()
+                let now = self.clock()
                 let manifestExpired = self.timeline?.isExpired(now: now) ?? true
                 if manifestExpired && self.timeline != nil {
                     self.isTimelineStale = true
@@ -798,10 +812,15 @@ final class IOSRadarStore: ObservableObject {
                 self.isServerBusy = error is ServerBusy
                 self.hasFailed = self.timeline == nil || force
                 let delay = self.hasFailed ? self.tileRetryDelay : self.timelineFreshFor
-                self.scheduleTimelineRefresh(after: retryWait(after: error, delay: delay), force: force)
+                self.scheduleTimelineRefresh(after: Self.listRetryWait(after: error, delay: delay), force: force)
             }
             self.timelineTask = nil
         }
+    }
+
+    /// A server that is busy is not asked more often than one that isn't.
+    nonisolated static func listRetryWait(after error: Error, delay: TimeInterval) -> TimeInterval {
+        max(retryWait(after: error, delay: delay), delay)
     }
 
     private func scheduleTimelineRefresh(after delay: TimeInterval, force: Bool) {
@@ -944,7 +963,9 @@ final class IOSRadarStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
                 // Rather a pause than an image with holes in it.
                 var waited: TimeInterval = 0
-                while !self.isDemoMode, !self.isFrameLoaded(RadarPlayback.following(self.frameIndex, count: tl.frames.count)),
+                while !self.isDemoMode,
+                      // The list may have been refreshed in the meantime.
+                      !self.isFrameLoaded(RadarPlayback.following(self.frameIndex, count: self.timeline?.frames.count ?? 0)),
                       waited < Self.maxFrameLoadingTime, !Task.isCancelled, self.isPlaying {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     waited += 0.1

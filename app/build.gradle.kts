@@ -22,8 +22,8 @@ android {
         applicationId = "io.github.brunoalumn.skysplit"
         minSdk = 24
         targetSdk = 36
-        versionCode = 21608
-        versionName = "2.16.8"
+        versionCode = 21609
+        versionName = "2.16.9"
 
         buildConfigField("String", "GITHUB_ORG", "\"Bruno-Alumn\"")
         buildConfigField("String", "GITHUB_REPO", "\"Skysplit\"")

@@ -9154,6 +9154,13 @@ enum RunTests {
                 RadarTimeline.resolvedFrameIndex(previousTimeline: mixed, previousIndex: 1, newTimeline: shifted),
                 1
             )
+            // Playback stays on the time it shows, and comes to the new image by itself
+            expectEqual(
+                RadarTimeline.resolvedFrameIndex(
+                    previousTimeline: mixed, previousIndex: 1, newTimeline: shifted, isPlaying: true
+                ),
+                0
+            )
             // Out-of-bounds / negative previous index against empty new timeline -> 0
             expectEqual(
                 RadarTimeline.resolvedFrameIndex(previousTimeline: mixed, previousIndex: -99, newTimeline: empty),

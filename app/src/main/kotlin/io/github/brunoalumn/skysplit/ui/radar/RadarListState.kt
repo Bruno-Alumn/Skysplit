@@ -1,8 +1,10 @@
 package io.github.brunoalumn.skysplit.ui.radar
 
+import io.github.brunoalumn.skysplit.core.model.RadarFrame
 import io.github.brunoalumn.skysplit.core.model.RadarState
 import io.github.brunoalumn.skysplit.data.network.CaptivePortalException
 import io.github.brunoalumn.skysplit.data.network.HttpStatusException
+import io.github.brunoalumn.skysplit.data.network.NoRadarImagesException
 import kotlinx.coroutines.delay
 
 /**
@@ -15,6 +17,16 @@ internal object RadarListState {
 
     /** A new image comes every 10 minutes, and takes a while to be there. */
     const val NEW_IMAGE_AGE_MILLIS = 12L * 60_000L
+
+    /** How old the list may be when the radar is opened. */
+    private const val FRESH_MILLIS = 5L * 60_000L
+
+    /** Also when it was loaded later than now, which means that the clock was set back. */
+    fun isListOld(fetchedAtMillis: Long, nowMillis: Long): Boolean = nowMillis - fetchedAtMillis !in 0L..FRESH_MILLIS
+
+    /** The same images on another server are not the same: those of the old one may be gone. */
+    fun hasSameImages(radar: RadarState, host: String, frames: List<RadarFrame>): Boolean =
+        host == radar.host && frames == radar.frames
 
     fun hasFailed(radar: RadarState): Boolean =
         radar.frames.isEmpty() && !radar.isLoading && radar.errorMessage != null
@@ -32,8 +44,7 @@ internal object RadarListState {
 
     fun failed(radar: RadarState, error: Exception, isQuiet: Boolean, nowMillis: Long): RadarState {
         val isEmpty = radar.frames.isEmpty()
-        // The images are still good.
-        if (isQuiet && !isEmpty && !RadarMath.isManifestExpired(radar.frames, nowMillis)) return radar
+        if (isQuiet && hasGoodImages(radar, nowMillis)) return radar
         val isServerBusy = error is HttpStatusException && (error.code == 429 || error.code == 503)
         return radar.copy(
             isLoading = false,
@@ -43,9 +54,14 @@ internal object RadarListState {
                 error is CaptivePortalException -> "Network sign-in required · showing last loaded radar"
                 isServerBusy && isEmpty -> "The radar server is busy. Try again later"
                 isServerBusy -> "Radar server busy · showing last loaded radar"
+                error is NoRadarImagesException && isEmpty -> "No radar frames available right now"
+                error is NoRadarImagesException -> "No new radar images · showing last loaded radar"
                 isEmpty -> "Offline or unable to load radar frames"
                 else -> "Offline · showing last loaded radar"
             },
         )
     }
+
+    private fun hasGoodImages(radar: RadarState, nowMillis: Long): Boolean =
+        radar.frames.isNotEmpty() && !RadarMath.isManifestExpired(radar.frames, nowMillis)
 }

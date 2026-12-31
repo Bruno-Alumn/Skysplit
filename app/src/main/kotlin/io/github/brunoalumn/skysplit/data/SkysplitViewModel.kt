@@ -65,6 +65,7 @@ import io.github.brunoalumn.skysplit.data.network.CaptivePortalException
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.network.ForecastEndpoints
 import io.github.brunoalumn.skysplit.data.network.HttpStatusException
+import io.github.brunoalumn.skysplit.data.network.NoRadarImagesException
 import io.github.brunoalumn.skysplit.data.network.RadarPreloadPolicy
 import io.github.brunoalumn.skysplit.data.network.SecretRedactor
 import io.github.brunoalumn.skysplit.data.network.TileCache
@@ -1226,9 +1227,8 @@ class SkysplitViewModel(
         if (leavingRadar) {
             tileCache.cancelPendingLoads()
             tileVersionBumpJob?.cancel()
-            if (_uiState.value.radarState.isLoading) {
-                radarRefreshJob?.cancel()
-            }
+            // Also a quiet one, which doesn't show as loading.
+            radarRefreshJob?.cancel()
         }
         val wifiPreload = if (tab == SkysplitTab.RADAR) {
             RadarPreloadPolicy.isUnmeteredWifi(appContext)
@@ -1249,7 +1249,7 @@ class SkysplitViewModel(
         if (tab == SkysplitTab.RADAR) {
             refreshCityGlancesFromCache()
             val radar = _uiState.value.radarState
-            val stale = System.currentTimeMillis() - radarManifestFetchedAtMillis > RADAR_MANIFEST_TTL_MILLIS
+            val stale = RadarListState.isListOld(radarManifestFetchedAtMillis, System.currentTimeMillis())
             if ((radar.frames.isEmpty() || stale) && !radar.isLoading) {
                 refreshRadar()
             }
@@ -2420,9 +2420,10 @@ class SkysplitViewModel(
             try {
                 val manifest = forecastClient.fetchRadarManifest()
                 val normalizedFrames = RadarMath.normalizeFrames(manifest.frames)
+                if (normalizedFrames.isEmpty()) throw NoRadarImagesException()
                 radarManifestFetchedAtMillis = System.currentTimeMillis()
                 if (isQuiet) {
-                    if (normalizedFrames.isNotEmpty() && normalizedFrames == _uiState.value.radarState.frames) {
+                    if (RadarListState.hasSameImages(_uiState.value.radarState, manifest.host, normalizedFrames)) {
                         _uiState.update { it.copy(radarState = it.radarState.copy(isLoading = false, errorMessage = null)) }
                         return@launch
                     }
@@ -2431,44 +2432,29 @@ class SkysplitViewModel(
                 lastStormTrackKey = null
                 _uiState.update { state ->
                     val prevRadar = state.radarState
-                    if (normalizedFrames.isEmpty()) {
-                        state.copy(
-                            radarState = prevRadar.copy(
-                                isPlaying = if (prevRadar.frames.size < 2) false else prevRadar.isPlaying,
-                                isLoading = false,
-                                errorMessage = if (prevRadar.frames.isEmpty()) {
-                                    "No radar frames available right now"
-                                } else {
-                                    "Offline · showing last loaded radar"
-                                },
-                                isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
-                            ),
-                        )
-                    } else {
-                        val nextActiveIndex = RadarMath.resolveFrameIndexAfterRefresh(
-                            previousFrames = prevRadar.frames,
-                            previousIndex = prevRadar.activeFrameIndex,
-                            newFrames = normalizedFrames,
-                            wasPlaying = prevRadar.isPlaying,
-                        )
-                        val keepPlaying = normalizedFrames.size >= 2 && prevRadar.isPlaying
-                        state.copy(
-                            radarState = prevRadar.copy(
-                                host = manifest.host,
-                                frames = normalizedFrames,
-                                activeFrameIndex = nextActiveIndex,
-                                isPlaying = keepPlaying,
-                                isLoading = false,
-                                errorMessage = null,
-                                windSpeedMs = state.comparisonData?.current?.windSpeedMs?.median,
-                                windDirectionDeg = state.comparisonData?.current?.windDirectionDeg,
-                                isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
-                                stormTrack = null,
-                                radarNowcastStartMillis = null,
-                                radarNowcastPeakMmH = null,
-                            ),
-                        )
-                    }
+                    val nextActiveIndex = RadarMath.resolveFrameIndexAfterRefresh(
+                        previousFrames = prevRadar.frames,
+                        previousIndex = prevRadar.activeFrameIndex,
+                        newFrames = normalizedFrames,
+                        wasPlaying = prevRadar.isPlaying,
+                    )
+                    val keepPlaying = normalizedFrames.size >= 2 && prevRadar.isPlaying
+                    state.copy(
+                        radarState = prevRadar.copy(
+                            host = manifest.host,
+                            frames = normalizedFrames,
+                            activeFrameIndex = nextActiveIndex,
+                            isPlaying = keepPlaying,
+                            isLoading = false,
+                            errorMessage = null,
+                            windSpeedMs = state.comparisonData?.current?.windSpeedMs?.median,
+                            windDirectionDeg = state.comparisonData?.current?.windDirectionDeg,
+                            isWifiPreloadEnabled = RadarPreloadPolicy.isUnmeteredWifi(appContext),
+                            stormTrack = null,
+                            radarNowcastStartMillis = null,
+                            radarNowcastPeakMmH = null,
+                        ),
+                    )
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -2478,7 +2464,9 @@ class SkysplitViewModel(
                         radarState = RadarListState.failed(state.radarState, e, isQuiet, System.currentTimeMillis()),
                     )
                 }
-                if (_uiState.value.radarState.errorMessage != null) connectivityRecoveryGate.markFailure()
+                if (e !is NoRadarImagesException && _uiState.value.radarState.errorMessage != null) {
+                    connectivityRecoveryGate.markFailure()
+                }
             }
         }
     }
@@ -4182,7 +4170,6 @@ class SkysplitViewModel(
 
     companion object {
         private const val CITY_SEARCH_DEBOUNCE_MILLIS: Long = 300L
-        private const val RADAR_MANIFEST_TTL_MILLIS: Long = 5L * 60_000L
         private const val TILE_REDRAW_COALESCE_MILLIS: Long = 32L
         private const val LOCATION_SIGNIFICANT_MOVE_METERS: Double = 2_000.0
         private const val SHARE_FILE_MAX_AGE_MILLIS: Long = 24L * 3_600_000L

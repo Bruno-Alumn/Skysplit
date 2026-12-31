@@ -290,7 +290,7 @@ fun RadarTab(
                         val radar = latestRadarState
                         val (path, urls) = nextFrameTiles.get()
                         // The map may not have been drawn for this image yet.
-                        val isKnown = path == radar.frames.getOrNull((radar.activeFrameIndex + 1) % count)?.path
+                        val isKnown = path == radar.frames.getOrNull((radar.activeFrameIndex + 1) % radar.frames.size.coerceAtLeast(1))?.path
                         if (isKnown && urls.all(latestActions::isRadarTileSettled)) break
                         delay(100L)
                     }

@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.9
+
+**Android, Mac & iOS/iPadOS — New Radar Images Without a Jump**
+- **Mac, iPhone & iPad:** when new rain images arrive while the radar is playing, playback goes on from the image it shows, as on Android, instead of sometimes jumping to one that hasn't loaded yet
+- **Android:** when the radar server has no new images, the radar no longer says that you are offline, and, unless you asked for them, says nothing while the images on screen are still recent
+- **Android:** a request for new radar images stops when you leave the radar, and the radar asks again after the clock of the device was set back
+- **iPhone & iPad:** a busy radar server is asked again no sooner than one that isn't busy
+
+
 # Skysplit 2.16.8
 
 **Android, Mac & iOS/iPadOS — A Radar That Stays Current**

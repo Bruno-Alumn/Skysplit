@@ -556,6 +556,9 @@ class ForecastClient(
     }
 }
 
+/** The radar server answered, but has no images. */
+internal class NoRadarImagesException : IOException("No radar frames available")
+
 internal class HttpStatusException(
     val code: Int,
     message: String,
@@ -1694,7 +1697,7 @@ object ForecastParsers {
             .distinctBy { it.epochSeconds }
         val frames = past + nowcast
         if (frames.isEmpty()) {
-            throw IOException("No radar frames available")
+            throw NoRadarImagesException()
         }
         return RadarManifest(host = host.trimEnd('/'), frames = frames)
     }

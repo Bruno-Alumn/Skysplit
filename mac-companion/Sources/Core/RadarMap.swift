@@ -315,12 +315,13 @@ struct RadarTimeline: Equatable, Sendable {
     }
 
     /// Resolves the active frame index across a manifest refresh without out-of-bounds traps:
-    /// stays on `latestPastIndex` ("Now") when previously on Now, preserves scrubbed timestamp otherwise,
+    /// stays on `latestPastIndex` ("Now") when previously on Now and not playing, preserves the timestamp otherwise,
     /// and clamps cleanly for 0/1-frame manifests.
     static func resolvedFrameIndex(
         previousTimeline: RadarTimeline?,
         previousIndex: Int,
-        newTimeline: RadarTimeline
+        newTimeline: RadarTimeline,
+        isPlaying: Bool = false
     ) -> Int {
         guard !newTimeline.frames.isEmpty else { return 0 }
         guard let previousTimeline, !previousTimeline.frames.isEmpty else {
@@ -328,7 +329,8 @@ struct RadarTimeline: Equatable, Sendable {
         }
         let safePrev = previousTimeline.clampedIndex(previousIndex)
         let wasLatestPast = safePrev == previousTimeline.latestPastIndex
-        if wasLatestPast {
+        // Playback comes to the new one by itself, once it has loaded.
+        if wasLatestPast, !isPlaying {
             return newTimeline.latestPastIndex
         }
         let shownTime = previousTimeline.frames[safePrev].time

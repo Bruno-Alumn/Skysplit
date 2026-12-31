@@ -693,7 +693,7 @@ struct HomeAssistantSnapshot: Sendable {
     var now: Date
 
     init(
-        appVersion: String = "2.16.8",
+        appVersion: String = "2.16.9",
         deviceName: String = "Mac",
         platform: String = HomeAssistantAPI.platformName,
         peerCount: Int = 0,

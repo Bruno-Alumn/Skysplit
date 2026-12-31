@@ -400,6 +400,50 @@ final class IOSWeatherStoreTests: XCTestCase {
         radar.deactivate()
     }
 
+    func testDemoDoesNotCountAsALoadedList() async {
+        FlakyTileServer.reset(hasRain: true)
+        let radar = IOSRadarStore(diskCache: nil, protocolClasses: [FlakyTileServer.self])
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        radar.activate(for: madrid, isDemo: true)
+        let demo = radar.timeline
+        radar.activate(for: madrid, isDemo: false)
+        XCTAssertNotEqual(radar.timeline, demo)
+        await waitUntil("the list loads again") { radar.timeline != nil }
+
+        radar.activate(for: madrid, isDemo: true)
+        FlakyTileServer.reset(hasRain: false)
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list fails") { radar.hasFailed }
+        XCTAssertNil(radar.timeline, "The demo is not shown as real")
+        radar.deactivate()
+    }
+
+    func testRadarStaysCurrentWhenTheClockIsSetBack() async {
+        FlakyTileServer.reset(hasRain: true)
+        nonisolated(unsafe) var offset: TimeInterval = 0
+        let radar = IOSRadarStore(
+            diskCache: nil, timelineFreshFor: 2, clock: { Date().addingTimeInterval(offset) },
+            protocolClasses: [FlakyTileServer.self]
+        )
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        radar.pauseForInactive()
+        let first = radar.timeline
+        // Less than what makes the images themselves too old.
+        offset = -600
+        radar.resumeFromInactive(for: madrid, isDemo: false)
+        XCTAssertFalse(radar.isLoading)
+        await waitUntil("newer images come by themselves") { radar.timeline != first }
+        radar.deactivate()
+    }
+
+    func testBusyServerIsNotAskedMoreOftenThanAnother() {
+        XCTAssertEqual(IOSRadarStore.listRetryWait(after: ServerBusy(remaining: 10), delay: 300), 300)
+        XCTAssertEqual(IOSRadarStore.listRetryWait(after: ServerBusy(remaining: 900), delay: 300), 900)
+        XCTAssertEqual(IOSRadarStore.listRetryWait(after: URLError(.timedOut), delay: 30), 30)
+    }
+
     func testPlaybackWaitsForTheNextImage() async {
         FlakyTileServer.reset(hasRain: true)
         let radar = IOSRadarStore(diskCache: nil, protocolClasses: [FlakyTileServer.self])

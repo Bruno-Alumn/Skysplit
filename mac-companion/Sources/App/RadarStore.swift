@@ -544,11 +544,13 @@ final class RadarStore: ObservableObject {
             isServerBusy = false
             isTimelineStale = fresh.isExpired(now: refreshedAt)
             if fresh != timeline {
-                // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise.
+                // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise,
+                // also while playing.
                 let nextIndex = RadarTimeline.resolvedFrameIndex(
                     previousTimeline: timeline,
                     previousIndex: frameIndex,
-                    newTimeline: fresh
+                    newTimeline: fresh,
+                    isPlaying: isPlaying
                 )
                 timeline = fresh
                 frameIndex = nextIndex
@@ -870,14 +872,13 @@ final class RadarStore: ObservableObject {
                 try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000))
                 if Task.isCancelled || !self.isActive { break }
 
-                let next = RadarPlayback.following(self.frameIndex, count: timeline.frames.count)
-                // Rather a pause than an image with holes in it.
+                // Rather a pause than an image with holes in it. The list may have been refreshed in the meantime.
                 var waited: TimeInterval = 0
-                while !self.isFrameLoaded(next), waited < Self.maxFrameLoadingTime, !Task.isCancelled, self.isActive {
+                while !self.isFrameLoaded(RadarPlayback.following(self.frameIndex, count: self.timeline?.frames.count ?? 0)),
+                      waited < Self.maxFrameLoadingTime, !Task.isCancelled, self.isActive {
                     try? await Task.sleep(nanoseconds: 100_000_000)
                     waited += 0.1
                 }
-                // The list may have been refreshed in the meantime.
                 guard !Task.isCancelled, self.isActive, let count = self.timeline?.frames.count, count > 1 else { break }
                 // Then it repeats those that have loaded.
                 self.frameIndex = RadarPlayback.next(
