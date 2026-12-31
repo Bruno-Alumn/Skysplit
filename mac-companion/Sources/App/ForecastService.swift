@@ -221,7 +221,8 @@ final class ForecastService: Sendable {
             let hourlyData = try await aemetData(from: datosURL, apiKey: nil)
             if Task.isCancelled { return nil }
             if let envelopeError = AEMET.checkErrorEnvelope(hourlyData) {
-                throw envelopeError
+                // This address takes no key.
+                throw envelopeError == .unauthorized ? FetchFailure.server : envelopeError
             }
             let tz = AEMET.timeZone(
                 forLatitude: city.latitude,

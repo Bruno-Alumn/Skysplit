@@ -46,8 +46,8 @@ struct ModelChips: View {
                         isFocused: isOn && status != .needsKey && focusedModelID == model.id,
                         demoTarget: index == 0 ? .modelLegendFirst : nil,
                         status: status,
-                        // The banner above says it when no model could be updated.
-                        marksStale: !store.isShowingStaleForecasts,
+                        // The banner above says it when no model could be updated, and a refresh may still do it.
+                        marksStale: !store.isRefreshing && !store.isShowingStaleForecasts,
                         value: value(of: model),
                         spokenValue: spokenValue(of: model),
                         localTimeLabels: store.localTimeLabels,
