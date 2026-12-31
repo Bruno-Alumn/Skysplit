@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.5
+
+**Android — Radar That Follows Your Hand While It Plays**
+- **Android:** moving or zooming the map, changing city or pausing while the radar plays no longer hides rain that has already loaded for up to 1.5 seconds
+- **Android:** on large tablets, the rain in the middle of the map no longer dims while one image replaces another
+- **Android:** coming back to the app while the radar plays no longer asks for an image that is not needed anymore
+- **Mac, iPhone & iPad:** no changes, only the version number
+
+
 # Skysplit 2.16.4
 
 **Android, Mac & iOS/iPadOS — Radar Playback Without Blinks**

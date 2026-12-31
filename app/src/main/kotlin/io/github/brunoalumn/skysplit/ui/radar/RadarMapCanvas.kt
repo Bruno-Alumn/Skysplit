@@ -175,13 +175,7 @@ internal fun RadarMapCanvas(
 
     // Bounded ImageBitmap wrapper cache (capped tightly and pruned to active viewport tiles)
     // so Compose never retains evicted Bitmaps past TileCache's memory limit or background trim.
-    val imageBitmapCache = remember {
-        object : LinkedHashMap<String, Pair<Bitmap, ImageBitmap>>(48, 0.75f, true) {
-            override fun removeEldestEntry(
-                eldest: MutableMap.MutableEntry<String, Pair<Bitmap, ImageBitmap>>?,
-            ): Boolean = size > MAX_IMAGE_BITMAP_WRAPPERS
-        }
-    }
+    val imageBitmapCache = remember { DrawnTileCache<Pair<Bitmap, ImageBitmap>>() }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -251,6 +245,8 @@ internal fun RadarMapCanvas(
         )
     }
 
+    imageBitmapCache.fit(mapTiles = osmTileSet.visible.size, radarTiles = radarTileSet.visible.size)
+
     val activeFrame: RadarFrame? = radarState.activeFrame
 
     // Smooth GPU-friendly crossfade between outgoing and incoming radar frames.
@@ -291,8 +287,19 @@ internal fun RadarMapCanvas(
             // An image that left the memory comes back from the disk: the previous rain stays until then,
             // but not over an image that failed.
             if (latestIsPlaying && latestRadarHost.isNotBlank()) {
-                val urls = latestRadarTileSet.visible.map { RadarMath.rainViewerTileUrl(latestRadarHost, nextPath, it.coord) }
-                RadarMath.awaitTiles(urls, MAX_RAIN_HOLD_MILLIS) { latestIsTileSettled(it) }
+                val host = latestRadarHost
+                val coords = latestRadarTileSet.visible.map { it.coord }
+                val place = coords.toSet()
+                RadarMath.awaitTiles(
+                    urls = coords.map { RadarMath.rainViewerTileUrl(host, nextPath, it) },
+                    maxMillis = MAX_RAIN_HOLD_MILLIS,
+                    // Not after a pause, or once the map shows other tiles: nobody loads these anymore.
+                    isNeeded = {
+                        latestIsPlaying && latestRadarHost == host &&
+                            latestRadarTileSet.visible.let { now -> now.size == coords.size && now.all { it.coord in place } }
+                    },
+                    isSettled = { latestIsTileSettled(it) },
+                )
             }
             crossfadeAnim.animateTo(
                 targetValue = 1f,
@@ -960,7 +967,23 @@ private fun buildDarkOsmColorFilter(): ColorFilter {
     return ColorFilter.colorMatrix(combined)
 }
 
-private const val MAX_IMAGE_BITMAP_WRAPPERS = 48
+/** What was drawn last, least recently used first. It holds at least what one drawing needs, see [fit]. */
+internal class DrawnTileCache<V> : LinkedHashMap<String, V>(MIN_ENTRIES, 0.75f, true) {
+    var limit = MIN_ENTRIES
+        private set
+
+    /** Makes room for the map and for two images of the radar, which are drawn together while one replaces the other. */
+    fun fit(mapTiles: Int, radarTiles: Int) {
+        limit = (mapTiles + 2 * radarTiles).coerceIn(MIN_ENTRIES, MAX_ENTRIES)
+    }
+
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean = size > limit
+
+    companion object {
+        const val MIN_ENTRIES = 48
+        const val MAX_ENTRIES = 144
+    }
+}
 
 /**
  * Gently muted light-mode OSM filter so paper minimalism lets RainViewer precipitation stand out.

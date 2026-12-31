@@ -235,10 +235,15 @@ object RadarMath {
         else -> awaited
     }
 
-    /** Waits until all [urls] have loaded or failed, for up to [maxMillis]. */
-    suspend fun awaitTiles(urls: List<String>, maxMillis: Long, isSettled: (String) -> Boolean) {
+    /** Waits until all [urls] have loaded or failed, for up to [maxMillis] and as long as they are needed. */
+    suspend fun awaitTiles(
+        urls: List<String>,
+        maxMillis: Long,
+        isNeeded: () -> Boolean = { true },
+        isSettled: (String) -> Boolean,
+    ) {
         withTimeoutOrNull(maxMillis) {
-            while (!urls.all(isSettled)) delay(TILE_POLL_MILLIS)
+            while (isNeeded() && !urls.all(isSettled)) delay(TILE_POLL_MILLIS)
         }
     }
 

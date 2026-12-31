@@ -493,6 +493,38 @@ class TileCacheStabilityTest {
         val start = currentTime
         RadarMath.awaitTiles(listOf("missing"), maxMillis = 500L) { it in loaded }
         assertEquals(500L, currentTime - start)
+        // Paused, or the map moved.
+        var isNeeded = true
+        launch {
+            delay(100L)
+            isNeeded = false
+        }
+        val moved = currentTime
+        RadarMath.awaitTiles(listOf("missing"), maxMillis = 1_500L, isNeeded = { isNeeded }) { it in loaded }
+        assertTrue(currentTime - moved in 100L..150L)
+    }
+
+    @Test
+    fun `a large screen keeps the image that is being replaced`() {
+        // 1280 x 800 dp at the default zoom, off the edges of the tiles.
+        val tiles = RadarMath.computeVisibleTiles(GeoPoint(40.42, -3.70), 7.0, 2560f, 1600f, 512f).visible.size
+        val cache = DrawnTileCache<Int>()
+        cache.fit(mapTiles = tiles, radarTiles = tiles)
+        assertTrue(3 * tiles > DrawnTileCache.MIN_ENTRIES)
+        // As it is drawn: the map, then both images of each tile.
+        repeat(tiles) { cache["old_$it"] = it }
+        repeat(2) {
+            repeat(tiles) { cache["map_$it"] = it }
+            repeat(tiles) {
+                cache["new_$it"] = it
+                assertEquals(it, cache["old_$it"])
+            }
+        }
+        // A phone keeps no more than before, and nothing makes it grow without end.
+        cache.fit(mapTiles = 8, radarTiles = 8)
+        assertEquals(48, cache.limit)
+        cache.fit(mapTiles = 500, radarTiles = 500)
+        assertEquals(144, cache.limit)
     }
 
     @Test

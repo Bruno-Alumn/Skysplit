@@ -256,10 +256,11 @@ fun RadarTab(
         state.radarState.playbackSpeed,
         state.radarState.frames.size,
     ) {
-        // Also when it stops, so that playing again elsewhere does not ask for it.
+        // Also when it stops, and below when the app comes back, so that playing elsewhere does not ask for it.
         awaitedFramePath = null
         if (!state.radarState.isPlaying || state.radarState.frames.size < 2) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            awaitedFramePath = null
             // The images since this one have loaded, for this place of the map.
             var loopStart = latestRadarState.activeFrameIndex
             var loopCamera = Triple(cameraLat, cameraLon, cameraZoom)
