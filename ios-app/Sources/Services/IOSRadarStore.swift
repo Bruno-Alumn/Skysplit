@@ -808,8 +808,11 @@ final class IOSRadarStore: ObservableObject {
         let addresses = visibleTileAddresses()
         let protectedKeys = Set(addresses)
         let now = Date()
+        failedBackoff.prune(now: now)
         for address in addresses {
-            guard inFlight.count < Self.maxConcurrentRequests else { break }
+            // Rain images may wait a minute for the limit of their server: the map does not wait with them.
+            let isMap = MapTiles.isMap(address)
+            guard inFlight.count(where: { MapTiles.isMap($0) == isMap }) < Self.maxConcurrentRequests else { continue }
             if memoryTiles.contains(address) || inFlight.contains(address) || failedBackoff.isActive(address, now: now) {
                 continue
             }
@@ -852,7 +855,7 @@ final class IOSRadarStore: ObservableObject {
             }
             tileTasks[address] = task
         }
-        if inFlight.isEmpty { scheduleMissingTiles() }
+        scheduleMissingTiles()
     }
 
     /// The map would keep its holes until it moves otherwise.

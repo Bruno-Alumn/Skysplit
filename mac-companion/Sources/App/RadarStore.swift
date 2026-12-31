@@ -854,6 +854,7 @@ final class RadarStore: ObservableObject {
     func pause() {
         isPlaying = false
         playTask?.cancel()
+        if isActive { scheduleMissingTiles() }
     }
 
     func cycleSpeed() {
@@ -966,8 +967,9 @@ final class RadarStore: ObservableObject {
 
     private func startDownloads() {
         guard isActive else { return }
-        while downloads.count < Self.maxConcurrentRequests, !queue.isEmpty {
-            let address = queue.removeFirst()
+        // Rain images may wait a minute for the limit of their server: the map does not wait with them.
+        while let index = queue.firstIndex(where: { hasFreeSlot(isMap: MapTiles.isMap($0)) }) {
+            let address = queue.remove(at: index)
             if tiles.contains(address) || downloads[address] != nil { continue }
             downloads[address] = Task { [weak self, loader] in
                 let result: Result<RadarTile, Error>
@@ -1000,7 +1002,11 @@ final class RadarStore: ObservableObject {
                 self.startDownloads()
             }
         }
-        if downloads.isEmpty { scheduleMissingTiles() }
+        scheduleMissingTiles()
+    }
+
+    private func hasFreeSlot(isMap: Bool) -> Bool {
+        downloads.keys.count { MapTiles.isMap($0) == isMap } < Self.maxConcurrentRequests
     }
 
     /// The map would keep its holes until it moves otherwise.
@@ -1009,7 +1015,10 @@ final class RadarStore: ObservableObject {
         missingTilesTask = nil
         guard !failures.isEmpty else { return }
         let now = Date()
-        guard let next = failures.nextExpiry(of: neededAddresses(allFrames: false), now: now) else { return }
+        let missing = neededAddresses(allFrames: false).filter {
+            !tiles.contains($0) && downloads[$0] == nil && !queue.contains($0)
+        }
+        guard let next = failures.nextExpiry(of: missing, now: now) else { return }
         missingTilesTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64((next.timeIntervalSince(now) + 0.05) * 1_000_000_000))
             guard let self, !Task.isCancelled, self.isActive else { return }

@@ -376,6 +376,26 @@ class ForecastFetcherTest {
         }
 
     @Test
+    fun `a new key that got no answer is asked again with the next city, however recent its cache`() = rigTest(ECMWF, AEMET) { test ->
+        key = "old"
+        refresh()
+        answerAll()
+        changeAemetKey("new")
+        test.advanceUntilIdle()
+        requests.last().response.complete(failed(AEMET))
+        test.advanceUntilIdle()
+        open(Needs.NOTHING)
+        test.advanceUntilIdle()
+        assertEquals(3, requests.size)
+        assertEquals(setOf(AEMET), requests.last().models)
+        answerAll()
+        open(Needs.NOTHING)
+        test.advanceUntilIdle()
+        assertEquals(3, requests.size) // the new key was answered
+        assertFalse(state.value.isRefreshing)
+    }
+
+    @Test
     fun `the indicator stays on until both fetches end`() = rigTest(ECMWF, GFS) { test ->
         refresh()
         enable(GEM)

@@ -25,24 +25,38 @@ private final class FakeServer: URLProtocol {
     }
 }
 
-/// Refuses each tile of the map once, then sends an image. The list of radar images always fails.
+/// Refuses each tile of the map once, then sends an image. Rain images never answer, and their list fails unless `hasRain`.
 private final class FlakyTileServer: URLProtocol {
     nonisolated(unsafe) private static var asked: Set<String> = []
+    nonisolated(unsafe) private static var hasRain = false
     private static let lock = NSLock()
     private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOYiQMwDC0JANZccsFhdpeBAAAAAElFTkSuQmCC")!
+
+    private static var list: Data {
+        let now = Int(Date().timeIntervalSince1970)
+        let past = [1200, 600, 0].map { #"{"time":\#(now - $0),"path":"/v2/radar/\#(now - $0)"}"# }.joined(separator: ",")
+        return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
+    }
+
+    static func reset(hasRain: Bool) {
+        lock.withLock { (asked, Self.hasRain) = ([], hasRain) }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
         let address = request.url!.absoluteString
-        let isFirst = Self.lock.withLock { Self.asked.insert(address).inserted }
-        let status = isFirst || !MapTiles.isMap(address) ? 500 : 200
+        let (isFirst, hasRain) = Self.lock.withLock { (Self.asked.insert(address).inserted, Self.hasRain) }
+        let isList = request.url! == RainViewerParser.timelineURL
+        if hasRain, !isList, !MapTiles.isMap(address) { return }
+        let isRefused = isList ? !hasRain : isFirst || !MapTiles.isMap(address)
+        let status = isRefused ? 500 : 200
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "image/png"]
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": isList ? "application/json" : "image/png"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: status == 200 ? Self.image : Data())
+        client?.urlProtocol(self, didLoad: isRefused ? Data() : isList ? Self.list : Self.image)
         client?.urlProtocolDidFinishLoading(self)
     }
 }
@@ -283,11 +297,21 @@ final class IOSWeatherStoreTests: XCTestCase {
     }
 
     func testRadarFillsItsHolesWhileTheMapStaysInPlace() async {
+        await fillHoles(hasRain: false)
+    }
+
+    func testRadarFillsItsHolesWhileRainImagesAreStillLoading() async {
+        await fillHoles(hasRain: true)
+    }
+
+    private func fillHoles(hasRain: Bool) async {
+        FlakyTileServer.reset(hasRain: hasRain)
         let radar = IOSRadarStore(diskCache: nil, tileRetryDelay: 0.5, protocolClasses: [FlakyTileServer.self])
         let size = CGSize(width: 390, height: 420)
         radar.activate(for: madrid, isDemo: false)
         let addresses = radar.visibleMapTiles(in: size).map { MapTiles.url(for: $0.id) }
         XCTAssertFalse(addresses.isEmpty)
+        if hasRain { await waitUntil("the list loads") { radar.timeline != nil } }
         await waitUntil("every tile loads") { addresses.allSatisfy { radar.cachedImage(for: $0) != nil } }
         radar.deactivate()
     }

@@ -538,11 +538,15 @@ class TileCache internal constructor(
                         releaseInFlightOnce(url, entry, released)
                         activeVisibleLoads.update { (it - 1).coerceAtLeast(0) }
                     }
-                    childJob
+                    url to childJob
                 }
-                batchScope.launch(Dispatchers.IO) {
-                    firstAttempts.joinAll()
-                    retryUntilLoaded(scope, missingVisible, onTileLoaded)
+                // Apart, as rain images may wait a minute for their limit, and the map must not wait with them.
+                for ((isOsm, urls) in missingVisible.groupBy(TileDiskStore::isOsmTile)) {
+                    val attempts = firstAttempts.filter { (url, _) -> TileDiskStore.isOsmTile(url) == isOsm }.map { it.second }
+                    batchScope.launch(Dispatchers.IO) {
+                        attempts.joinAll()
+                        retryUntilLoaded(scope, urls, onTileLoaded)
+                    }
                 }
                 visibleJob.getAndSet(batchParent)?.cancel()
             } else {

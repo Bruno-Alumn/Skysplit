@@ -9,7 +9,7 @@
 **Android, Mac & iOS/iPadOS — Radar Maps Without Holes**
 - **Android:** the Radar map no longer loses parts of itself on Wi-Fi: rain images loaded ahead pushed the visible map out of memory; the map loads from its middle, and no longer waits for rain images
 - **Android:** a changed AEMET key is used at once, also when the previous one had already brought a forecast
-- **All apps:** a part of the Radar map that failed to load is asked for again by itself, without moving the map
+- **All apps:** a part of the Radar map that failed to load is asked for again by itself, without moving the map, also while rain images are still loading
 - **iPhone & iPad:** the Radar legend has the colours of the rain images, up to storms
 
 

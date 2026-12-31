@@ -365,6 +365,21 @@ class TileCacheStabilityTest {
     }
 
     @Test
+    fun `a failed part of the map is asked for again while radar tiles wait for their limit`(@TempDir tempDir: File) = runBlocking {
+        val hits = ConcurrentHashMap<String, AtomicInteger>()
+        val cache = failingCache(tempDir, hits, backoffMillis = 300L)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val radar = (0 until 110).map { "https://tilecache.rainviewer.com/v2/radar/1700000000/512/7/$it/40/2/1_1.png" }
+        val map = "https://tile.openstreetmap.org/7/62/48.png"
+        try {
+            cache.requestTiles(scope, listOf(map) + radar, onTileLoaded = {})
+            assertTrue(waitUntil { (hits[map]?.get() ?: 0) >= 3 }, "asked ${hits[map]} times")
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `the middle of the map loads first`() {
         val center = GeoPoint(40.42, -3.70)
         val tiles = RadarMath.computeVisibleTiles(center, 6.6, 1080f, 2200f, 512f).visible

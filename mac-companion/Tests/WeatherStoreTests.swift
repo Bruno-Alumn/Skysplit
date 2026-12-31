@@ -21,24 +21,38 @@ private final class FakeServer: URLProtocol {
     }
 }
 
-/// Refuses each tile of the map once, then sends an image. The list of radar images always fails.
+/// Refuses each tile of the map once, then sends an image. Rain images never answer, and their list fails unless `hasRain`.
 private final class FlakyTileServer: URLProtocol {
     nonisolated(unsafe) private static var asked: Set<String> = []
+    nonisolated(unsafe) private static var hasRain = false
     private static let lock = NSLock()
     private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOYiQMwDC0JANZccsFhdpeBAAAAAElFTkSuQmCC")!
+
+    private static var list: Data {
+        let now = Int(Date().timeIntervalSince1970)
+        let past = [1200, 600, 0].map { #"{"time":\#(now - $0),"path":"/v2/radar/\#(now - $0)"}"# }.joined(separator: ",")
+        return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
+    }
+
+    static func reset(hasRain: Bool) {
+        lock.withLock { (asked, Self.hasRain) = ([], hasRain) }
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
         let address = request.url!.absoluteString
-        let isFirst = Self.lock.withLock { Self.asked.insert(address).inserted }
-        let status = isFirst || !MapTiles.isMap(address) ? 500 : 200
+        let (isFirst, hasRain) = Self.lock.withLock { (Self.asked.insert(address).inserted, Self.hasRain) }
+        let isList = request.url! == RainViewerParser.timelineURL
+        if hasRain, !isList, !MapTiles.isMap(address) { return }
+        let isRefused = isList ? !hasRain : isFirst || !MapTiles.isMap(address)
+        let status = isRefused ? 500 : 200
         let response = HTTPURLResponse(
-            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "image/png"]
+            url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": isList ? "application/json" : "image/png"]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: status == 200 ? Self.image : Data())
+        client?.urlProtocol(self, didLoad: isRefused ? Data() : isList ? Self.list : Self.image)
         client?.urlProtocolDidFinishLoading(self)
     }
 }
@@ -143,16 +157,20 @@ struct WeatherStoreTests {
         expect(Set(shown).count == 1, "the first consensus is already weighted \(shown)")
         expect(shown.first != plain.summary?.temperature?.median, "the weights change it")
 
-        let radar = RadarStore(
-            loader: RadarTileLoader(disk: nil, protocolClasses: [FlakyTileServer.self]), tileRetryDelay: 0.5
-        )
-        radar.setViewport(CGSize(width: 400, height: 400), scale: 2)
-        let running = Task { await radar.run(latitude: madrid.latitude, longitude: madrid.longitude) }
-        await waitUntil { radar.hasMissingTiles }
-        expect(!radar.mapTiles.isEmpty && radar.hasMissingTiles, "the map has holes when its tiles fail")
-        await waitUntil { radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil } }
-        expect(radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil }, "they fill in while the map stays in place")
-        running.cancel()
+        for hasRain in [false, true] {
+            FlakyTileServer.reset(hasRain: hasRain)
+            let suffix = hasRain ? ", rain images still loading" : ""
+            let radar = RadarStore(
+                loader: RadarTileLoader(disk: nil, protocolClasses: [FlakyTileServer.self]), tileRetryDelay: 0.5
+            )
+            radar.setViewport(CGSize(width: 400, height: 400), scale: 2)
+            let running = Task { await radar.run(latitude: madrid.latitude, longitude: madrid.longitude) }
+            await waitUntil { radar.hasMissingTiles }
+            expect(!radar.mapTiles.isEmpty && radar.hasMissingTiles, "the map has holes when its tiles fail\(suffix)")
+            await waitUntil { radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil } }
+            expect(radar.mapTiles.allSatisfy { radar.mapImage($0.id) != nil }, "they fill in while the map stays in place\(suffix)")
+            running.cancel()
+        }
 
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
         try? FileManager.default.removeItem(at: folder)
