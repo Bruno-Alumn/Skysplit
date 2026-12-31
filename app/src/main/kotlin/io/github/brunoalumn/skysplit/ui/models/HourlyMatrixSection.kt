@@ -66,7 +66,7 @@ import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
 import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.ui.theme.LocalSkysplitColors
-import io.github.brunoalumn.skysplit.ui.theme.metricAccentColor
+import io.github.brunoalumn.skysplit.ui.theme.metricFillColor
 import kotlin.math.floor
 
 internal fun computeMatrixHeaderHeightPx(
@@ -182,7 +182,7 @@ internal fun buildMatrixColumns(
  * Editorial hourly comparison matrix with:
  * - Clean 1 h / 3 h switcher
  * - Hairline grid & RTL-mirrored local-midnight day dividers
- * - Colored underline ticks under values (keeping ink crisp on white/OLED black)
+ * - Soft fills by value, so that a row reads as a gradient
  * - Rotated wind direction arrows for WIND metric
  * - >= 48dp touch columns synced with the multi-model chart
  */
@@ -301,9 +301,7 @@ fun HourlyMatrixSection(
                 isConsensus -> consensusMap.getOrPut(str) { textMeasurer.measure(str, consensusValStyle) }
                 else -> modelMap.getOrPut(str) { textMeasurer.measure(str, modelValStyle) }
             }
-            val fill = colors.metricAccentColor(metric, valueSi).let {
-                it.copy(alpha = it.alpha * if (colors.isDark) 0.44f else 0.24f)
-            }.takeIf { it.alpha > 0.01f }
+            val fill = colors.metricFillColor(metric, valueSi).takeIf { it.alpha > 0.01f }
             val safeDir = windDir?.takeIf { it.isFinite() }
             return PrecomputedMatrixCell(
                 measured = measured,
@@ -744,7 +742,7 @@ fun HourlyMatrixSection(
                                 colWidthPx = colWidthPx,
                                 rowTop = rowTop(mIdx + 1),
                                 rowHeightPx = rowPx,
-                                inkColor = colors.softInk,
+                                inkColor = colors.ink,
                                 arrowPath = arrowPath,
                             )
                         }

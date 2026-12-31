@@ -1037,5 +1037,9 @@ class AccuracyEngineTest {
             "ECMWF and ICON are level so far",
             AccuracyEngine.buildHeadline(scores, AccuracyMetric.RAIN, leader = null),
         )
+        assertEquals(
+            "3 models are level so far",
+            AccuracyEngine.buildHeadline(scores + score(WeatherModel.GEM, 3, 60.0, 70.1), AccuracyMetric.RAIN, leader = null),
+        )
     }
 }

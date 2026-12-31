@@ -1358,12 +1358,14 @@ object AccuracyEngine {
             val only = scores.first { it.rank != null }
             return "${only.model.displayName} ranked · waiting for more models"
         }
-        val (first, second) = scores.filter { it.rank != null }.sortedBy { it.rank }
-        val names = first.model.shortName to second.model.shortName
-        return if (first.scoreFor(metric)?.roundToInt() == second.scoreFor(metric)?.roundToInt()) {
-            "${names.first} and ${names.second} are level so far"
-        } else {
-            "${names.first} is ahead of ${names.second}, but not clearly yet"
+        val ranked = scores.filter { it.rank != null }.sortedBy { it.rank }
+        val best = ranked[0].scoreFor(metric)?.roundToInt()
+        val levelCount = ranked.count { it.scoreFor(metric)?.roundToInt() == best }
+        val (first, second) = ranked.map { it.model.shortName }
+        return when (levelCount) {
+            1 -> "$first is ahead of $second, but not clearly yet"
+            2 -> "$first and $second are level so far"
+            else -> "$levelCount models are level so far"
         }
     }
 
@@ -1383,7 +1385,7 @@ object AccuracyEngine {
         return null
     }
 
-    private fun quantizedScoreKey(score: Double?): Long =
+    internal fun quantizedScoreKey(score: Double?): Long =
         if (score != null && score.isFinite()) {
             round(score.coerceIn(-1e6, 1e6) * SCORE_QUANTIZE_SCALE).toLong()
         } else {

@@ -1,6 +1,8 @@
 package io.github.brunoalumn.skysplit.ui.models
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
 import io.github.brunoalumn.skysplit.core.model.AppSettings
@@ -28,6 +30,7 @@ import io.github.brunoalumn.skysplit.core.model.WindUnit
 import io.github.brunoalumn.skysplit.ui.theme.DarkSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.LightSkysplitColors
 import io.github.brunoalumn.skysplit.ui.theme.metricAccentColor
+import io.github.brunoalumn.skysplit.ui.theme.metricFillColor
 import io.github.brunoalumn.skysplit.ui.theme.thermalColor
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -306,6 +309,29 @@ class ExtremeDataChartCraftTest {
             assertEquals(palette.danger.red, hurricane.red, 1e-4f)
             assertEquals(palette.danger.green, hurricane.green, 1e-4f)
             assertTrue(hurricane.alpha in 0.75f..1f)
+        }
+    }
+
+    @Test
+    fun `ink stays legible on matrix fills, in a selected column too`() {
+        val values = mapOf(
+            MetricKind.TEMP to (-40..50 step 2).map { it.toDouble() },
+            MetricKind.WIND to (0..60).map { it.toDouble() },
+            MetricKind.RAIN to listOf(0.1, 1.0, 6.0, 40.0),
+            MetricKind.CLOUDS to listOf(0.0, 50.0, 100.0),
+            MetricKind.HUMIDITY to listOf(0.0, 50.0, 100.0),
+        )
+        for (palette in listOf(LightSkysplitColors, DarkSkysplitColors)) {
+            for (background in listOf(palette.paper, palette.wash)) {
+                for ((metric, samples) in values) {
+                    for (value in samples) {
+                        val fill = palette.metricFillColor(metric, value).compositeOver(background)
+                        val (light, dark) = listOf(palette.ink, fill).map { it.luminance() }.sortedDescending()
+                        val ratio = (light + 0.05f) / (dark + 0.05f)
+                        assertTrue(ratio >= 4.5f, "$metric $value: $ratio, dark ${palette.isDark}")
+                    }
+                }
+            }
         }
     }
 

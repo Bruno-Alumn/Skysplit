@@ -126,7 +126,7 @@ private data class ThermalStop(
     val b: Int,
 )
 
-/** Smooth multi-stop thermal scale for daily range bars and matrix temperature ticks. */
+/** Smooth multi-stop thermal scale for daily range bars and matrix cells. */
 fun SkysplitColors.thermalColor(celsius: Double, alpha: Float = 1f): Color {
     val safeAlpha = if (alpha.isFinite()) alpha.coerceIn(0f, 1f) else 1f
     if (!celsius.isFinite()) return softInk.copy(alpha = safeAlpha)
@@ -152,7 +152,11 @@ fun SkysplitColors.thermalColor(celsius: Double, alpha: Float = 1f): Color {
     return Color(last.r / 255f, last.g / 255f, last.b / 255f, safeAlpha)
 }
 
-/** Semantic underline/accent tint for a metric value in canonical SI units (°C, m/s, mm, %). */
+/** [metricAccentColor] softened into the fill of a matrix cell: [SkysplitColors.ink] stays legible on it. */
+fun SkysplitColors.metricFillColor(metric: MetricKind, siValue: Double): Color =
+    metricAccentColor(metric, siValue).let { it.copy(alpha = it.alpha * if (isDark) 0.44f else 0.24f) }
+
+/** Semantic accent tint for a metric value in canonical SI units (°C, m/s, mm, %). */
 fun SkysplitColors.metricAccentColor(metric: MetricKind, siValue: Double): Color {
     if (!siValue.isFinite()) return Color.Transparent
     return when (metric) {

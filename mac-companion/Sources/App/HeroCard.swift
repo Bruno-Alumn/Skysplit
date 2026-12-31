@@ -169,7 +169,9 @@ struct HeroCard: View {
 
     private var heroAccessibilityLabel: String {
         let header = store.comparison?.isAccuracyWeighted == true ? "Accuracy-weighted consensus now" : "Consensus now"
-        guard let temp = summary.temperature else { return "\(header), no temperature data" }
+        guard let temp = summary.temperature else {
+            return ["\(header), no temperature data", highLow?.spoken].compactMap { $0 }.joined(separator: ", ")
+        }
         var parts = ["\(header), \(store.formatter.temperature(temp.median)) \(store.formatter.temperature.spokenName)"]
         if let highLow {
             parts.append(highLow.spoken)

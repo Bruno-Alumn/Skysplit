@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
+import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.AccuracyExportFormat
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -143,9 +144,9 @@ internal fun rankAccuracyScores(
             s != null && s.isFinite() && it.sampleCountFor(selectedMetric) >= MIN_CHECKS_FOR_RANKING
         }
             .thenByDescending { it.scoreFor(selectedMetric)?.isFinite() == true }
-            .thenByDescending { it.scoreFor(selectedMetric)?.takeIf { v -> v.isFinite() } ?: Double.NEGATIVE_INFINITY }
+            .thenByDescending { AccuracyEngine.quantizedScoreKey(it.scoreFor(selectedMetric)) }
             .thenByDescending { it.sampleCountFor(selectedMetric) }
-            .thenBy { it.model.ordinal },
+            .thenBy { it.model.wireId }, // like AccuracyEngine, which writes the headline
     )
     var nextRank = 1
     return sorted.map { item ->
