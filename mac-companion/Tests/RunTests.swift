@@ -599,6 +599,16 @@ enum RunTests {
             expect(!RefreshRules.accepts(.aemet, requestKey: "old", currentKey: "new"))
             expect(!RefreshRules.accepts(.aemet, requestKey: "key", currentKey: ""))
 
+            func age(_ seconds: TimeInterval) -> RefreshRules.Age {
+                RefreshRules.age(fetchedAt: now.addingTimeInterval(-seconds), now: now)
+            }
+            expectEqual(age(14 * 60), .fresh)
+            expectEqual(age(15 * 60), .stale)
+            expectEqual(age(6 * 3600 - 1), .stale)
+            expectEqual(age(6 * 3600), .expired)
+            expectEqual(age(-60), .fresh)
+            expectEqual(age(-3600), .expired)
+
             let old = now.addingTimeInterval(-3 * 3600)
             expectEqual(RefreshRules.updatedAt(fresh: [], stale: [old, old.addingTimeInterval(-60)]), old)
             expectEqual(RefreshRules.updatedAt(fresh: [now], stale: [old]), now)

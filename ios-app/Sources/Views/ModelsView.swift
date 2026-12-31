@@ -77,7 +77,7 @@ struct ModelsView: View {
                     if let summary = store.summary, let chartComparison = store.activeChartComparison {
                         if let staleSince = store.staleSince {
                             // The toolbar already says when the phone is offline.
-                            Text("\(store.isOffline ? "" : "Couldn't refresh · ")Updated \(store.localTimeLabels.time(staleSince))")
+                            Text("\(store.refreshFailed && !store.isOffline ? "Couldn't refresh · " : "")Updated \(store.localTimeLabels.time(staleSince))")
                                 .font(.subheadline)
                                 .monospacedDigit()
                                 .foregroundStyle(IOSTheme.secondaryInk(scheme, contrast: contrast))

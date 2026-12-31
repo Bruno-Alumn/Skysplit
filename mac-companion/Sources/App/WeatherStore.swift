@@ -1307,6 +1307,7 @@ final class WeatherStore: ObservableObject {
             disabledModelIDs.remove(model.id)
         }
         preferences.disabledModelIDs = disabledModelIDs
+        updateLastUpdated()
         rebuild()
         refreshCityGlances(forceOverwrite: true)
     }
@@ -1527,6 +1528,7 @@ final class WeatherStore: ObservableObject {
         if sanitizedDisabled != disabledModelIDs {
             disabledModelIDs = sanitizedDisabled
             preferences.disabledModelIDs = disabledModelIDs
+            updateLastUpdated()
             rebuild()
             refreshCityGlances(forceOverwrite: true)
         }
@@ -1693,7 +1695,9 @@ final class WeatherStore: ObservableObject {
                 if !cached.isEmpty {
                     let now = Date()
                     var latestCached: Date?
-                    for item in cached {
+                    // The key may have been removed during the read.
+                    let keyChanged = key != self.aemetAPIKey
+                    for item in cached where !(keyChanged && item.modelID == WeatherModel.aemet.id) {
                         let age = now.timeIntervalSince(item.fetchedAt)
                         let isStale = age < 0 || age >= ForecastCache.freshFor
                         self.forecasts[item.modelID] = item
@@ -1832,21 +1836,23 @@ final class WeatherStore: ObservableObject {
         rebuild()
     }
 
+    /// Only the models on screen count: a hidden one may have answered when they failed.
+    private func updateLastUpdated() {
+        var fresh: [Date] = [], stale: [Date] = []
+        for model in visibleModels where isEnabled(model) {
+            guard case let .loaded(fetchedAt, isStale) = status(of: model) else { continue }
+            if isStale { stale.append(fetchedAt) } else { fresh.append(fetchedAt) }
+        }
+        lastUpdated = RefreshRules.updatedAt(fresh: fresh, stale: stale)
+    }
+
     private func finishRefresh() {
         let fresh: [Date] = statuses.values.compactMap { status in
             if case let .loaded(fetchedAt, false) = status { return fetchedAt }
             return nil
         }
-        let anyLoaded: [Date] = statuses.values.compactMap { status in
-            if case let .loaded(fetchedAt, _) = status { return fetchedAt }
-            return nil
-        }
         failedAttempts = fresh.isEmpty ? failedAttempts + 1 : 0
-        if let latest = RefreshRules.updatedAt(fresh: fresh, stale: anyLoaded) {
-            lastUpdated = latest
-        } else if forecasts.isEmpty {
-            lastUpdated = nil
-        }
+        updateLastUpdated()
         isRefreshing = false
         updateAccuracy()
         refreshCityGlances()

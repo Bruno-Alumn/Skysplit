@@ -174,7 +174,10 @@ final class IOSWeatherStore: ObservableObject {
     @Published private(set) var accuracyMeshPeerName: String?
     @Published private(set) var accuracyMeshCityCount = 0
     @Published private(set) var isRefreshing = false
-    @Published private(set) var lastUpdated: Date?
+    /// The last refresh brought nothing new for the models on screen.
+    @Published private(set) var refreshFailed = false
+    /// Off while a refresh may still answer quickly, so that the age doesn't flash by.
+    @Published private var showsAge = false
     @Published private(set) var failure: FetchFailure?
     @Published private(set) var isOffline = false
 
@@ -185,6 +188,7 @@ final class IOSWeatherStore: ObservableObject {
     private let demoNoAEMETKey: Bool
     private(set) var isDemoOffline = false
     private let demoStale: Bool
+    private let demoRefreshFailed: Bool
     private let demoAccuracyEmpty: Bool
     private let demoExpandDayIndex: Int?
     private let demoScrubHour: Int?
@@ -219,6 +223,7 @@ final class IOSWeatherStore: ObservableObject {
     private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.5, cooldown: 15.0)
     private var networkRecoveryTask: Task<Void, Never>?
     private var hourTicksTask: Task<Void, Never>?
+    private var slowRefreshTask: Task<Void, Never>?
     private var hasStarted = false
     private var isInBackground = false
     private var isBatchUpdating = false
@@ -249,6 +254,7 @@ final class IOSWeatherStore: ObservableObject {
         demoAccuracyScrubIndex: Int? = nil,
         demoOffline: Bool = false,
         demoStale: Bool = false,
+        demoRefreshFailed: Bool = false,
         demoAccuracyEmpty: Bool = false,
         demoExpandDayIndex: Int? = nil,
         demoScrubHour: Int? = nil,
@@ -265,6 +271,7 @@ final class IOSWeatherStore: ObservableObject {
         self.demoAccuracyScrubIndex = isDemo ? demoAccuracyScrubIndex : nil
         self.isDemoOffline = isDemo && demoOffline
         self.demoStale = isDemo && demoStale
+        self.demoRefreshFailed = isDemo && demoRefreshFailed
         self.demoAccuracyEmpty = isDemo && demoAccuracyEmpty
         self.demoExpandDayIndex = isDemo ? demoExpandDayIndex : nil
         self.demoScrubHour = isDemo ? demoScrubHour : nil
@@ -410,14 +417,37 @@ final class IOSWeatherStore: ObservableObject {
         }
     }
 
-    /// Set when the forecasts on screen could not be refreshed.
-    var staleSince: Date? {
-        guard comparison != nil, !isRefreshing else { return nil }
-        let loaded = enabledModels.compactMap { model -> Bool? in
-            if case let .loaded(_, isStale) = statuses[model.id] { return isStale }
-            return nil
+    /// The time of the forecasts on screen.
+    var lastUpdated: Date? {
+        let loaded = loadedTimes
+        return RefreshRules.updatedAt(fresh: loaded.fresh, stale: loaded.stale)
+    }
+
+    private var loadedTimes: (fresh: [Date], stale: [Date]) {
+        var fresh: [Date] = [], stale: [Date] = []
+        for model in enabledModels {
+            guard case let .loaded(fetchedAt, isStale) = statuses[model.id] else { continue }
+            if isStale { stale.append(fetchedAt) } else { fresh.append(fetchedAt) }
         }
-        return isOffline || (!loaded.isEmpty && loaded.allSatisfy { $0 }) ? lastUpdated : nil
+        return (fresh, stale)
+    }
+
+    private var isShowingStaleForecasts: Bool {
+        let loaded = loadedTimes
+        return loaded.fresh.isEmpty && !loaded.stale.isEmpty
+    }
+
+    /// Set when the forecasts on screen are old and that is worth telling.
+    var staleSince: Date? {
+        guard comparison != nil, isOffline || (showsAge && isShowingStaleForecasts) else { return nil }
+        return lastUpdated
+    }
+
+    private var isWaitingForModels: Bool {
+        enabledModels.contains {
+            if case .loading = statuses[$0.id] { return true }
+            return false
+        }
     }
 
     var syncSettings: SyncLocalSettings {
@@ -665,12 +695,14 @@ final class IOSWeatherStore: ObservableObject {
             return
         }
         guard let city else { return }
-        rebuildIfHourChanged()
+        dropPassedTime()
         startHourTicks()
-        let stale = forecasts.isEmpty
+        // Going to the background may have cancelled a refresh.
+        let isWaiting = forecasts.isEmpty || isWaitingForModels
+        let stale = isWaiting
             || hasStaleData
             || (lastUpdated.map { Date().timeIntervalSince($0) >= Self.refreshInterval } ?? true)
-        if stale && !isRefreshing && (!isOffline || forecasts.isEmpty) {
+        if stale && !isRefreshing && (!isOffline || isWaiting) {
             refresh(force: false)
         } else if returningFromBackground && tab == .radar {
             refreshCityGlances()
@@ -681,9 +713,25 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     /// A comparison starts at the hour it was built in, shown as "now". Without this, coming back to the app offline, or
-    /// leaving it open, would keep an hour that is over.
-    private func rebuildIfHourChanged(now: Date = Date()) {
-        guard let grid = comparison?.grid, grid.start != TimeGrid.starting(at: now, hours: 0).start else { return }
+    /// leaving it open, would keep an hour that is over, or forecasts too old to use.
+    private func dropPassedTime(now: Date = Date()) {
+        var hasExpired = false
+        for (modelID, forecast) in forecasts {
+            switch RefreshRules.age(fetchedAt: forecast.fetchedAt, now: now) {
+            case .fresh:
+                break
+            case .stale:
+                if case .loaded(_, false) = statuses[modelID] {
+                    statuses[modelID] = .loaded(fetchedAt: forecast.fetchedAt, isStale: true)
+                }
+            case .expired:
+                forecasts[modelID] = nil
+                statuses[modelID] = .loading
+                hasExpired = true
+            }
+        }
+        guard let grid = comparison?.grid,
+              hasExpired || grid.start != TimeGrid.starting(at: now, hours: 0).start else { return }
         if let today = days.first, now >= today.end {
             selectedDayIndex = nil
             expandedDayIndex = nil
@@ -700,8 +748,8 @@ final class IOSWeatherStore: ObservableObject {
                 // Without a tolerance, the system may wake a long sleep minutes late.
                 try? await Task.sleep(for: .seconds(secondsPerHour - elapsed + 1), tolerance: .seconds(1), clock: .continuous)
                 guard !Task.isCancelled, let self else { return }
-                self.rebuildIfHourChanged()
-                if !self.isRefreshing && !self.isOffline { self.refresh(force: false) }
+                self.dropPassedTime()
+                if !self.isRefreshing && (!self.isOffline || self.isWaitingForModels) { self.refresh(force: false) }
             }
         }
     }
@@ -717,13 +765,7 @@ final class IOSWeatherStore: ObservableObject {
         radar.deactivate(preservePlaybackIntent: true, purgeMemory: true)
         networkRecoveryTask?.cancel()
         networkRecoveryTask = nil
-        pendingRebuildTask?.cancel()
-        pendingRebuildTask = nil
-        if refreshTask != nil {
-            refreshTask?.cancel()
-            refreshTask = nil
-            isRefreshing = false
-        }
+        cancelRefresh()
         airQualityTask?.cancel()
         airQualityTask = nil
         warningsTask?.cancel()
@@ -761,7 +803,8 @@ final class IOSWeatherStore: ObservableObject {
             } else {
                 forecasts = [:]
                 statuses = [:]
-                lastUpdated = nil
+                refreshFailed = false
+                showsAge = false
                 comparison = nil
                 fullComparison = nil
                 daylight = []
@@ -801,6 +844,7 @@ final class IOSWeatherStore: ObservableObject {
             if let next = cities.first {
                 select(next)
             } else {
+                cancelRefresh()
                 city = nil
             }
         }
@@ -904,11 +948,15 @@ final class IOSWeatherStore: ObservableObject {
             seedDemoWeather(for: city)
             return
         }
-        refreshTask?.cancel()
-        pendingRebuildTask?.cancel()
-        pendingRebuildTask = nil
+        cancelRefresh()
         isRefreshing = true
+        refreshFailed = false
         failure = nil
+        slowRefreshTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled else { return }
+            self.showsAge = true
+        }
 
         let targetCity = city
         let cleanAEMET = aemetAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -945,7 +993,10 @@ final class IOSWeatherStore: ObservableObject {
                         self.statuses[model.id] = .loaded(fetchedAt: existing.fetchedAt, isStale: true)
                     } else {
                         self.statuses[model.id] = .failed(err)
-                        if self.forecasts.removeValue(forKey: model.id) != nil { hasChanges = true }
+                        if self.forecasts.removeValue(forKey: model.id) != nil {
+                            hasChanges = true
+                            self.scheduleCoalescedRebuild()
+                        }
                     }
                 }
             }
@@ -955,16 +1006,17 @@ final class IOSWeatherStore: ObservableObject {
             if hasChanges {
                 self.rebuild()
             }
+            self.slowRefreshTask?.cancel()
             self.isRefreshing = false
+            self.refreshFailed = self.isShowingStaleForecasts
+            self.showsAge = self.refreshFailed
             if self.forecasts.isEmpty {
                 let firstFailure = self.statuses.values.compactMap { status -> FetchFailure? in
                     if case let .failed(err) = status { return err }
                     return nil
                 }.first
                 self.failure = firstFailure ?? .offline
-                self.lastUpdated = nil
             } else {
-                self.updateLastUpdated()
                 self.failure = nil
                 self.updateAccuracy(for: targetCity)
                 self.refreshCityGlances()
@@ -988,16 +1040,20 @@ final class IOSWeatherStore: ObservableObject {
             let isStale = now.timeIntervalSince(forecast.fetchedAt) >= ForecastCache.freshFor
             statuses[forecast.modelID] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
         }
-        updateLastUpdated()
         rebuild()
     }
 
-    private func updateLastUpdated() {
-        var fresh: [Date] = [], stale: [Date] = []
-        for case let .loaded(fetchedAt, isStale) in statuses.values {
-            if isStale { stale.append(fetchedAt) } else { fresh.append(fetchedAt) }
+    private func cancelRefresh() {
+        refreshTask?.cancel()
+        refreshTask = nil
+        slowRefreshTask?.cancel()
+        slowRefreshTask = nil
+        isRefreshing = false
+        if pendingRebuildTask != nil {
+            pendingRebuildTask?.cancel()
+            pendingRebuildTask = nil
+            rebuild()
         }
-        lastUpdated = RefreshRules.updatedAt(fresh: fresh, stale: stale)
     }
 
     func refreshAsync(force: Bool = true) async {
@@ -1608,6 +1664,9 @@ final class IOSWeatherStore: ObservableObject {
         let offline = !isSatisfied
         if isOffline != offline {
             isOffline = offline
+            // Coming back online, the age stays until newer forecasts arrive.
+            dropPassedTime()
+            showsAge = true
         }
         switch networkRecovery.handlePathChange(isSatisfied: isSatisfied) {
         case .none:
@@ -1628,7 +1687,9 @@ final class IOSWeatherStore: ObservableObject {
                     if case .failed = self.statuses[model.id] { return true }
                     return false
                 }
+                self.dropPassedTime()
                 let needsRecovery = self.comparison == nil
+                    || self.isWaitingForModels
                     || self.hasStaleData
                     || hasFailedEnabled
                     || self.failure != nil
@@ -1724,7 +1785,6 @@ final class IOSWeatherStore: ObservableObject {
             airQuality = nil
             officialWarnings = []
             advisories = []
-            lastUpdated = nil
             isRefreshing = false
             isOffline = true
             failure = .offline
@@ -1779,6 +1839,8 @@ final class IOSWeatherStore: ObservableObject {
 
         var seededForecasts: [String: ModelForecast] = [:]
         var seededStatuses: [String: ModelStatus] = [:]
+        let isStale = demoStale || demoRefreshFailed
+        let fetchedAt = isStale ? now.addingTimeInterval(-3 * secondsPerHour) : now
 
         for spec in modelSpecs {
             if spec.model.source == .aemet {
@@ -1898,9 +1960,9 @@ final class IOSWeatherStore: ObservableObject {
                 )
                 points.append(point)
             }
-            let fc = ModelForecast(modelID: spec.model.id, fetchedAt: now, points: points)
+            let fc = ModelForecast(modelID: spec.model.id, fetchedAt: fetchedAt, points: points)
             seededForecasts[spec.model.id] = fc
-            seededStatuses[spec.model.id] = .loaded(fetchedAt: now, isStale: false)
+            seededStatuses[spec.model.id] = .loaded(fetchedAt: fetchedAt, isStale: isStale)
         }
 
         if isStressScenario {
@@ -1925,7 +1987,8 @@ final class IOSWeatherStore: ObservableObject {
 
         forecasts = seededForecasts
         statuses = seededStatuses
-        lastUpdated = demoStale ? now.addingTimeInterval(-3 * secondsPerHour) : now
+        refreshFailed = demoRefreshFailed
+        showsAge = isStale
         isOffline = demoStale
         isRefreshing = false
         failure = nil

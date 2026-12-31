@@ -10,6 +10,18 @@ enum RefreshRules {
         (0..<usableFor).contains(now.timeIntervalSince(forecast.fetchedAt))
     }
 
+    /// Clocks of the phone and of the forecast may differ a little.
+    static let clockSkew: TimeInterval = 5 * 60
+
+    /// What time does to forecasts on screen when nothing refreshes them.
+    static func age(fetchedAt: Date, now: Date) -> Age {
+        let age = now.timeIntervalSince(fetchedAt)
+        if age < -clockSkew || age >= usableFor { return .expired }
+        return age >= ForecastCache.freshFor ? .stale : .fresh
+    }
+
+    enum Age { case fresh, stale, expired }
+
     /// - Parameter isFinal: asking again won't help, because the model doesn't cover the place or the key is wrong.
     static func keeps(_ existing: ModelForecast?, afterFinalFailure isFinal: Bool, now: Date) -> Bool {
         guard let existing, !isFinal else { return false }

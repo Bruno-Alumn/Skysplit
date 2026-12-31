@@ -223,6 +223,7 @@ struct SkysplitIOSApp: App {
             demoAccuracyScrubIndex: demoAccuracyScrubIndex,
             demoOffline: demoOffline,
             demoStale: args.contains("-demo-stale"),
+            demoRefreshFailed: args.contains("-demo-refresh-failed"),
             demoAccuracyEmpty: demoAccuracyEmpty,
             demoExpandDayIndex: demoExpandDayIndex,
             demoScrubHour: demoScrubHour,
