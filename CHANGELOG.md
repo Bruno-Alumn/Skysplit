@@ -4,6 +4,18 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.0
+
+**Android, Mac, iOS/iPadOS & Home Assistant — Forecasts That Stay Put & Say Their Age, Tomorrow Comparison**
+- **All apps:** Days ahead says how much warmer or cooler this time tomorrow is; "now" and the day change on time while the app stays open; empty and error states say plainly what is wrong
+- **All apps:** a forecast that couldn't be refreshed shows its real age
+- **Android:** models that failed are asked again without fetching the others; a model turned on during a refresh is no longer lost; a refused AEMET key says so instead of leaving an old forecast on screen; no hidden loading screen at launch; softer hourly tables, with wind arrows legible on every fill
+- **Mac, iPhone & iPad:** a server that refuses one model no longer removes the last forecast of that model
+- **Mac app:** the headline shows today's high and low, and tomorrow's from 17:00; model values are no longer cut off when offline; the consensus weighted by accuracy is right from the first moment; changing the AEMET key no longer brings back data from the old one
+- **iPhone & iPad:** saved forecasts show at once while the network answers; forecasts older than 6 hours go away; a refresh that was interrupted starts again; the consensus weighted by accuracy no longer jumps after launch; Share is off when there is nothing to share; softer hourly tables
+- **Home Assistant:** cards that are open keep their forecast up to date (integration 1.0.1)
+
+
 # Skysplit 2.15.0
 
 **Android, Mac & iOS/iPadOS — Large-Text Legibility, Calmer Controls & Radar Label Clarity**

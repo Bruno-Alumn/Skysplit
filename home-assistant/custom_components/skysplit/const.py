@@ -9,7 +9,7 @@ import unicodedata
 
 DOMAIN: Final = "skysplit"
 INTEGRATION_NAME: Final = "Skysplit"
-INTEGRATION_VERSION: Final = "1.0.0"
+INTEGRATION_VERSION: Final = "1.0.1"
 
 DEFAULT_PORT: Final = 47836
 DEFAULT_POLL_INTERVAL_MINUTES: Final = 10

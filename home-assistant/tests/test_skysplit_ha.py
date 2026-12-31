@@ -1740,7 +1740,7 @@ class TestAccuracyEndpointAndMetadata(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(manifest["config_flow"])
         self.assertEqual(manifest["iot_class"], "local_polling")
         self.assertEqual(manifest["integration_type"], "service")
-        self.assertEqual(manifest["version"], "1.0.0")
+        self.assertEqual(manifest["version"], "1.0.1")
         self.assertEqual(manifest["requirements"], [])
         self.assertEqual(strings, en_trans)
 
