@@ -379,14 +379,19 @@ final class WeatherStore: ObservableObject {
         accuracy: AccuracyStore = AccuracyStore(directory: nil),
         radarTiles: TileDiskCache? = nil,
         location: LocationService? = nil,
-        notifications: NotificationService? = nil
+        notifications: NotificationService? = nil,
+        protocolClasses: [AnyClass]? = nil
     ) {
         self.preferences = preferences
         self.location = location
         self.notifications = notifications
         self.cache = cache
         self.accuracyStore = accuracy
-        let service = ForecastService(cache: cache, aemetMunicipalities: aemetMunicipalities)
+        let service = ForecastService(
+            cache: cache,
+            aemetMunicipalities: aemetMunicipalities,
+            protocolClasses: protocolClasses
+        )
         self.service = service
         tracker = AccuracyTracker(store: accuracy) { latitude, longitude, pastHours in
             try await service.observations(latitude: latitude, longitude: longitude, pastHours: pastHours)
@@ -1682,6 +1687,8 @@ final class WeatherStore: ObservableObject {
             // Stale-while-revalidate: immediately hydrate any valid cached forecasts before network I/O
             // so switching cities or launching offline never flashes a blank loading screen.
             if self.forecasts.isEmpty {
+                // Otherwise the consensus would show without its weights first.
+                if self.weightConsensusByAccuracy, self.accuracy == nil { await self.accuracyTask?.value }
                 let applicable = self.visibleModels.filter { $0.source != .aemet || !key.isEmpty }
                 let cached = await self.cache.cachedForecasts(
                     for: city,

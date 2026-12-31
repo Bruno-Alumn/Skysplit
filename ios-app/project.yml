@@ -45,5 +45,25 @@ targets:
           - "$(inherited)"
           - "@executable_path/Frameworks"
     scheme:
-      testTargets: []
+      testTargets:
+        - SkysplitTests
       gatherCoverageData: false
+
+  # The sources are compiled into the tests. Running them inside the app would start it for real, with its sync.
+  SkysplitTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+      - path: Sources
+        excludes:
+          - SkysplitIOSApp.swift
+      - path: ../mac-companion/Sources/Core
+        name: SharedCore
+        excludes:
+          - SyncSecretFile.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.brunoalumn.skysplit.ios.tests
+        GENERATE_INFOPLIST_FILE: YES

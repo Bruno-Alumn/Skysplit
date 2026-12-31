@@ -22,7 +22,13 @@ enum RefreshRules {
 
     enum Age { case fresh, stale, expired }
 
-    /// - Parameter isFinal: asking again won't help, because the model doesn't cover the place or the key is wrong.
+    /// Open-Meteo answers 400 and AEMET 404 when a model has nothing for a place. Other refusals say nothing about it.
+    static func isNotCovered(httpStatus: Int) -> Bool {
+        [400, 404, 422].contains(httpStatus)
+    }
+
+    /// - Parameter isFinal: the forecast may not be used anymore, because its key was refused. Not covering the place is
+    ///   no such reason: the model did a moment ago, so the refusal is more likely a passing fault.
     static func keeps(_ existing: ModelForecast?, afterFinalFailure isFinal: Bool, now: Date) -> Bool {
         guard let existing, !isFinal else { return false }
         return isUsable(existing, now: now)

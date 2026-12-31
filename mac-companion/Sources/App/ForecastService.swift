@@ -11,8 +11,8 @@ enum FetchFailure: Error, Equatable, Sendable {
     case notAvailable
     case invalidKey
 
-    /// Asking again won't help.
-    var isFinal: Bool { self == .notAvailable || self == .invalidKey }
+    /// What was fetched with the same key may not be used anymore.
+    var isFinal: Bool { self == .invalidKey }
 
     var message: String {
         switch self {
@@ -92,7 +92,8 @@ final class ForecastService: Sendable {
 
     init(
         cache: ForecastCache,
-        aemetMunicipalities: AEMETMunicipalityCache = AEMETMunicipalityCache()
+        aemetMunicipalities: AEMETMunicipalityCache = AEMETMunicipalityCache(),
+        protocolClasses: [AnyClass]? = nil
     ) {
         func makeConfig() -> URLSessionConfiguration {
             let configuration = URLSessionConfiguration.ephemeral
@@ -100,6 +101,7 @@ final class ForecastService: Sendable {
             configuration.timeoutIntervalForResource = 30
             configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
             configuration.httpAdditionalHeaders = ["User-Agent": ForecastAPI.userAgent]
+            if let protocolClasses { configuration.protocolClasses = protocolClasses }
             return configuration
         }
         self.providerSession = ManagedURLSession(
@@ -181,7 +183,7 @@ final class ForecastService: Sendable {
         } catch {
             if Self.isCancellation(error) { return nil }
             let failure = Self.failure(for: error)
-            if failure != .notAvailable, let old = await cache.forecast(for: key, maxAge: Self.staleFor) {
+            if let old = await cache.forecast(for: key, maxAge: Self.staleFor) {
                 return .loaded(old, isStale: true)
             }
             return .failed(failure)
@@ -239,7 +241,7 @@ final class ForecastService: Sendable {
                 await aemetMunicipalities.recordRateLimit(retryAfter: nil)
             }
             let failure = Self.failure(for: error)
-            if failure != .notAvailable && failure != .invalidKey,
+            if !failure.isFinal,
                let old = await cache.forecast(for: cacheKey, maxAge: Self.staleFor) {
                 return .loaded(old, isStale: true)
             }
@@ -378,7 +380,7 @@ final class ForecastService: Sendable {
                 let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
                 throw AEMETError.rateLimited(retryAfter: retryAfter)
             case 400..<500:
-                throw FetchFailure.notAvailable
+                throw RefreshRules.isNotCovered(httpStatus: http.statusCode) ? FetchFailure.notAvailable : .server
             default:
                 if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
                     let headerRetry = http.statusCode == 503
@@ -529,9 +531,8 @@ final class ForecastService: Sendable {
                 let retryAfter = AEMET.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"))
                 if !host.isEmpty { await hostRateLimiter.recordRateLimit(host: host, retryAfter: retryAfter) }
                 throw FetchFailure.rateLimited
-            // Open-Meteo answers 400 when a model has nothing for these coordinates.
             case 400..<500:
-                throw FetchFailure.notAvailable
+                throw RefreshRules.isNotCovered(httpStatus: http.statusCode) ? FetchFailure.notAvailable : .server
             default:
                 if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
                     let headerRetry = http.statusCode == 503

@@ -599,6 +599,9 @@ enum RunTests {
             expect(!RefreshRules.accepts(.aemet, requestKey: "old", currentKey: "new"))
             expect(!RefreshRules.accepts(.aemet, requestKey: "key", currentKey: ""))
 
+            expectEqual([400, 404, 422].map(RefreshRules.isNotCovered), [true, true, true])
+            expectEqual([401, 403, 408, 418, 429, 500].contains(where: RefreshRules.isNotCovered), false)
+
             func age(_ seconds: TimeInterval) -> RefreshRules.Age {
                 RefreshRules.age(fetchedAt: now.addingTimeInterval(-seconds), now: now)
             }

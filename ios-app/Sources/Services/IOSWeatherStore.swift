@@ -170,6 +170,8 @@ final class IOSWeatherStore: ObservableObject {
     @Published private(set) var advisories: [WeatherAdvisory] = []
     @Published private(set) var cityGlances: [Int: CityGlance] = [:]
     @Published private(set) var accuracy = AccuracyReport()
+    /// Whether `accuracy` is that of the city on screen.
+    private var hasCityAccuracy = false
     @Published private(set) var accuracyTrend = AccuracyTrend()
     @Published var accuracyMetric: AccuracyMetric = .overall {
         didSet { refreshAccuracyTrend() }
@@ -268,7 +270,9 @@ final class IOSWeatherStore: ObservableObject {
         demoImperial: Bool = false,
         demoMetric: Metric? = nil,
         demoAccuracyMetric: AccuracyMetric? = nil,
-        demoWindFromDegrees: Double? = nil
+        demoWindFromDegrees: Double? = nil,
+        folder: URL? = nil,
+        protocolClasses: [AnyClass]? = nil
     ) {
         self.preferences = preferences
         self.isDemoMode = isDemo
@@ -287,9 +291,9 @@ final class IOSWeatherStore: ObservableObject {
         self.demoAccuracyMetric = isDemo ? demoAccuracyMetric : nil
         self.demoWindFromDegrees = isDemo ? demoWindFromDegrees : nil
 
-        let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+        let cachesDir = folder ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
-        let appSupportDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        let appSupportDir = folder ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Skysplit", isDirectory: true)
 
         let forecastCache = ForecastCache(directory: isDemo ? nil : cachesDir?.appendingPathComponent("forecasts"))
@@ -298,7 +302,11 @@ final class IOSWeatherStore: ObservableObject {
         let tileCache = isDemo ? nil : cachesDir.map { TileDiskCache(directory: $0.appendingPathComponent(TileDiskCache.directoryName)) }
 
         self.cache = forecastCache
-        self.forecastService = IOSForecastService(cache: forecastCache, aemetMunicipalities: aemetCache)
+        self.forecastService = IOSForecastService(
+            cache: forecastCache,
+            aemetMunicipalities: aemetCache,
+            protocolClasses: protocolClasses
+        )
         self.accuracyStore = accStore
         let service = self.forecastService
         self.accuracyTracker = AccuracyTracker(store: accStore) { lat, lon, pastHours in
@@ -815,7 +823,7 @@ final class IOSWeatherStore: ObservableObject {
                 daylight = []
                 airQuality = nil
                 officialWarnings = []
-                loadCachedAccuracy(for: newCity)
+                hasCityAccuracy = false
                 refresh(force: false)
             }
             if tab == .radar {
@@ -977,8 +985,14 @@ final class IOSWeatherStore: ObservableObject {
             if forecasts.removeValue(forKey: WeatherModel.aemet.id) != nil { rebuild() }
         }
 
+        if !hasCityAccuracy { loadCachedAccuracy(for: targetCity) }
+        let accuracyLoading = hasCityAccuracy || !weightConsensusByAccuracy ? nil : accuracyTask
+
         refreshTask = Task { [weak self] in
             guard let self else { return }
+            // Otherwise the consensus would show without its weights first, or with those of another city.
+            await accuracyLoading?.value
+            guard !Task.isCancelled else { return }
             if self.forecasts.isEmpty {
                 await self.showCachedForecasts(for: targetCity, hasAEMETKey: !cleanAEMET.isEmpty)
                 guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
@@ -1121,6 +1135,7 @@ final class IOSWeatherStore: ObservableObject {
             )
             guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
             self.accuracy = report
+            self.hasCityAccuracy = true
             self.currentHistory = history
             self.refreshAccuracyTrend()
             if self.weightConsensusByAccuracy {
@@ -1399,6 +1414,7 @@ final class IOSWeatherStore: ObservableObject {
                 )
                 if self.city?.id == activeCity.id {
                     accuracy = freshReport
+                    hasCityAccuracy = true
                     currentHistory = freshHistory
                     refreshAccuracyTrend()
                     if weightConsensusByAccuracy {
@@ -1424,6 +1440,7 @@ final class IOSWeatherStore: ObservableObject {
             )
             guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
             self.accuracy = report
+            self.hasCityAccuracy = true
             self.currentHistory = history
             self.refreshAccuracyTrend()
             if self.weightConsensusByAccuracy, !self.forecasts.isEmpty {
@@ -1665,7 +1682,7 @@ final class IOSWeatherStore: ObservableObject {
         networkMonitor = monitor
     }
 
-    private func handleNetworkPathUpdate(isSatisfied: Bool) {
+    func handleNetworkPathUpdate(isSatisfied: Bool) {
         let offline = !isSatisfied
         if isOffline != offline {
             isOffline = offline

@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+//
+// What the store of the Mac app shows from saved forecasts and refused requests. Run it with ./test.sh
+// Preferences are in memory, files in a temporary folder, and no request leaves the Mac.
+import Combine
+import Foundation
+
+private final class FakeServer: URLProtocol {
+    /// Never answers if nil.
+    nonisolated(unsafe) static var status: Int?
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        guard let status = Self.status else { return }
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data("{}".utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+@main
+@MainActor
+struct WeatherStoreTests {
+    static var failures = 0
+    static let hour: TimeInterval = 3600
+    static let madrid = City(
+        id: 3117735, name: "Madrid", region: "", country: "Spain", countryCode: "ES",
+        latitude: 40.4165, longitude: -3.7026, timeZoneID: "Europe/Madrid"
+    )
+
+    static func expect(_ condition: Bool, _ what: String) {
+        if !condition { failures += 1 }
+        print("  \(condition ? "ok   " : "FAIL ") \(what)")
+    }
+
+    static func waitUntil(_ condition: () -> Bool) async {
+        let start = Date()
+        while !condition(), Date().timeIntervalSince(start) < 10 { try? await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    /// A store that opens Madrid, with a saved forecast of each global model.
+    static func open(
+        in folder: URL, age: TimeInterval, without missing: String? = nil, hidden: Set<String> = [], isWeighted: Bool = false
+    ) async -> WeatherStore {
+        let cache = ForecastCache(directory: folder.appendingPathComponent(UUID().uuidString))
+        let now = Date()
+        let start = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / hour).rounded(.down) * hour)
+        for (index, model) in WeatherModel.globalModels.enumerated() where model.id != missing {
+            let points = (0..<72).map {
+                ForecastPoint(
+                    time: start.addingTimeInterval(Double($0) * hour),
+                    temperature: model.id == WeatherModel.ecmwf.id ? 10 : 20 + Double(index),
+                    precipitation: 0
+                )
+            }
+            let modelAge = hidden.contains(model.id) ? 60 : age
+            await cache.store(
+                ModelForecast(modelID: model.id, fetchedAt: now.addingTimeInterval(-modelAge), points: points),
+                for: ForecastCache.key(modelID: model.id, latitude: madrid.latitude, longitude: madrid.longitude)
+            )
+        }
+        let preferences = Preferences(defaults: MemoryDefaults())
+        preferences.cities = [madrid]
+        preferences.selectedCityID = madrid.id
+        preferences.disabledModelIDs = hidden
+        preferences.weightConsensusByAccuracy = isWeighted
+        let store = WeatherStore(
+            preferences: preferences,
+            cache: cache,
+            aemetMunicipalities: AEMETMunicipalityCache(file: nil),
+            accuracy: AccuracyStore(directory: folder.appendingPathComponent("accuracy")),
+            protocolClasses: [FakeServer.self]
+        )
+        store.start()
+        return store
+    }
+
+    static func main() async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitTests-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        for status in [400, 403, 404] {
+            FakeServer.status = status
+            let store = await open(in: folder, age: hour, without: WeatherModel.gfs.id)
+            await waitUntil { store.comparison != nil && !store.isRefreshing }
+            expect(store.isShowingStaleForecasts, "HTTP \(status) keeps the last forecasts")
+            expect(store.status(of: .gfs) == .failed(status == 403 ? .server : .notAvailable), "HTTP \(status) says why there is none")
+        }
+
+        FakeServer.status = 404
+        let hidden = await open(in: folder, age: 3 * hour, hidden: [WeatherModel.gfs.id])
+        await waitUntil { hidden.comparison != nil && !hidden.isRefreshing }
+        let shownAge = hidden.lastUpdated.map { Date().timeIntervalSince($0) } ?? 0
+        expect(abs(shownAge - 3 * hour) < 30, "a hidden model doesn't set the time")
+
+        FakeServer.status = nil
+        var history = AccuracyHistory()
+        for model in WeatherModel.globalModels {
+            history.buckets.append(AccuracyBucket(
+                modelID: model.id, day: AccuracyEngine.day(of: Date()), leadHours: 6, sampleCount: 60,
+                temperatureCount: 60, temperatureErrorSum: model.id == WeatherModel.ecmwf.id ? 6 : 360
+            ))
+        }
+        AccuracyStore(directory: folder.appendingPathComponent("accuracy"))
+            .write(history, for: AccuracyStore.key(latitude: madrid.latitude, longitude: madrid.longitude))
+        let plain = await open(in: folder, age: 60)
+        await waitUntil { plain.comparison != nil }
+        let weighted = await open(in: folder, age: 60, isWeighted: true)
+        var shown: [Double] = []
+        let observer = weighted.$comparison.sink { _ in
+            if let median = weighted.summary?.temperature?.median { shown.append(median) }
+        }
+        await waitUntil { weighted.comparison != nil }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        observer.cancel()
+        expect(Set(shown).count == 1, "the first consensus is already weighted \(shown)")
+        expect(shown.first != plain.summary?.temperature?.median, "the weights change it")
+
+        print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
+        exit(failures == 0 ? 0 : 1)
+    }
+}

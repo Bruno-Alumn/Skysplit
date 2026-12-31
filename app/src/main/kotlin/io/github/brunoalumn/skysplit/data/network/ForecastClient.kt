@@ -205,7 +205,8 @@ class ForecastClient(
             }
             val message = when (e.code) {
                 429 -> "Rate limited"
-                in 400..499 -> "Not available for this location"
+                // Other refusals say nothing about the place.
+                400, 404, 422 -> "Not available for this location"
                 else -> "Server error (${e.code})"
             }
             ModelForecast(model = model, fetchedAtMillis = nowMillis, points = emptyList(), error = message)

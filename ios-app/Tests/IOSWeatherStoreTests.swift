@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: LGPL-3.0-only
+import Combine
+import XCTest
+
+/// Answers every request, so that the tests never use the network.
+private final class FakeServer: URLProtocol {
+    enum Answer { case offline, never, status(Int) }
+    nonisolated(unsafe) static var answer = Answer.offline
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+    override func startLoading() {
+        switch Self.answer {
+        case .never:
+            break
+        case .offline:
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+        case let .status(code):
+            let response = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data("{}".utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+}
+
+/// What the store shows between a saved forecast, a slow or failing network, and time passing.
+@MainActor
+final class IOSWeatherStoreTests: XCTestCase {
+    private let hour: TimeInterval = 3600
+    private let ecmwf = WeatherModel.ecmwf.id
+    private let gfs = WeatherModel.gfs.id
+    private let metNorway = WeatherModel.globalModels.first { $0.source == .metNorway }!.id
+    private let madrid = City(
+        id: 3117735, name: "Madrid", region: "", country: "Spain", countryCode: "ES",
+        latitude: 40.4165, longitude: -3.7026, timeZoneID: "Europe/Madrid"
+    )
+    private var folder: URL!
+
+    override func setUp() async throws {
+        FakeServer.answer = .offline
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("SkysplitTests-\(UUID().uuidString)")
+    }
+
+    override func tearDown() async throws {
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// A store showing Madrid, with a forecast saved for each global model.
+    /// - Parameter age: of the saved forecasts, unless `ages` has another for the model. None is saved if negative.
+    private func open(
+        age: TimeInterval,
+        ages: [String: TimeInterval] = [:],
+        hidden: Set<String> = [],
+        temperatures: [String: Double] = [:],
+        isWeighted: Bool = false,
+        isLaunch: Bool = false
+    ) async -> IOSWeatherStore {
+        let cache = ForecastCache(directory: folder.appendingPathComponent("forecasts"))
+        let now = Date()
+        let start = Date(timeIntervalSince1970: (now.timeIntervalSince1970 / hour).rounded(.down) * hour)
+        for model in WeatherModel.globalModels {
+            let age = ages[model.id] ?? age
+            guard age >= 0 else { continue }
+            let points = (0..<72).map {
+                ForecastPoint(
+                    time: start.addingTimeInterval(Double($0) * hour),
+                    temperature: temperatures[model.id] ?? 20,
+                    precipitation: 0
+                )
+            }
+            await cache.store(
+                ModelForecast(modelID: model.id, fetchedAt: now.addingTimeInterval(-age), points: points),
+                for: ForecastCache.key(modelID: model.id, latitude: madrid.latitude, longitude: madrid.longitude)
+            )
+        }
+        let preferences = Preferences(defaults: MemoryDefaults())
+        preferences.disabledModelIDs = hidden
+        preferences.weightConsensusByAccuracy = isWeighted
+        if isLaunch {
+            preferences.cities = [madrid]
+            preferences.selectedCityID = madrid.id
+        }
+        let store = IOSWeatherStore(preferences: preferences, folder: folder, protocolClasses: [FakeServer.self])
+        if isLaunch { store.start() } else { store.select(madrid) }
+        return store
+    }
+
+    private func wait(_ seconds: TimeInterval) async {
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+
+    private func waitUntil(_ what: String, line: UInt = #line, _ condition: () -> Bool) async {
+        let start = Date()
+        while !condition() {
+            guard Date().timeIntervalSince(start) < 10 else { return XCTFail("Never: \(what)", line: line) }
+            await wait(0.01)
+        }
+    }
+
+    private func finishRefresh(_ store: IOSWeatherStore, line: UInt = #line) async {
+        await waitUntil("the refresh ends", line: line) { !store.isRefreshing }
+    }
+
+    private func assertAge(_ date: Date?, _ age: TimeInterval, line: UInt = #line) {
+        guard let date else { return XCTFail("No date", line: line) }
+        XCTAssertEqual(Date().timeIntervalSince(date), age, accuracy: 30, line: line)
+    }
+
+    func testSavedForecastsShowWhileTheNetworkAnswers() async {
+        FakeServer.answer = .never
+        let store = await open(age: 5 * hour)
+        await waitUntil("saved forecasts show") { store.comparison != nil }
+        XCTAssertTrue(store.isRefreshing)
+        assertAge(store.lastUpdated, 5 * hour)
+        XCTAssertNil(store.staleSince, "A quick refresh doesn't flash the age")
+        await waitUntil("a slow refresh shows the age") { store.staleSince != nil }
+        XCTAssertTrue(store.isRefreshing)
+        XCTAssertFalse(store.refreshFailed)
+    }
+
+    func testForecastsOlderThanSixHoursAreNotShown() async {
+        let store = await open(age: 7 * hour)
+        await finishRefresh(store)
+        XCTAssertNil(store.comparison)
+        XCTAssertEqual(store.failure, .offline)
+    }
+
+    func testRefusalKeepsTheLastForecast() async {
+        for status in [400, 403, 404, 408] {
+            FakeServer.answer = .status(status)
+            let store = await open(age: hour)
+            await finishRefresh(store)
+            XCTAssertNotNil(store.comparison, "HTTP \(status)")
+            XCTAssertTrue(store.refreshFailed, "HTTP \(status)")
+            assertAge(store.staleSince, hour)
+        }
+    }
+
+    func testRefusalWithoutForecastSaysWhy() async {
+        for (status, failure) in [(400, FetchFailure.notAvailable), (403, .server)] {
+            FakeServer.answer = .status(status)
+            let store = await open(age: hour, ages: [gfs: -1])
+            await finishRefresh(store)
+            XCTAssertEqual(store.statuses[gfs], .failed(failure), "HTTP \(status)")
+        }
+    }
+
+    func testOnlyVisibleModelsSetTheTime() async {
+        let store = await open(age: 3 * hour, ages: [metNorway: 60], hidden: [metNorway])
+        await finishRefresh(store)
+        XCTAssertTrue(store.refreshFailed)
+        assertAge(store.staleSince, 3 * hour)
+        store.toggleModel(metNorway)
+        assertAge(store.lastUpdated, 60)
+        XCTAssertNil(store.staleSince)
+        store.toggleModel(metNorway)
+        assertAge(store.staleSince, 3 * hour)
+    }
+
+    func testRefreshCancelledInTheBackgroundStartsAgain() async {
+        FakeServer.answer = .never
+        let store = await open(age: 60, ages: [gfs: -1])
+        await waitUntil("saved forecasts show") { store.comparison != nil }
+        store.handleSceneBackground()
+        XCTAssertFalse(store.isRefreshing)
+        XCTAssertFalse(store.refreshFailed)
+        FakeServer.answer = .offline
+        store.handleSceneActive()
+        XCTAssertTrue(store.isRefreshing)
+        await finishRefresh(store)
+        XCTAssertEqual(store.statuses[gfs], .failed(.offline))
+        store.handleSceneBackground()
+    }
+
+    func testAgeStaysFromOfflineUntilNewerForecasts() async {
+        let store = await open(age: ForecastCache.freshFor - 3)
+        await finishRefresh(store)
+        XCTAssertNil(store.staleSince)
+        store.handleNetworkPathUpdate(isSatisfied: false)
+        XCTAssertNotNil(store.staleSince)
+        await wait(3.5)
+        store.handleNetworkPathUpdate(isSatisfied: true)
+        XCTAssertNotNil(store.staleSince)
+        await waitUntil("coming back online refreshes") { store.refreshFailed }
+    }
+
+    func testForecastsExpireOnScreen() async {
+        let store = await open(age: 6 * hour - 3)
+        await finishRefresh(store)
+        XCTAssertNotNil(store.comparison)
+        store.handleNetworkPathUpdate(isSatisfied: false)
+        await wait(3.5)
+        store.handleSceneActive()
+        await finishRefresh(store)
+        XCTAssertNil(store.comparison)
+        XCTAssertNil(store.staleSince)
+        XCTAssertEqual(store.failure, .offline)
+        store.handleSceneBackground()
+    }
+
+    func testFirstConsensusIsAlreadyWeighted() async {
+        var history = AccuracyHistory()
+        for model in WeatherModel.globalModels {
+            let error = model.id == ecmwf ? 0.1 : 6.0
+            history.buckets.append(AccuracyBucket(
+                modelID: model.id,
+                day: AccuracyEngine.day(of: Date()),
+                leadHours: 6,
+                sampleCount: 60,
+                temperatureCount: 60,
+                temperatureErrorSum: error * 60
+            ))
+        }
+        AccuracyStore(directory: folder.appendingPathComponent("accuracy"))
+            .write(history, for: AccuracyStore.key(latitude: madrid.latitude, longitude: madrid.longitude))
+
+        FakeServer.answer = .never
+        var values: [String: Double] = [ecmwf: 10]
+        for (index, model) in WeatherModel.globalModels.filter({ $0.id != ecmwf }).enumerated() {
+            values[model.id] = 20 + Double(index)
+        }
+        let plain = await open(age: 60, temperatures: values)
+        await waitUntil("saved forecasts show") { plain.comparison != nil }
+        let store = await open(age: 60, temperatures: values, isWeighted: true, isLaunch: true)
+        var shown: [Double] = []
+        let observer = store.$summary.sink { if let value = $0?.temperature?.median { shown.append(value) } }
+        await waitUntil("saved forecasts show") { store.comparison != nil }
+        await wait(0.5)
+        observer.cancel()
+        store.handleSceneBackground()
+        XCTAssertEqual(Set(shown).count, 1, "\(shown)")
+        XCTAssertNotEqual(shown.first, plain.summary?.temperature?.median, "The weights change nothing here")
+    }
+}

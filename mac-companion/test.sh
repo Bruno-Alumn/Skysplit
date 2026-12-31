@@ -16,3 +16,10 @@ swiftc -swift-version 5 -parse-as-library -module-name SkysplitShareCardTests \
     Sources/Core/*.swift Sources/App/Theme.swift Sources/App/ShareCardRenderer.swift \
     Tests/ShareCardRendererTests.swift -o build/ShareCardRendererTests
 build/ShareCardRendererTests
+
+app_sources=$(ls Sources/App/*.swift | grep -v AppDelegate.swift)
+# shellcheck disable=SC2086 # One argument for each file.
+swiftc -swift-version 5 -parse-as-library -module-name SkysplitStoreTests \
+    -target "$(uname -m)-apple-macos13.0" \
+    Sources/Core/*.swift $app_sources Tests/WeatherStoreTests.swift -o build/WeatherStoreTests
+build/WeatherStoreTests

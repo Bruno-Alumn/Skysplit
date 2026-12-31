@@ -184,7 +184,7 @@ class AemetClient(
             val message = when (e.code) {
                 401, 403 -> "Invalid AEMET API key"
                 429 -> "AEMET rate limited"
-                in 400..499 -> "Not available for this location"
+                400, 404, 422 -> "Not available for this location"
                 else -> "AEMET server error (${e.code})"
             }
             ModelForecast(
