@@ -741,7 +741,8 @@ internal object ForecastSwrMerger {
 
     /**
      * Cache time after fetching only some models: that of the oldest enabled forecast, so the ones that were not
-     * fetched are still refreshed when due.
+     * fetched are still refreshed when due. Limited to an hour ago: that is enough for a refresh, and a provider that
+     * has been failing for a day must not make the whole cache expire.
      */
     fun partialCacheTimestamp(
         merged: Map<WeatherModel, ModelForecast>,
@@ -752,7 +753,10 @@ internal object ForecastSwrMerger {
             model in enabledModels && forecast.error == null && forecast.points.isNotEmpty() &&
                 forecast.fetchedAtMillis > 0L
         }
-        .minOfOrNull { it.value.fetchedAtMillis } ?: nowMillis
+        .minOfOrNull { it.value.fetchedAtMillis }
+        ?.coerceIn(nowMillis - PARTIAL_CACHE_MAX_AGE_MILLIS, nowMillis) ?: nowMillis
+
+    private const val PARTIAL_CACHE_MAX_AGE_MILLIS = 60 * 60_000L
 
     fun buildOfflineOrPartialErrorMessage(
         result: SwrMergeResult,

@@ -1,5 +1,6 @@
 package io.github.brunoalumn.skysplit.data
 
+import io.github.brunoalumn.skysplit.data.store.AppStore
 import androidx.lifecycle.SavedStateHandle
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
@@ -682,13 +683,17 @@ class CitySearchAndStateTest {
         fun forecast(model: WeatherModel, at: Long) =
             ModelForecast(model, at, listOf(ForecastPoint(at, temperatureC = 20.0)))
         val now = 1_780_000_000_000L
-        val old = now - 3 * 3_600_000L
+        val old = now - 30 * 60_000L
         val merged = mapOf(
             WeatherModel.ECMWF to forecast(WeatherModel.ECMWF, old),
             WeatherModel.GFS to forecast(WeatherModel.GFS, now),
         )
         val both = setOf(WeatherModel.ECMWF, WeatherModel.GFS)
         assertEquals(old, ForecastSwrMerger.partialCacheTimestamp(merged, both, now))
+        // A provider that has failed for days must not expire what was fetched today.
+        val retained = merged + (WeatherModel.ECMWF to forecast(WeatherModel.ECMWF, now - 48 * 3_600_000L))
+        val stamp = ForecastSwrMerger.partialCacheTimestamp(retained, both, now)
+        assertTrue(now - stamp > AppStore.FRESH_CACHE_AGE_MILLIS && now - stamp < 6 * 3_600_000L)
         // A model that is turned off does not count.
         assertEquals(now, ForecastSwrMerger.partialCacheTimestamp(merged, setOf(WeatherModel.GFS), now))
     }
