@@ -92,13 +92,8 @@ internal class ForecastFetcher(
         if (requestKey.isNotEmpty() && aemetApiKey().isEmpty()) response - WeatherModel.AEMET else response
 
     fun eligibleMissingModels(city: City, enabled: Set<WeatherModel>): Set<WeatherModel> {
-        return memory.modelsWithoutForecast(city.id, enabled).filterTo(LinkedHashSet()) { model ->
-            if (model == WeatherModel.AEMET) {
-                AemetCoverage.isInSpain(city) && aemetApiKey().isNotEmpty()
-            } else {
-                true
-            }
-        }
+        return memory.modelsWithoutForecast(city.id, enabled)
+            .filterTo(LinkedHashSet()) { canFetch(it, city, aemetApiKey()) }
     }
 
     fun refresh(city: City, expectedGeneration: Long) {
@@ -427,5 +422,15 @@ internal class ForecastFetcher(
                 hooks.recompute()
             }
         }
+    }
+
+    companion object {
+        /** AEMET only covers Spain and needs a key. */
+        private fun canFetch(model: WeatherModel, city: City, aemetApiKey: String): Boolean =
+            model != WeatherModel.AEMET || (aemetApiKey.isNotEmpty() && AemetCoverage.isInSpain(city))
+
+        /** A cache can be recent and still lack models, if the app closed after one of two overlapping fetches. */
+        fun lacksModels(city: City, enabled: Set<WeatherModel>, cached: Set<WeatherModel>, aemetApiKey: String): Boolean =
+            (enabled - cached).any { canFetch(it, city, aemetApiKey) }
     }
 }

@@ -168,7 +168,7 @@ class ForecastFetcherTest {
                 enable(GEM)
                 val (all, gem) = requests
                 assertEquals(listOf(setOf(ECMWF, GFS), setOf(GEM)), requests.map { it.models })
-                val answers = listOf({ all.response.complete(ok(ECMWF, GFS)) }, { gem.response.complete(ok(GEM)) })
+                val answers = listOf<() -> Any>({ all.response.complete(ok(ECMWF, GFS)) }, { gem.response.complete(ok(GEM)) })
                 for (answer in if (refreshFirst) answers else answers.reversed()) answer()
                 answerAll()
                 assertEquals(2, requests.size) // nothing had to be fetched again
@@ -232,6 +232,17 @@ class ForecastFetcherTest {
         enable(ECMWF)
         answerAll()
         assertTrue(disk().fetchedAtMillis >= now)
+    }
+
+    @Test
+    fun `a recent cache without one of the models that can be fetched is not complete`() {
+        val lisbon = City("lisbon", "Lisbon", countryCode = "PT", latitude = 38.72, longitude = -9.14)
+        fun lacks(city: City, cached: Set<WeatherModel>, key: String = "") =
+            ForecastFetcher.lacksModels(city, setOf(ECMWF, AEMET), cached, key)
+        assertTrue(lacks(madrid, setOf(GEM)))
+        assertFalse(lacks(madrid, setOf(ECMWF)))
+        assertTrue(lacks(madrid, setOf(ECMWF), key = "key"))
+        assertFalse(lacks(lisbon, setOf(ECMWF), key = "key"))
     }
 
     @Test

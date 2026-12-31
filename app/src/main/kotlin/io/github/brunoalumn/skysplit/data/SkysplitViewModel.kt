@@ -1023,13 +1023,9 @@ class SkysplitViewModel(
             }
 
             val cacheAge = cachedForecast?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
-            val needsAemetHydration = AemetCoverage.isInSpain(initialCity) &&
-                cachedAemetApiKey.isNotEmpty() &&
-                WeatherModel.AEMET in persisted.settings.enabledModels &&
-                WeatherModel.AEMET !in cachedMap
             val willRefreshImmediately = cachedForecast == null ||
                 cacheAge > AppStore.FRESH_CACHE_AGE_MILLIS ||
-                needsAemetHydration
+                ForecastFetcher.lacksModels(initialCity, persisted.settings.enabledModels, cachedMap.keys, cachedAemetApiKey)
 
             val currentWind = initialComparison?.current?.windSpeedMs?.median
             val currentWindDir = initialComparison?.current?.windDirectionDeg
@@ -1063,7 +1059,7 @@ class SkysplitViewModel(
             refreshCityGlancesFromCache()
 
             // Only refresh over the network if disk cache is missing or stale (> 15 min old),
-            // or if AEMET key is configured for a Spanish city without cached AEMET points yet.
+            // or if it lacks an enabled model.
             if (willRefreshImmediately) {
                 forecastFetcher.refresh(city = initialCity, expectedGeneration = initialGen)
             }
@@ -3138,11 +3134,8 @@ class SkysplitViewModel(
         if (!isCurrentCityGeneration(expectedGeneration, city.id)) return
 
         val age = cached?.let { nowMillis - it.fetchedAtMillis } ?: Long.MAX_VALUE
-        val needsAemetFetch = AemetCoverage.isInSpain(city) &&
-            cachedAemetApiKey.isNotEmpty() &&
-            WeatherModel.AEMET in settings.enabledModels &&
-            WeatherModel.AEMET !in cachedMap
-        val willRefresh = cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS || needsAemetFetch
+        val willRefresh = cached == null || age > AppStore.FRESH_CACHE_AGE_MILLIS ||
+            ForecastFetcher.lacksModels(city, settings.enabledModels, cachedMap.keys, cachedAemetApiKey)
 
         cityMemory.setCitySnapshot(
             cityId = city.id,

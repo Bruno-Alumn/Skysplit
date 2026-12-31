@@ -128,7 +128,8 @@ object CityGlanceEngine {
             isRainNow = currentRainReporting > 0 && currentRainy * 2 >= currentRainReporting && currentRainy > 0,
             tempC = tempEnvelope?.median,
         )
-        val isStale = (ConsensusEngine.updatedAt(fetchedAtMillis, newestForecast) ?: 0L) > 0L && (nowMillis - (ConsensusEngine.updatedAt(fetchedAtMillis, newestForecast) ?: 0L)) > STALE_GLANCE_MILLIS
+        val updatedAt = ConsensusEngine.updatedAt(fetchedAtMillis, newestForecast) ?: 0L
+        val isStale = updatedAt > 0L && (nowMillis - updatedAt) > STALE_GLANCE_MILLIS
 
         return CityGlance(
             cityId = city.id,
@@ -142,7 +143,7 @@ object CityGlanceEngine {
             isRainNow = isRainNow,
             weatherCode = dominantCode,
             isDaylight = isDaylight,
-            fetchedAtMillis = (ConsensusEngine.updatedAt(fetchedAtMillis, newestForecast) ?: 0L),
+            fetchedAtMillis = updatedAt,
             isStale = isStale,
         )
     }
