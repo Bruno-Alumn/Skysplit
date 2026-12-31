@@ -909,7 +909,7 @@ class SkysplitViewModel(
     private val memoryTrimCallbacks = object : ComponentCallbacks2 {
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
         @Deprecated("Deprecated in Java")
-        override fun onLowMemory() = tileCache.clearMemory()
+        override fun onLowMemory() = tileCache.keepOnlyVisible()
         override fun onTrimMemory(level: Int) = tileCache.trimMemory(level)
     }
 

@@ -261,6 +261,9 @@ class TileDiskStore(
  * Pure thread-safe in-memory LRU cache enforcing BOTH a byte budget and an entry-count budget,
  * plus a single-entry cap (`maxBytes / 2`) so neither tiny 1×1 transparent sentinels nor huge
  * high-DPI tiles can bloat or thrash the decoded tile cache.
+ *
+ * What is on screen, see [protect], only goes when it alone takes [PROTECTED_BUDGETS] times the budget: a large
+ * screen needs more than the budget, and tiles loaded ahead must not leave holes in the map.
  */
 internal class BoundedTileMemoryCache<V : Any>(
     val maxBytes: Int,
@@ -273,6 +276,12 @@ internal class BoundedTileMemoryCache<V : Any>(
     private val maxSingleEntryBytes = (safeMaxBytes / 2).coerceAtLeast(1)
     private val entries = LinkedHashMap<String, Entry<V>>(64, 0.75f, true)
     private var currentBytes: Long = 0L
+    private var protectedKeys: Set<String> = emptySet()
+
+    /** Replaces the keys that are kept as long as possible. */
+    fun protect(keys: Set<String>) = synchronized(lock) {
+        protectedKeys = keys
+    }
 
     private class Entry<V>(val value: V, val bytes: Int)
 
@@ -317,12 +326,22 @@ internal class BoundedTileMemoryCache<V : Any>(
     fun entryCount(): Int = synchronized(lock) { entries.size }
 
     private fun trimLocked(targetBytes: Long, targetEntries: Int) {
+        evictLocked(targetBytes, targetEntries) { it !in protectedKeys }
+        evictLocked(safeMaxBytes.toLong() * PROTECTED_BUDGETS, safeMaxEntries * PROTECTED_BUDGETS) { true }
+    }
+
+    private inline fun evictLocked(targetBytes: Long, targetEntries: Int, isAllowed: (String) -> Boolean) {
         val iter = entries.entries.iterator()
         while (iter.hasNext() && (currentBytes > targetBytes || entries.size > targetEntries)) {
             val eldest = iter.next()
+            if (!isAllowed(eldest.key)) continue
             iter.remove()
             currentBytes = (currentBytes - eldest.value.bytes.toLong()).coerceAtLeast(0L)
         }
+    }
+
+    private companion object {
+        const val PROTECTED_BUDGETS = 3
     }
 }
 
@@ -458,6 +477,7 @@ class TileCache internal constructor(
             requestGeneration.incrementAndGet()
             prefetchJob.getAndSet(null)?.cancel()
             visibleJob.getAndSet(null)?.cancel()
+            memory.protect(emptySet())
         }
     }
 
@@ -474,6 +494,7 @@ class TileCache internal constructor(
         onTileLoaded: () -> Unit,
     ) {
         val now = System.currentTimeMillis()
+        val visible = visibleUrls.toHashSet()
         val missingVisible = visibleUrls
             .distinct()
             .filter { it.isNotBlank() && getCached(it) == null }
@@ -486,6 +507,7 @@ class TileCache internal constructor(
 
         synchronized(requestBatchLock) {
             val gen = requestGeneration.incrementAndGet()
+            memory.protect(visible)
             // Cancel any previous prefetch batch immediately so stale prefetch cannot compete with new viewport tiles.
             prefetchJob.getAndSet(null)?.cancel()
 
@@ -591,6 +613,11 @@ class TileCache internal constructor(
 
     fun clearMemory() {
         memory.evictAll()
+    }
+
+    /** When memory runs out while the app is in use: keeps the tiles on screen, which would not come back by themselves. */
+    fun keepOnlyVisible() {
+        memory.trimToSize(0)
     }
 
     fun diskStats(): TileDiskStats = disk.stats()

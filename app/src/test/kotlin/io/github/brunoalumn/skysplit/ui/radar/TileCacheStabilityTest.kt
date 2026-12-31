@@ -263,6 +263,29 @@ class TileCacheStabilityTest {
         }
     }
 
+    @Test
+    fun `tiles loaded ahead do not push out those on screen`() {
+        val cache = BoundedTileMemoryCache<Int>(maxBytes = 1_000, maxEntries = 10, sizeOf = { it })
+        val screen = (0 until 4).map { "map_$it" }
+        cache.protect(screen.toSet())
+        screen.forEach { cache.put(it, 100) }
+        repeat(20) { cache.put("ahead_$it", 300) }
+        assertTrue(screen.all { cache.get(it) != null })
+        assertTrue(cache.sizeBytes() <= 1_000L)
+        // A large screen may take more than the budget, up to a limit.
+        val large = (0 until 40).map { "large_$it" }
+        cache.protect(large.toSet())
+        large.take(6).forEach { cache.put(it, 400) }
+        assertTrue(large.take(6).all { cache.get(it) != null })
+        assertNull(cache.get("map_0"))
+        large.forEach { cache.put(it, 400) }
+        assertTrue(cache.sizeBytes() <= 3_000L)
+        // Closed: back to the budget.
+        cache.protect(emptySet())
+        cache.put("next", 100)
+        assertTrue(cache.sizeBytes() <= 1_000L)
+    }
+
     /** Counts the requests for each URL and answers all with a server error. */
     private fun failingCache(dir: File, hits: ConcurrentHashMap<String, AtomicInteger>, backoffMillis: Long) = TileCache(
         cacheDir = dir,

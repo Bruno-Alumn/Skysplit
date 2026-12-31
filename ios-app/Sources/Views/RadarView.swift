@@ -697,10 +697,10 @@ struct RadarView: View {
                 let mid: Color
             }
 
-            let lightStratiform = Color(hex: 0x38BDF8)
-            let moderateBlue = Color(hex: 0x1D7AF2)
-            let convectiveAmber = Color(hex: 0xF5BE41)
-            let heavyRed = Color(hex: 0xEF4444)
+            let lightStratiform = Color(hex: 0x88DDEE)
+            let moderateBlue = Color(hex: 0x0077AA)
+            let convectiveAmber = Color(hex: 0xFFAA00)
+            let heavyRed = Color(hex: 0xC10000)
 
             let cells: [RainCell] = [
                 RainCell(dx: -72, dy: 44, radius: 138, inner: lightStratiform.opacity(0.36), mid: lightStratiform.opacity(0.16)),
@@ -1041,11 +1041,11 @@ struct RadarView: View {
                             .foregroundStyle(.primary.opacity(contrast == .increased ? 1.0 : 0.90))
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
-                        LinearGradient(
-                            colors: [Color(hex: 0x38BDF8), Color(hex: 0x1D7AF2), Color(hex: 0xF5BE41), Color(hex: 0xEF4444)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
+                        HStack(spacing: 0) {
+                            ForEach(RadarIntensityScale.bands, id: \.self) { band in
+                                Rectangle().fill(Color(hex: band))
+                            }
+                        }
                         .frame(width: barWidth, height: 5.5)
                         .clipShape(Capsule())
                         .overlay(
@@ -1054,7 +1054,7 @@ struct RadarView: View {
                                 lineWidth: contrast == .increased ? 0.75 : 0.5
                             )
                         )
-                        Text("Heavy")
+                        Text("Storm")
                             .font(.caption2.weight(.semibold))
                             .foregroundStyle(.primary.opacity(contrast == .increased ? 1.0 : 0.90))
                             .lineLimit(1)
@@ -1078,7 +1078,7 @@ struct RadarView: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 7)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Rain intensity legend, light to heavy, \(scaleTicks) \(store.precipitationUnit.spokenRateName)")
+                .accessibilityLabel("Rain intensity legend, light to storm, \(scaleTicks) \(store.precipitationUnit.spokenRateName)")
             }
 
             if let track = radar.stormTrack {
