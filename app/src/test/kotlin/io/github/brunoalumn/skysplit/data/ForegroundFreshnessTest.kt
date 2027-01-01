@@ -3,6 +3,8 @@ package io.github.brunoalumn.skysplit.data
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.model.DailyOutlookDay
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ForegroundFreshnessTest {
@@ -28,6 +30,18 @@ class ForegroundFreshnessTest {
 
     private fun evaluate(minutes: Int, state: SkysplitUiState = state()) =
         ForegroundFreshness.evaluate(state, builtAt + minutes * 60_000L)
+
+    @Test
+    fun `forecasts are fetched when the connection comes back if they are old or the clock was set back`() {
+        fun isDue(minutes: Int) = ConnectivityRecoveryGate.evaluateTargets(
+            state = state(),
+            hasPendingFailure = false,
+            nowMillis = builtAt + minutes * 60_000L,
+        ).refreshForecasts
+        assertFalse(isDue(10))
+        assertTrue(isDue(60))
+        assertTrue(isDue(-60))
+    }
 
     @Test
     fun `nothing to do within the hour while the data is fresh`() {

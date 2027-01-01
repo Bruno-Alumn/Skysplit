@@ -2439,14 +2439,14 @@ enum RunTests {
 
         test("requests wait when there are too many of them") {
             var limiter = RateLimiter(maxRequests: 3, window: 60)
-            expectClose(limiter.reserve(now: noon), 0)
-            expectClose(limiter.reserve(now: noon.addingTimeInterval(1)), 0)
-            expectClose(limiter.reserve(now: noon.addingTimeInterval(2)), 0)
+            expectClose(limiter.reserve(now: 1000), 0)
+            expectClose(limiter.reserve(now: 1000 + 1), 0)
+            expectClose(limiter.reserve(now: 1000 + 2), 0)
             // The fourth one waits for the first one to be a minute old, and the next one for the second.
-            expectClose(limiter.reserve(now: noon.addingTimeInterval(3)), 57)
-            expectClose(limiter.reserve(now: noon.addingTimeInterval(3)), 58)
+            expectClose(limiter.reserve(now: 1000 + 3), 57)
+            expectClose(limiter.reserve(now: 1000 + 3), 58)
             // Later, there is room again.
-            expectClose(limiter.reserve(now: noon.addingTimeInterval(200)), 0)
+            expectClose(limiter.reserve(now: 1000 + 200), 0)
         }
     }
 
@@ -7032,7 +7032,7 @@ enum RunTests {
             expect(snap.footerText.contains("AEMET"))
 
             var rl = RateLimiter(maxRequests: 0, window: 60)
-            expectEqual(rl.reserve(now: noon), 0)
+            expectEqual(rl.reserve(now: 1000), 0)
             let wp = WorldPoint(latitude: .nan, longitude: .infinity)
             expect(wp.x.isFinite && wp.y.isFinite)
             expectEqual(StormTrack.estimate(prevGrid: Array(repeating: .nan, count: 64), currGrid: Array(repeating: 0.5, count: 64), gridSize: 8, metersPerCell: 1000, deltaSeconds: 600), nil)
@@ -10092,6 +10092,10 @@ enum RunTests {
             expectEqual(tl.isExpired(now: frameTime.addingTimeInterval(26 * 60)), false)
             expectEqual(tl.isExpired(now: frameTime.addingTimeInterval(30 * 60)), true)
             expectEqual(tl.isExpired(now: frameTime.addingTimeInterval(-31 * 60)), true)
+            // Images from the future are asked for again, but not called old.
+            expectEqual(tl.areImagesOld(now: frameTime.addingTimeInterval(-31 * 60)), false)
+            expectEqual(tl.areImagesOld(now: frameTime.addingTimeInterval(26 * 60)), false)
+            expectEqual(tl.areImagesOld(now: frameTime.addingTimeInterval(30 * 60)), true)
             let emptyTL = RadarTimeline(host: "https://tilecache.rainviewer.com", frames: [])
             expectEqual(emptyTL.isExpired(now: frameTime), true)
 

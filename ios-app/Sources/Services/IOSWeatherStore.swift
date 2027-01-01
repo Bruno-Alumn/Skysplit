@@ -431,7 +431,9 @@ final class IOSWeatherStore: ObservableObject {
 
     /// A model that a server refuses stays stale while the others are fresh. It isn't asked again at every return.
     private var isStaleDataDue: Bool {
-        isShowingStaleForecasts || (hasStaleData && Date().timeIntervalSince(lastAttempt) >= Self.refreshInterval)
+        // The time since then is negative when the clock was set back.
+        isShowingStaleForecasts
+            || (hasStaleData && !(0..<Self.refreshInterval).contains(Date().timeIntervalSince(lastAttempt)))
     }
 
     /// The time of the forecasts on screen.

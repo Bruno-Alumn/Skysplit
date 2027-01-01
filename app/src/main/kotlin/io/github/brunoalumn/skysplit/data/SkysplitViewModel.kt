@@ -409,7 +409,8 @@ internal class ConnectivityRecoveryGate(
         if (!lastValidatedOnline || !hasTargetsNeedingRecovery || isAlreadyRefreshing) {
             return false
         }
-        if (nowMillis - lastAttemptMillis < cooldownMillis) {
+        // Negative when the clock was set back.
+        if (nowMillis - lastAttemptMillis in 0L until cooldownMillis) {
             return false
         }
         lastAttemptMillis = nowMillis
@@ -427,7 +428,7 @@ internal class ConnectivityRecoveryGate(
         ): ConnectivityRecoveryTargets {
             val isCacheStale = state.comparisonData != null &&
                 state.comparisonData.lastUpdatedMillis > 0L &&
-                (nowMillis - state.comparisonData.lastUpdatedMillis) > AppStore.FRESH_CACHE_AGE_MILLIS
+                nowMillis - state.comparisonData.lastUpdatedMillis !in 0L..AppStore.FRESH_CACHE_AGE_MILLIS
             val refreshForecasts = state.activeCity != null &&
                 !state.isRefreshing &&
                 (

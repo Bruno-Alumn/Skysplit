@@ -342,8 +342,8 @@ fun RadarTab(
         }
     }
 
-    val isManifestExpired = remember(state.radarState.frames, clockTickMillis) {
-        RadarMath.isManifestExpired(state.radarState.frames, clockTickMillis)
+    val areImagesOld = remember(state.radarState.frames, clockTickMillis) {
+        RadarMath.areImagesOld(state.radarState.frames, clockTickMillis)
     }
 
     val use24Hour = remember(state.settings.clockFormat, context) {
@@ -637,7 +637,7 @@ fun RadarTab(
                         message = state.radarState.errorMessage,
                         onRetry = actions::refreshRadar,
                     )
-                } else if (isManifestExpired && !state.radarState.isLoading) {
+                } else if (areImagesOld && !state.radarState.isLoading) {
                     RadarStaleInline(
                         onRefresh = {
                             lastAutoRefreshMillis = System.currentTimeMillis()
@@ -812,7 +812,7 @@ fun RadarTab(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         )
                     }
-                } else if (isManifestExpired && !state.radarState.isLoading) {
+                } else if (areImagesOld && !state.radarState.isLoading) {
                     GlassSurface(
                         backdrop = mapBackdrop,
                         shape = RoundedCornerShape(18.dp),

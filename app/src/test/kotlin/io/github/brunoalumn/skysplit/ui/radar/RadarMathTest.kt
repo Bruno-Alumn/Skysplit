@@ -656,6 +656,22 @@ class RadarMathTest {
         assertTrue(RadarMath.isManifestExpired(frames, at30m))
         assertTrue(RadarMath.shouldAutoRefreshManifest(frames, nowMillis = at30m, lastRefreshAttemptMillis = 0L))
 
+        // The clock was set back by half an hour or more, as on iOS and Mac
+        val setBack29m = baseSec * 1000L - 29L * 60_000L
+        assertFalse(RadarMath.isManifestExpired(frames, setBack29m))
+        val setBack30m = baseSec * 1000L - 30L * 60_000L
+        assertTrue(RadarMath.isManifestExpired(frames, setBack30m))
+        // They are asked for again, but not called expired
+        assertFalse(RadarMath.areImagesOld(frames, setBack30m))
+        assertFalse(RadarMath.areImagesOld(frames, at26m))
+        assertTrue(RadarMath.areImagesOld(frames, at30m))
+        assertFalse(RadarMath.areImagesOld(emptyList(), at30m))
+        assertTrue(RadarMath.shouldAutoRefreshManifest(frames, nowMillis = setBack30m, lastRefreshAttemptMillis = at24m))
+        // Forecasts alone are in the future, and not expired because of that
+        val forecasts = (1L..6L).map { RadarFrame(baseSec + it * 600L, "/v2/radar/f$it", isForecast = true) }
+        assertFalse(RadarMath.isManifestExpired(forecasts, baseSec * 1000L))
+        assertTrue(RadarMath.isManifestExpired(forecasts, baseSec * 1000L + 40L * 60_000L))
+
         // Within cooldown (2 min after attempt) -> debounced (no refresh loop)
         assertFalse(
             RadarMath.shouldAutoRefreshManifest(

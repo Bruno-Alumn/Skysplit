@@ -989,8 +989,9 @@ object RadarMath {
         path.startsWith("/") && path.length > 1 && !path.contains("..") && !path.any { it.isWhitespace() }
 
     /**
-     * Returns true once the latest observed RainViewer frame (or latest frame if forecast-only)
+     * Returns true once the latest observed RainViewer frame (or first frame if forecast-only)
      * has aged past [maxAgeMillis] (30 minutes by default), signaling stale/expired radar tiles.
+     * Also when it is that far in the future, which means that the clock was set back.
      */
     fun isManifestExpired(
         frames: List<RadarFrame>,
@@ -998,9 +999,16 @@ object RadarMath {
         maxAgeMillis: Long = MAX_MANIFEST_EXPIRED_AGE_MILLIS,
     ): Boolean {
         if (frames.isEmpty() || maxAgeMillis <= 0L) return false
-        val referenceFrame = frames.lastOrNull { !it.isForecast } ?: frames.last()
-        val ageMillis = nowMillis - referenceFrame.epochSeconds * 1000L
-        return ageMillis >= maxAgeMillis
+        return abs(ageMillis(frames, nowMillis)) >= maxAgeMillis
+    }
+
+    /** Whether the images can be called expired on screen. They can't when only the clock is wrong. */
+    fun areImagesOld(frames: List<RadarFrame>, nowMillis: Long): Boolean =
+        frames.isNotEmpty() && ageMillis(frames, nowMillis) >= MAX_MANIFEST_EXPIRED_AGE_MILLIS
+
+    private fun ageMillis(frames: List<RadarFrame>, nowMillis: Long): Long {
+        val referenceFrame = frames.lastOrNull { !it.isForecast } ?: frames.first()
+        return nowMillis - referenceFrame.epochSeconds * 1000L
     }
 
     /**

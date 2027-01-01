@@ -4,6 +4,16 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.10
+
+**Android, Mac & iOS/iPadOS — A Radar That Survives a Clock Change**
+- **Android, Mac, iPhone & iPad:** when the clock of the device is set back while you use the radar, rain images keep loading, instead of possibly waiting until it is as late again
+- **Android:** the radar on screen asks for new images when the clock was set back by half an hour or more, instead of staying as it was until it is as late again
+- **Mac, iPhone & iPad:** rain images are no longer called outdated or expired because the clock of the device is behind
+- **Android:** after the clock was set back, forecasts and radar still refresh by themselves when the connection comes back
+- **iPhone & iPad:** after the clock was set back, a model that couldn't be refreshed is asked for again when you return to the app
+
+
 # Skysplit 2.16.9
 
 **Android, Mac & iOS/iPadOS — New Radar Images Without a Jump**

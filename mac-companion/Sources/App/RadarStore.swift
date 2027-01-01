@@ -95,7 +95,7 @@ actor RadarTileLoader {
 
         try (isMap ? mapCooldown : rainViewerCooldown).check(now: Date())
         if !isMap {
-            let wait = limiter.reserve(now: Date())
+            let wait = limiter.reserve(now: ProcessInfo.processInfo.systemUptime)
             if wait > 0 {
                 try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 try rainViewerCooldown.check(now: Date())
@@ -542,10 +542,10 @@ final class RadarStore: ObservableObject {
             hasFailed = false
             isCaptivePortal = false
             isServerBusy = false
-            isTimelineStale = fresh.isExpired(now: refreshedAt)
+            isTimelineStale = fresh.areImagesOld(now: refreshedAt)
             if fresh != timeline {
-                // Stays on the latest observed ("Now") image when it was the one shown, and on the same time otherwise,
-                // also while playing.
+                // Goes on to the latest observed ("Now") image if it was the one shown and nothing plays. Stays on the
+                // same time otherwise.
                 let nextIndex = RadarTimeline.resolvedFrameIndex(
                     previousTimeline: timeline,
                     previousIndex: frameIndex,
@@ -566,7 +566,7 @@ final class RadarStore: ObservableObject {
             isCaptivePortal = (error as? RadarTileError) == .captivePortal
             isServerBusy = error is ServerBusy
             hasFailed = timeline == nil
-            if let current = timeline, current.isExpired(now: Date()) {
+            if let current = timeline, current.areImagesOld(now: Date()) {
                 isTimelineStale = true
             }
         }
@@ -814,7 +814,7 @@ final class RadarStore: ObservableObject {
         let next = timeline.clampedIndex(frame)
         let changed = next != frameIndex
         frameIndex = next
-        if timeline.isExpired(now: Date()) {
+        if timeline.areImagesOld(now: Date()) {
             handleExpiredManifest()
         }
         if changed {
@@ -864,7 +864,7 @@ final class RadarStore: ObservableObject {
             var loopStart = self.frameIndex
             while !Task.isCancelled {
                 guard self.isActive, let timeline = self.timeline, timeline.frames.count > 1 else { break }
-                if timeline.isExpired(now: Date()) {
+                if timeline.areImagesOld(now: Date()) {
                     self.handleExpiredManifest()
                 }
                 let isLatest = self.frameIndex >= timeline.latestIndex

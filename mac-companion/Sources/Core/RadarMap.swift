@@ -446,6 +446,12 @@ struct RadarTimeline: Equatable, Sendable {
         return !age.isFinite || abs(age) >= maxAge
     }
 
+    /// Whether the images can be called expired on screen. They can't when only the clock is wrong: then `isExpired`
+    /// takes images from the future for old ones, so that the list is asked for again.
+    func areImagesOld(now: Date) -> Bool {
+        isExpired(now: now) && (frames.isEmpty || now >= frames[latestPastIndex].time)
+    }
+
     func tileURL(frame: RadarFrame, tile: TileID) -> String {
         "\(host)\(frame.path)/\(Self.tileSize)/\(tile.zoom)/\(tile.x)/\(tile.y)/\(Self.colorScheme)/\(Self.options).png"
     }
@@ -956,7 +962,7 @@ struct StormTrack: Equatable, Sendable {
 struct RateLimiter: Sendable {
     let maxRequests: Int
     let window: TimeInterval
-    private var times: [Date] = []
+    private var times: [TimeInterval] = []
 
     init(maxRequests: Int, window: TimeInterval) {
         self.maxRequests = max(maxRequests, 1)
@@ -965,15 +971,17 @@ struct RateLimiter: Sendable {
 
     /// Books the next request.
     ///
+    /// - Parameter now: `ProcessInfo.systemUptime`. Not the time of day: when that was set back, requests would wait
+    ///   until it is as late again.
     /// - Returns: how long it has to wait before being sent.
-    mutating func reserve(now: Date) -> TimeInterval {
+    mutating func reserve(now: TimeInterval) -> TimeInterval {
         var start = now
         if times.count >= maxRequests {
-            start = max(now, times[times.count - maxRequests].addingTimeInterval(window))
+            start = max(now, times[times.count - maxRequests] + window)
         }
         times.append(start)
         if times.count > maxRequests { times.removeFirst(times.count - maxRequests) }
-        return start.timeIntervalSince(now)
+        return start - now
     }
 }
 

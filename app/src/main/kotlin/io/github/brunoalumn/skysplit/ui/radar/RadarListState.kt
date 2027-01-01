@@ -63,5 +63,5 @@ internal object RadarListState {
     }
 
     private fun hasGoodImages(radar: RadarState, nowMillis: Long): Boolean =
-        radar.frames.isNotEmpty() && !RadarMath.isManifestExpired(radar.frames, nowMillis)
+        radar.frames.isNotEmpty() && !RadarMath.areImagesOld(radar.frames, nowMillis)
 }

@@ -38,14 +38,20 @@ private final class FlakyTileServer: URLProtocol {
     private static let lock = NSLock()
     private static let image = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGOYiQMwDC0JANZccsFhdpeBAAAAAElFTkSuQmCC")!
 
+    /// The time of the newest image, or nil for the current time.
+    nonisolated(unsafe) private static var newest: Int?
+
+    static func setNewest(_ time: Int?) { lock.withLock { newest = time } }
+
     private static var list: Data {
-        let now = Int(Date().timeIntervalSince1970)
+        let now = lock.withLock { newest } ?? Int(Date().timeIntervalSince1970)
         let past = [1200, 600, 0].map { #"{"time":\#(now - $0),"path":"/v2/radar/\#(now - $0)"}"# }.joined(separator: ",")
         return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
     }
 
     static func reset(hasRain: Bool, isBusy: Bool = false) {
         lock.withLock { (asked, requests, Self.hasRain, Self.isBusy) = ([], 0, hasRain, isBusy) }
+        setNewest(nil)
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -438,6 +444,19 @@ final class IOSWeatherStoreTests: XCTestCase {
         radar.deactivate()
     }
 
+    func testRecentImagesAreNotCalledOldWhenTheClockIsWrong() async {
+        for (offset, isStale) in [(-3600.0, false), (0, false), (3600, true)] {
+            FlakyTileServer.reset(hasRain: true)
+            let radar = IOSRadarStore(
+                diskCache: nil, clock: { Date().addingTimeInterval(offset) }, protocolClasses: [FlakyTileServer.self]
+            )
+            radar.activate(for: madrid, isDemo: false)
+            await waitUntil("the list loads") { radar.timeline != nil }
+            XCTAssertEqual(radar.isTimelineStale, isStale, "\(offset)")
+            radar.deactivate()
+        }
+    }
+
     func testBusyServerIsNotAskedMoreOftenThanAnother() {
         XCTAssertEqual(IOSRadarStore.listRetryWait(after: ServerBusy(remaining: 10), delay: 300), 300)
         XCTAssertEqual(IOSRadarStore.listRetryWait(after: ServerBusy(remaining: 900), delay: 300), 900)
@@ -455,6 +474,27 @@ final class IOSWeatherStoreTests: XCTestCase {
         XCTAssertTrue(radar.isPlaying)
         XCTAssertEqual(radar.frameIndex, first)
         radar.deactivate()
+    }
+
+    func testNewImagesDoNotMakePlaybackJump() async {
+        for isPlaying in [true, false] {
+            FlakyTileServer.reset(hasRain: true)
+            let now = Int(Date().timeIntervalSince1970)
+            FlakyTileServer.setNewest(now - 600)
+            let radar = IOSRadarStore(diskCache: nil, timelineFreshFor: 1, protocolClasses: [FlakyTileServer.self])
+            radar.activate(for: madrid, isDemo: false)
+            await waitUntil("the list loads") { radar.timeline != nil }
+            let first = radar.timeline
+            let shown = radar.currentFrame?.time
+            XCTAssertEqual(shown, Date(timeIntervalSince1970: TimeInterval(now - 600)))
+            if isPlaying { radar.togglePlayback() }
+            FlakyTileServer.setNewest(now)
+            await waitUntil("a new image comes") { radar.timeline != first }
+            // The images never load here, so playback waits where it is.
+            XCTAssertEqual(radar.isPlaying, isPlaying)
+            XCTAssertEqual(radar.currentFrame?.time, isPlaying ? shown : Date(timeIntervalSince1970: TimeInterval(now)))
+            radar.deactivate()
+        }
     }
 
     private func fillHoles(hasRain: Bool) async {

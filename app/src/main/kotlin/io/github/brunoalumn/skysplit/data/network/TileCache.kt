@@ -971,7 +971,8 @@ class TileCache internal constructor(
 
     private suspend fun awaitRainViewerSlot() {
         val (waitMs, reservedSlot) = rateLimitMutex.withLock {
-            reserveRainViewerSlot(System.currentTimeMillis())
+            // Not the time of day: when that was set back, tiles would wait until it is as late again.
+            reserveRainViewerSlot(System.nanoTime() / 1_000_000L)
         }
         if (waitMs > 0L) {
             try {

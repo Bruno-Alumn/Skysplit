@@ -115,7 +115,7 @@ private actor IOSRadarTileLoader {
         }
         try (isMap ? mapCooldown : rainViewerCooldown).check(now: Date())
         if !isMap {
-            let wait = limiter.reserve(now: Date())
+            let wait = limiter.reserve(now: ProcessInfo.processInfo.systemUptime)
             if wait > 0 {
                 try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
                 try rainViewerCooldown.check(now: Date())
@@ -426,7 +426,7 @@ final class IOSRadarStore: ObservableObject {
         isActive = true
         isPaused = false
         if isDemoMode, !isDemo {
-            // The images of the demo are not real.
+            // The images of the demo are not real. Without any, the list is loaded.
             stopPlayback()
             timeline = nil
             frameIndex = 0
@@ -447,8 +447,6 @@ final class IOSRadarStore: ObservableObject {
             timelineTask = nil
             timelineRefreshTask?.cancel()
             timelineRefreshTask = nil
-            // What the demo shows is not the list that was loaded.
-            timelineFetchedAt = nil
             cancelInFlightTiles()
             if isDemoOffline {
                 seedDemoOfflineState()
@@ -654,7 +652,7 @@ final class IOSRadarStore: ObservableObject {
         let changed = next != frameIndex
         frameIndex = next
         guard !isDemoMode else { return }
-        if timeline.isExpired(now: Date()) {
+        if timeline.areImagesOld(now: Date()) {
             handleExpiredManifest()
         }
         if changed {
@@ -781,7 +779,7 @@ final class IOSRadarStore: ObservableObject {
                 let previousTimeline = self.timeline
                 let previousIndex = self.frameIndex
                 self.timelineFetchedAt = now
-                self.isTimelineStale = loaded.isExpired(now: now)
+                self.isTimelineStale = loaded.areImagesOld(now: now)
                 if loaded != previousTimeline {
                     let nextIndex = RadarTimeline.resolvedFrameIndex(
                         previousTimeline: previousTimeline,
@@ -805,8 +803,7 @@ final class IOSRadarStore: ObservableObject {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
                 let now = self.clock()
-                let manifestExpired = self.timeline?.isExpired(now: now) ?? true
-                if manifestExpired && self.timeline != nil {
+                if let current = self.timeline, current.areImagesOld(now: now) {
                     self.isTimelineStale = true
                 }
                 self.isServerBusy = error is ServerBusy
@@ -955,7 +952,7 @@ final class IOSRadarStore: ObservableObject {
             var loopStart = self?.frameIndex ?? 0
             while !Task.isCancelled {
                 guard let self, self.isPlaying, let tl = self.timeline, tl.frames.count > 1 else { break }
-                if !self.isDemoMode && tl.isExpired(now: Date()) {
+                if !self.isDemoMode && tl.areImagesOld(now: Date()) {
                     self.handleExpiredManifest()
                 }
                 let isLast = self.frameIndex >= tl.frames.count - 1

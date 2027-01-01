@@ -53,6 +53,8 @@ class RadarListStateTest {
     @Test
     fun `a quiet refresh that fails says so only once the images are too old`() {
         assertEquals(withImages, RadarListState.failed(withImages, IOException(), isQuiet = true, nowMillis = after(15)))
+        // Also when only the clock is wrong
+        assertEquals(withImages, RadarListState.failed(withImages, IOException(), isQuiet = true, nowMillis = after(-60)))
         val old = RadarListState.failed(withImages, IOException(), isQuiet = true, nowMillis = after(31))
         assertEquals("Offline · showing last loaded radar", old.errorMessage)
         assertTrue(old.isPlaying)

@@ -798,6 +798,10 @@ class CitySearchAndStateTest {
         assertFalse(gate.tryBeginRecovery(t0 + 2_000L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
         assertTrue(gate.tryBeginRecovery(t0 + 4_200L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
 
+        // The clock is set back by an hour: the cooldown doesn't last that long
+        assertTrue(gate.tryBeginRecovery(t0 - 3_600_000L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
+        assertFalse(gate.tryBeginRecovery(t0 - 3_598_000L, isAlreadyRefreshing = false, hasTargetsNeedingRecovery = true))
+
         // 6. Clearing failure and staying online prevents redundant scheduling on RSSI capability updates
         gate.clearFailure()
         assertEquals(
