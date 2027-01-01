@@ -25,7 +25,7 @@ struct ChartScale: Equatable, Sendable {
     /// - Parameter values: in the displayed unit.
     /// - Parameter minSpan: optional override (e.g. `0.1` for precipitation in inches).
     init(values: [Double], metric: Metric, minSpan customMinSpan: Double? = nil) {
-        if metric == .clouds {
+        if metric == .clouds || metric == .humidity {
             (lower, upper, step) = (0, 100, 25)
             return
         }
@@ -309,6 +309,7 @@ enum ChartLayout {
         case .wind: return "Wind speed"
         case .rain: return "Rain"
         case .clouds: return "Cloud cover"
+        case .humidity: return "Humidity"
         }
     }
 

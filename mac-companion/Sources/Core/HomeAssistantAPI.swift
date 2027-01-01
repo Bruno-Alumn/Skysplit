@@ -7,6 +7,8 @@ import Foundation
 /// Shared by macOS (`SkysplitBar`) and iOS/iPadOS (`Skysplit`), byte-for-byte wire-compatible with
 /// Skysplit for Android and `home-assistant/custom_components/skysplit`.
 enum HomeAssistantAPI {
+    /// For builds without an `Info.plist`. Apps have their own version.
+    static let fallbackVersion = "2.16.11"
     static let defaultPort: UInt16 = 47836
     static let schemaVersion = 1
     static let serviceName = "skysplit"
@@ -693,7 +695,7 @@ struct HomeAssistantSnapshot: Sendable {
     var now: Date
 
     init(
-        appVersion: String = "2.16.10",
+        appVersion: String = HomeAssistantAPI.fallbackVersion,
         deviceName: String = "Mac",
         platform: String = HomeAssistantAPI.platformName,
         peerCount: Int = 0,

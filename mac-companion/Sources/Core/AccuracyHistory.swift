@@ -482,6 +482,14 @@ struct ModelAccuracyTrend: Equatable, Sendable {
 struct AccuracyTrend: Equatable, Sendable {
     var days: [Int] = []
     var series: [ModelAccuracyTrend] = []
+
+    /// Only these models, in this order: the legend shows their 30-day scores, which the last day alone may not follow.
+    func ordered(by modelIDs: [String]) -> AccuracyTrend {
+        var seen: Set<String> = []
+        return AccuracyTrend(days: days, series: modelIDs.compactMap { id in
+            seen.insert(id).inserted ? series.first { $0.modelID == id } : nil
+        })
+    }
 }
 
 struct AccuracyReport: Equatable, Sendable {

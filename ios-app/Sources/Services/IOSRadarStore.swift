@@ -734,7 +734,8 @@ final class IOSRadarStore: ObservableObject {
         let now = clock()
         let isStale = timelineFetchedAt.map { now.timeIntervalSince($0) >= timelineFreshFor } ?? true
         let isExpired = timeline?.isExpired(now: now) ?? true
-        if timeline == nil || hasFailed || isStale || isExpired {
+        // Images called old while the clock was ahead are checked again at once.
+        if timeline == nil || hasFailed || isStale || isExpired || isTimelineStale {
             loadTimeline(force: isExpired && timeline != nil)
         } else if timelineTask == nil, let timelineFetchedAt {
             // The age is negative when the clock was set back.

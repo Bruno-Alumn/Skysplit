@@ -431,9 +431,8 @@ final class IOSWeatherStore: ObservableObject {
 
     /// A model that a server refuses stays stale while the others are fresh. It isn't asked again at every return.
     private var isStaleDataDue: Bool {
-        // The time since then is negative when the clock was set back.
         isShowingStaleForecasts
-            || (hasStaleData && !(0..<Self.refreshInterval).contains(Date().timeIntervalSince(lastAttempt)))
+            || (hasStaleData && RefreshRules.isDue(last: lastAttempt, interval: Self.refreshInterval, now: Date()))
     }
 
     /// The time of the forecasts on screen.
@@ -1481,7 +1480,8 @@ final class IOSWeatherStore: ObservableObject {
                 HomeAssistantSnapshot.CityAccuracyEntry(city: $0.city, coordKey: $0.coordKey, report: $0.report)
             }
         }
-        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
+        let appVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+            ?? HomeAssistantAPI.fallbackVersion
         return HomeAssistantSnapshot(
             appVersion: appVersion,
             deviceName: deviceName,

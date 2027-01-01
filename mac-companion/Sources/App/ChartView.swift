@@ -1083,7 +1083,7 @@ private struct ChartTooltip: View {
     private var deltaColumnWidth: CGFloat {
         switch data.metric {
         case .temperature: return 36
-        case .clouds: return 34
+        case .clouds, .humidity: return 34
         case .wind: return 44
         case .rain: return data.formatter.precipitation == .inches ? 46 : 44
         }

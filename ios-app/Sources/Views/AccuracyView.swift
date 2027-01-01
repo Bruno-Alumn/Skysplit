@@ -58,9 +58,8 @@ struct AccuracyView: View {
 
     /// Ranked trend series only (never shows unranked `Learning` models).
     private var rankedTrend: AccuracyTrend {
-        let validIDs = Set(headlineScores.keys)
-        let filtered = store.accuracyTrend.series.filter { validIDs.contains($0.modelID) }
-        return AccuracyTrend(days: store.accuracyTrend.days, series: filtered)
+        let scores = headlineScores
+        return store.accuracyTrend.ordered(by: rankings.map(\.modelID).filter { scores[$0] != nil })
     }
 
     var body: some View {

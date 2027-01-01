@@ -21,7 +21,7 @@ Click it for the details. The popover has three tabs: **Models**, **Radar** and 
 - **Consensus now.** The median temperature, the range between models, an agreement level (High, Medium or Low) and how many models see rain.
 - **Biggest split** and **Best outdoor window.** The hour in the next 48 where models disagree the most on the selected metric, and the longest stretch of daylight that most of them see dry and calm.
 - **Model chips.** ECMWF IFS, NOAA GFS, DWD ICON, Météo-France, MET Norway and GEM, each with its current value.
-- **Chart.** One line per model over a min-max band, with the median dashed, for **Temp**, **Wind**, **Rain** or **Clouds**. Nights are shaded.
+- **Chart.** One line per model over a min-max band, with the median dashed, for **Temp**, **Wind**, **Rain**, **Clouds** or **Humidity**. Nights are shaded.
 - **Hourly table.** The same data in color-coded cells, in steps of 1 or 3 hours, with the consensus in the top row. Wind arrows point where the wind is going.
 
 ### Radar

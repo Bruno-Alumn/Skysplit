@@ -43,11 +43,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -78,6 +80,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.brunoalumn.skysplit.core.contract.SkysplitActions
 import io.github.brunoalumn.skysplit.core.contract.SkysplitUiState
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
@@ -113,6 +118,7 @@ import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -161,6 +167,36 @@ internal fun rankAccuracyScores(
             isRankable = rankable,
         )
     }
+}
+
+/** Only these models, in this order: the legend shows their 30-day scores, which the last day alone may not follow. */
+internal fun AccuracyTrend.orderedBy(models: List<WeatherModel>): AccuracyTrend =
+    copy(series = models.distinct().mapNotNull { model -> series.firstOrNull { it.model == model } })
+
+private fun Double.toScoreLabel(): String? = takeIf { it.isFinite() }?.roundToInt()?.toString()
+
+/** Nothing can be verified before the first of the waiting forecasts is due. */
+internal fun isVerificationDue(nextVerificationMillis: Long?, nowMillis: Long): Boolean =
+    nextVerificationMillis != null && nextVerificationMillis <= nowMillis
+
+/** Until the forecast is due, but a minute at most: the clock may be changed in the meantime. */
+internal fun verificationWaitMillis(nextVerificationMillis: Long, nowMillis: Long): Long =
+    (nextVerificationMillis - nowMillis).takeIf { it > 0L }?.coerceIn(1_000L, 60_000L) ?: 60_000L
+
+@Composable
+private fun rememberIsVerificationDue(nextVerificationMillis: Long?): Boolean {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    // Checked at every return, as delays stand still while the device sleeps. Nothing runs in the background.
+    val nowMillis by produceState(System.currentTimeMillis(), nextVerificationMillis, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            value = System.currentTimeMillis()
+            while (nextVerificationMillis != null) {
+                delay(verificationWaitMillis(nextVerificationMillis, value))
+                value = System.currentTimeMillis()
+            }
+        }
+    }
+    return isVerificationDue(nextVerificationMillis, nowMillis)
 }
 
 internal fun findAccuracyLeaderHighlight(
@@ -280,8 +316,8 @@ fun AccuracyTab(
         summary?.scores?.count { it.rank != null } ?: 0
     }
     val rawTrend = summary?.trend
-    val rankedIds = remember(rankedEntries) {
-        rankedEntries.mapNotNull { entry -> if (entry.displayRank != null) entry.score.model else null }.toSet()
+    val rankedModels = remember(rankedEntries) {
+        rankedEntries.mapNotNull { entry -> if (entry.displayRank != null) entry.score.model else null }
     }
     val headlineScores = remember(rankedEntries, selectedMetric) {
         buildMap<WeatherModel, String>(rankedEntries.size) {
@@ -294,13 +330,8 @@ fun AccuracyTab(
             }
         }
     }
-    val filteredTrend = remember(rawTrend, rankedIds) {
-        if (rawTrend == null) {
-            null
-        } else {
-            rawTrend.copy(series = rawTrend.series.filter { it.model in rankedIds })
-        }
-    }
+    val filteredTrend = remember(rawTrend, rankedModels) { rawTrend?.orderedBy(rankedModels) }
+    val canVerify = rememberIsVerificationDue(summary?.nextVerificationMillis)
 
     val useTwoPane = shouldUseTwoPaneAccuracyLayout(
         posture = posture,
@@ -341,6 +372,7 @@ fun AccuracyTab(
                 isWarming = isWarming,
                 canExport = canExport,
                 onExport = actions::exportAccuracy,
+                canVerify = canVerify,
                 onVerifyNow = actions::verifyAccuracyNow,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -386,6 +418,7 @@ fun AccuracyTab(
                             timeZoneId = cityTimeZone,
                             use24Hour = use24Hour,
                             hasActiveCity = state.activeCity != null,
+                            canVerify = canVerify,
                             onVerifyNow = actions::verifyAccuracyNow,
                         )
                     }
@@ -555,6 +588,7 @@ fun AccuracyTab(
                 isWarming = isWarming,
                 canExport = canExport,
                 onExport = actions::exportAccuracy,
+                canVerify = canVerify,
                 onVerifyNow = actions::verifyAccuracyNow,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -581,6 +615,7 @@ fun AccuracyTab(
                     timeZoneId = cityTimeZone,
                     use24Hour = use24Hour,
                     hasActiveCity = state.activeCity != null,
+                    canVerify = canVerify,
                     onVerifyNow = actions::verifyAccuracyNow,
                 )
             }
@@ -680,6 +715,7 @@ private fun AccuracyEditorialHeader(
     isWarming: Boolean,
     canExport: Boolean,
     onExport: (AccuracyExportFormat) -> Unit,
+    canVerify: Boolean,
     onVerifyNow: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -824,8 +860,9 @@ private fun AccuracyEditorialHeader(
                     Row(
                         modifier = Modifier
                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .alpha(if (canVerify) 1f else 0.45f)
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Button, onClick = onVerifyNow)
+                            .clickable(enabled = canVerify, role = Role.Button, onClick = onVerifyNow)
                             .semantics { contentDescription = "Verify forecast accuracy now" }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1015,6 +1052,7 @@ private fun AccuracyWarmingCard(
     timeZoneId: String,
     use24Hour: Boolean,
     hasActiveCity: Boolean,
+    canVerify: Boolean,
     onVerifyNow: () -> Unit,
 ) {
     val colors = LocalSkysplitColors.current
@@ -1130,6 +1168,7 @@ private fun AccuracyWarmingCard(
         MinimalOutlineButton(
             label = "Verify now",
             onClick = onVerifyNow,
+            enabled = canVerify,
             modifier = Modifier.semantics { contentDescription = "Verify forecast accuracy now" },
         )
     }
@@ -1811,7 +1850,9 @@ private fun AccuracyTrendSparklineCard(
     val startLabel = remember(firstDay) { formatUtcDay(firstDay) }
     val endLabel = remember(lastDay) { formatUtcDay(lastDay) }
     val activeDayLabel = remember(activeDay) { activeDay?.let(::formatUtcDay) }
-    val summaryDescription = remember(trend, startLabel, endLabel, selectedMetric, activeDayLabel, scrubRows) {
+    val summaryDescription = remember(
+        trend, startLabel, endLabel, selectedMetric, activeDayLabel, scrubRows, headlineScores,
+    ) {
         if (activeDayLabel != null && scrubRows.isNotEmpty()) {
             val detail = scrubRows.joinToString(", ") { "${it.model.displayName} ${it.score.roundToInt()}" }
             "${selectedMetric.label} accuracy on $activeDayLabel: $detail."
@@ -1819,9 +1860,8 @@ private fun AccuracyTrendSparklineCard(
             val leader = trend.series.firstOrNull()
             buildString {
                 append("${selectedMetric.label} accuracy trend from $startLabel to $endLabel across ${Formatters.formatCount(trend.days.size, "verified day", "verified days")}.")
-                if (leader != null && leader.latestScore.isFinite()) {
-                    append(" ${leader.model.displayName} is latest at ${leader.latestScore.roundToInt()} points.")
-                }
+                val score = leader?.let { headlineScores[it.model] ?: it.latestScore.toScoreLabel() }
+                if (score != null) append(" ${leader.model.displayName} leads with a score of $score.")
             }
         }
     }

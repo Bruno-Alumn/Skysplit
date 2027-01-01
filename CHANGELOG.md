@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.11
+
+**Android, Mac & iOS/iPadOS — Humidity Chart, Accuracy Scores in Order**
+- **Mac, iPhone & iPad:** the chart and the hourly table can show **Humidity**, model by model, as on Android
+- **Android, Mac, iPhone & iPad:** models under the accuracy trend are in the order of the scores shown, instead of that of the last day
+- **Android:** **Verify now** can only be tapped when a forecast is ready to be verified, instead of doing nothing until then
+- **iPhone & iPad:** after the clock was corrected, rain images are no longer called expired for a few more minutes
+
+
 # Skysplit 2.16.10
 
 **Android, Mac & iOS/iPadOS — A Radar That Survives a Clock Change**

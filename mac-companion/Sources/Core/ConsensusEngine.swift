@@ -530,14 +530,14 @@ enum ConsensusEngine {
             return raw
         case .wind, .rain:
             return raw >= -epsilon ? max(raw, 0) : nil
-        case .clouds:
+        case .clouds, .humidity:
             return raw >= -epsilon ? min(max(raw, 0), 100) : nil
         }
     }
 
     private static func minOutlierDelta(for metric: Metric) -> Double {
         switch metric {
-        case .clouds: return percentageMinOutlierDelta
+        case .clouds, .humidity: return percentageMinOutlierDelta
         case .temperature, .wind, .rain: return defaultMinOutlierDelta
         }
     }
@@ -552,7 +552,7 @@ enum ConsensusEngine {
         for metric in Metric.allCases {
             envelopes[metric] = envelope(of: available.compactMap { sanitizedMetricValue($0, metric: metric) })
         }
-        let humidityMedian = median(available.compactMap { $0.humidity.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil } })
+        let humidityMedian = envelopes[.humidity]?.median
         let dewPointMedian = median(available.compactMap(\.dewPoint)) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityMedian {
                 return Solar.dewPoint(temperature: temp, humidity: humidityMedian)
@@ -638,9 +638,7 @@ enum ConsensusEngine {
                 sanitizedMetricValue($0, metric: metric)
             }
         }
-        let humidityWeighted = scalarFor(minOutlierDelta: percentageMinOutlierDelta) {
-            $0.humidity.flatMap { $0.isFinite && $0 >= -epsilon ? min(max($0, 0), 100) : nil }
-        }
+        let humidityWeighted = envelopes[.humidity]?.median
         let dewPointWeighted = scalarFor(\.dewPoint) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityWeighted {
                 return Solar.dewPoint(temperature: temp, humidity: humidityWeighted)
@@ -1052,6 +1050,7 @@ enum ConsensusEngine {
         case .wind: return 2.0
         case .rain: return 0.5
         case .clouds: return 25.0
+        case .humidity: return 15.0
         }
     }
 

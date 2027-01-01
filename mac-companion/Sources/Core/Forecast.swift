@@ -9,6 +9,7 @@ enum Metric: String, CaseIterable, Codable, Sendable {
     case wind
     case rain
     case clouds
+    case humidity
 }
 
 /// A period for which a model only gives a total: the amount is known, but not when it falls.
@@ -81,6 +82,7 @@ struct HourlySample: Equatable, Sendable {
         case .wind: return windSpeed
         case .rain: return precipitation
         case .clouds: return cloudCover
+        case .humidity: return humidity
         }
     }
 

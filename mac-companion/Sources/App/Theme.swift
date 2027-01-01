@@ -369,6 +369,8 @@ enum Theme {
             return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.18 + (max(value, 0) / 6).squareRoot())
         case .clouds:
             return scaled(0x8A8F9A, max(value, 0) / 100)
+        case .humidity:
+            return scaled(scheme == .dark ? 0x47C5D6 : 0x1A8C9C, 0.15 + 0.85 * max(value, 0) / 100)
         }
     }
 }
@@ -386,6 +388,7 @@ extension Metric {
         case .wind: return "Wind"
         case .rain: return "Rain"
         case .clouds: return "Clouds"
+        case .humidity: return "Humidity"
         }
     }
 
@@ -395,6 +398,7 @@ extension Metric {
         case .wind: return "Wind speed"
         case .rain: return "Rain"
         case .clouds: return "Cloud cover"
+        case .humidity: return "Humidity"
         }
     }
 }

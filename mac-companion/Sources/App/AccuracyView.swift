@@ -119,12 +119,8 @@ struct AccuracySection: View {
                         formatter: store.formatter
                     )
                 }
-                let rankedIDs = Set(ranking.filter { $0.rank != nil }.map(\.modelID))
-                let rawTrend = report.trend(of: metric)
-                let filteredTrend = AccuracyTrend(
-                    days: rawTrend.days,
-                    series: rawTrend.series.filter { rankedIDs.contains($0.modelID) }
-                )
+                let filteredTrend = report.trend(of: metric)
+                    .ordered(by: ranking.filter { $0.rank != nil }.map(\.modelID))
                 if filteredTrend.days.count >= 2, !filteredTrend.series.isEmpty {
                     AccuracyTrendCard(
                         trend: filteredTrend,
@@ -1177,8 +1173,8 @@ private struct AccuracyTrendCard: View {
         let base = "\(AccuracyLabels.title(of: metric)) accuracy history trend from \(startLabel) to \(endLabel) across \(UnitFormatter.plural(trend.days.count, "verified day"))."
         guard let leader = trend.series.first else { return base }
         let name = WeatherModel.named(leader.modelID)?.name ?? leader.modelID
-        let score = Int(leader.latestScore.rounded())
-        return "\(base) \(name) is latest at \(UnitFormatter.plural(score, "point"))."
+        let score = headlineScores[leader.modelID] ?? UnitFormatter.fixed(leader.latestScore, 0)
+        return "\(base) \(name) leads with a score of \(score)."
     }
 
     private static let utcDayFormatter: DateFormatter = {

@@ -115,6 +115,7 @@ private func makeMadridSnapshot(metric: Metric = .temperature, injectGap: Bool =
             let clouds = min(100, max(0, 45.0 + 35.0 * sin(phase)))
             rows.append(HourlySample(
                 temperature: temp,
+                humidity: 55 + 25 * cos(phase) + Double(mIdx),
                 windSpeed: wind,
                 windGusts: gusts,
                 windDirection: 225,
@@ -368,6 +369,22 @@ struct ShareCardRendererTestRunner {
                         expect(legendInk > 250, "\(metric) isDark=\(isDark) legend should render, got \(legendInk)")
                     }
                 }
+            }
+        }
+
+        test("ShareCardRenderer: Humidity is in percent, with the lines of all models") {
+            let snapshot = makeMadridSnapshot(metric: .humidity)
+            expectEqual(snapshot.scale.ticks, [0, 25, 50, 75, 100])
+            expectEqual(snapshot.modelRows.count, WeatherModel.catalog.count)
+            expectEqual(snapshot.modelRows.first?.valueText, "80%")
+            for isDark in [false, true] {
+                guard let png = ShareCardRenderer.renderPNGData(snapshot, isDark: isDark), let img = decodeRGBA(png) else {
+                    expect(false, "Humidity isDark=\(isDark) should render")
+                    continue
+                }
+                let bg: (r: UInt8, g: UInt8, b: UInt8) = isDark ? (0, 0, 0) : (255, 255, 255)
+                let ink = countNonBackgroundPixels(in: img, rect: CGRect(x: 100, y: 480, width: 880, height: 380), bg: bg)
+                expect(ink > 2000, "Humidity isDark=\(isDark) chart should have lines, got \(ink)")
             }
         }
 

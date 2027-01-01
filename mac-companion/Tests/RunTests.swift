@@ -83,10 +83,12 @@ private func sample(
     direction: Double? = nil,
     rain: Double? = 0,
     probability: Double? = nil,
-    clouds: Double? = 20
+    clouds: Double? = 20,
+    humidity: Double? = nil
 ) -> HourlySample {
     HourlySample(
         temperature: temperature,
+        humidity: humidity,
         windSpeed: wind,
         windGusts: gusts,
         windDirection: direction,
@@ -582,6 +584,16 @@ enum RunTests {
     // MARK: ConsensusEngine
 
     static func consensusTests() {
+        test("refresh rules: asks again after the interval, or when the clock was set back") {
+            let now = Date(timeIntervalSince1970: 1_780_000_000)
+            func isDue(age: TimeInterval) -> Bool {
+                RefreshRules.isDue(last: now.addingTimeInterval(-age), interval: 900, now: now)
+            }
+            expectEqual([0, 899, 900, 3600, -1, -3600].map(isDue), [false, false, true, true, true, true])
+            expect(RefreshRules.isDue(last: .distantPast, interval: 900, now: now))
+            expect(RefreshRules.isDue(last: now, interval: 0, now: now))
+        }
+
         test("refresh rules: what a failure keeps, whose answer counts, and the time shown") {
             let now = Date(timeIntervalSince1970: 1_780_000_000)
             func forecast(age: TimeInterval) -> ModelForecast {
@@ -828,6 +840,23 @@ enum RunTests {
             hours[47] = [10, 15]
             hours[50] = [0, 30]
             expectEqual(ConsensusEngine.biggestSplit(in: temperatures(hours))?.index, 47)
+        }
+
+        test("humidity is compared as any other metric") {
+            let comparison = compare([
+                [sample(humidity: 50), sample(humidity: 62)],
+                [sample(humidity: 40), sample(humidity: 100)],
+                [sample(humidity: nil), sample(humidity: -5)],
+            ])
+            expectEqual(comparison.consensus[0][.humidity]?.median, 56)
+            // Less than 0% is no humidity at all.
+            expectEqual(comparison.consensus[1][.humidity]?.max, 100)
+            expect(comparison.consensus[2][.humidity] == nil)
+            expectEqual(comparison.consensus[1].humidity, comparison.consensus[1][.humidity]?.median)
+            expectEqual(ConsensusEngine.biggestSplit(in: comparison, metric: .humidity)?.spread, 60)
+            // 14 points of difference are below the noise level.
+            let close = compare([[sample(humidity: 50), sample(humidity: 64)]])
+            expect(ConsensusEngine.biggestSplit(in: close, metric: .humidity) == nil)
         }
 
         test("biggest split works for other metrics, each with its own noise level") {
@@ -1715,6 +1744,9 @@ enum RunTests {
             expectEqual(formatter.unitLabel(for: .wind), "kt")
             expectEqual(formatter.unitLabel(for: .rain), "mm")
             expectEqual(formatter.unitLabel(for: .clouds), "%")
+            expectEqual(formatter.unitLabel(for: .humidity), "%")
+            expectEqual(formatter.detailed(64.6, metric: .humidity), "65%")
+            expectEqual(formatter.signedDelta(-12, metric: .humidity), "−12%")
             expectEqual(WindUnit.allCases.map(\.symbol), ["km/h", "mph", "kt", "m/s"])
         }
 
@@ -1846,6 +1878,7 @@ enum RunTests {
         test("clouds always go from 0 to 100, and an empty chart still has an axis") {
             expectEqual(ChartScale(values: [40, 60], metric: .clouds).ticks, [0, 25, 50, 75, 100])
             expectEqual(ChartScale(values: [], metric: .clouds).upper, 100)
+            expectEqual(ChartScale(values: [40, 60], metric: .humidity).ticks, [0, 25, 50, 75, 100])
             let empty = ChartScale(values: [], metric: .temperature)
             expectEqual(empty.lower, -2)
             expectEqual(empty.upper, 2)
@@ -5147,6 +5180,18 @@ enum RunTests {
             expectEqual(rainAlert?.kind, .rainStarting)
             expect(rainAlert?.body.contains("Rain starting") == true)
             expect(rainAlert?.body.contains("2/2 models") == true)
+        }
+
+        test("AccuracyTrend follows the order of the ranking, without the models it lacks") {
+            func series(_ id: String, _ score: Double) -> ModelAccuracyTrend {
+                ModelAccuracyTrend(
+                    modelID: id, points: [AccuracyTrendPoint(day: 1, score: score)], latestScore: score, deltaPoints: nil
+                )
+            }
+            let trend = AccuracyTrend(days: [1], series: [series("gem", 90), series("gfs", 80), series("icon", 70)])
+            let ordered = trend.ordered(by: ["icon", "ecmwf", "gem", "icon"])
+            expectEqual(ordered.series.map(\.modelID), ["icon", "gem"])
+            expectEqual(ordered.days, [1])
         }
 
         test("AccuracyEngine computeTrend builds daily trajectories and modelWeights favors accurate models") {

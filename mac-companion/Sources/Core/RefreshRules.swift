@@ -22,6 +22,12 @@ enum RefreshRules {
 
     enum Age { case fresh, stale, expired }
 
+    /// Whether it is time to ask again. A last time in the future means that the clock was set back since.
+    static func isDue(last: Date, interval: TimeInterval, now: Date) -> Bool {
+        let age = now.timeIntervalSince(last)
+        return age < 0 || age >= interval
+    }
+
     /// Open-Meteo answers 400 and AEMET 404 when a model has nothing for a place. Other refusals say nothing about it.
     static func isNotCovered(httpStatus: Int) -> Bool {
         [400, 404, 422].contains(httpStatus)

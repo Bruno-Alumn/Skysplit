@@ -3,6 +3,9 @@ package io.github.brunoalumn.skysplit.ui.accuracy
 import androidx.compose.ui.geometry.Offset
 import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
+import io.github.brunoalumn.skysplit.core.model.AccuracyTrend
+import io.github.brunoalumn.skysplit.core.model.AccuracyTrendPoint
+import io.github.brunoalumn.skysplit.core.model.ModelAccuracyTrend
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.data.DebugDemoSeeding
@@ -319,5 +322,32 @@ class AccuracyScrubAndAemetCtaTest {
         // Clamps safely at 2.0x ceiling and falls back to 1.0x on invalid scale
         assertEquals(m2x, mExtreme)
         assertEquals(m1x, mNaN)
+    }
+
+    @Test
+    fun `trend follows the order of the ranking, without the models it lacks`() {
+        fun series(model: WeatherModel, score: Double) =
+            ModelAccuracyTrend(model, listOf(AccuracyTrendPoint(utcDay = 1, score = score)), latestScore = score)
+        val trend = AccuracyTrend(
+            days = listOf(1),
+            series = listOf(series(WeatherModel.GEM, 90.0), series(WeatherModel.GFS, 80.0), series(WeatherModel.ICON, 70.0)),
+        )
+        val ordered = trend.orderedBy(listOf(WeatherModel.ICON, WeatherModel.ECMWF, WeatherModel.GEM, WeatherModel.ICON))
+        assertEquals(listOf(WeatherModel.ICON, WeatherModel.GEM), ordered.series.map { it.model })
+        assertEquals(listOf(1), ordered.days)
+    }
+
+    @Test
+    fun `nothing can be verified before the first forecast is due`() {
+        assertFalse(isVerificationDue(null, nowMillis = 1_000L))
+        assertFalse(isVerificationDue(1_001L, nowMillis = 1_000L))
+        assertTrue(isVerificationDue(1_000L, nowMillis = 1_000L))
+        assertTrue(isVerificationDue(1L, nowMillis = 1_000L))
+
+        assertEquals(60_000L, verificationWaitMillis(3_600_000L, nowMillis = 0L))
+        assertEquals(30_000L, verificationWaitMillis(30_000L, nowMillis = 0L))
+        assertEquals(1_000L, verificationWaitMillis(1L, nowMillis = 0L))
+        // Already due: only looks whether the clock was set back.
+        assertEquals(60_000L, verificationWaitMillis(0L, nowMillis = 5_000L))
     }
 }

@@ -185,7 +185,7 @@ struct UnitFormatter: Equatable, Sendable {
         case .temperature: return temperature.symbol
         case .wind: return wind.symbol
         case .rain: return precipitation.symbol
-        case .clouds: return "%"
+        case .clouds, .humidity: return "%"
         }
     }
 
@@ -195,7 +195,7 @@ struct UnitFormatter: Equatable, Sendable {
         case .temperature: return temperature.convert(value)
         case .wind: return wind.convert(value)
         case .rain: return precipitation.convert(value)
-        case .clouds: return value
+        case .clouds, .humidity: return value
         }
     }
 
@@ -232,7 +232,7 @@ struct UnitFormatter: Equatable, Sendable {
     func compact(_ value: Double, metric: Metric) -> String {
         guard value.isFinite else { return "–" }
         switch metric {
-        case .temperature, .wind, .clouds:
+        case .temperature, .wind, .clouds, .humidity:
             return Self.fixed(convert(value, metric: metric), 0)
         case .rain:
             let converted = precipitation.convert(max(value, 0))
@@ -255,7 +255,7 @@ struct UnitFormatter: Equatable, Sendable {
         case .temperature: return temperature(value, decimals: 1)
         case .wind: return Self.fixed(wind.convert(max(value, 0)), 0) + " " + wind.symbol
         case .rain: return precipitation(value)
-        case .clouds: return Self.fixed(min(max(value, 0), 100), 0) + "%"
+        case .clouds, .humidity: return Self.fixed(min(max(value, 0), 100), 0) + "%"
         }
     }
 
@@ -313,7 +313,7 @@ struct UnitFormatter: Equatable, Sendable {
         let threshold: Double = switch metric {
         case .temperature: 0.05
         case .rain: precipitation == .inches ? 0.005 : 0.05
-        case .wind, .clouds: 0.5
+        case .wind, .clouds, .humidity: 0.5
         }
         let prefix: String
         if converted >= threshold {
@@ -332,7 +332,7 @@ struct UnitFormatter: Equatable, Sendable {
         case .rain:
             let decimals = precipitation == .inches ? 2 : 1
             return prefix + Self.fixed(magnitude < threshold ? 0 : magnitude, decimals) + " " + precipitation.symbol
-        case .clouds:
+        case .clouds, .humidity:
             return prefix + Self.fixed(magnitude, 0) + "%"
         }
     }

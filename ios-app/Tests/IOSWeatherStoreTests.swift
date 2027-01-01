@@ -457,6 +457,22 @@ final class IOSWeatherStoreTests: XCTestCase {
         }
     }
 
+    func testImagesAreNoLongerCalledOldOnceTheClockIsRight() async {
+        FlakyTileServer.reset(hasRain: true)
+        nonisolated(unsafe) var offset: TimeInterval = 3600
+        let radar = IOSRadarStore(
+            diskCache: nil, clock: { Date().addingTimeInterval(offset) }, protocolClasses: [FlakyTileServer.self]
+        )
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        XCTAssertTrue(radar.isTimelineStale)
+        radar.pauseForInactive()
+        offset = 0
+        radar.resumeFromInactive(for: madrid, isDemo: false)
+        await waitUntil("images are called recent again") { !radar.isTimelineStale }
+        radar.deactivate()
+    }
+
     func testBusyServerIsNotAskedMoreOftenThanAnother() {
         XCTAssertEqual(IOSRadarStore.listRetryWait(after: ServerBusy(remaining: 10), delay: 300), 300)
         XCTAssertEqual(IOSRadarStore.listRetryWait(after: ServerBusy(remaining: 900), delay: 300), 900)

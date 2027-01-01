@@ -141,7 +141,7 @@ struct ModelChips: View {
         let formatter = store.formatter
         switch store.metric {
         case .temperature: return formatter.temperature(value, decimals: 1)
-        case .clouds: return formatter.compact(value, metric: .clouds) + "%"
+        case .clouds, .humidity: return formatter.compact(value, metric: store.metric) + "%"
         case .wind, .rain: return formatter.compact(value, metric: store.metric)
         }
     }
@@ -152,7 +152,7 @@ struct ModelChips: View {
         switch store.metric {
         case .temperature:
             return "\(formatter.temperature(value, decimals: 1)) \(formatter.temperature.spokenName)"
-        case .wind, .rain, .clouds:
+        case .wind, .rain, .clouds, .humidity:
             return formatter.detailed(value, metric: store.metric)
         }
     }

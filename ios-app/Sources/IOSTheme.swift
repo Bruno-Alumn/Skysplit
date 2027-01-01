@@ -264,6 +264,8 @@ enum IOSTheme {
             return value < 0.05 ? .clear : scaled(scheme == .dark ? 0x4DA3FF : 0x2A78D6, 0.25 + (max(value, 0) / 6).squareRoot())
         case .clouds:
             return scaled(0x8A8F9A, max(value, 0) / 100)
+        case .humidity:
+            return scaled(scheme == .dark ? 0x47C5D6 : 0x1A8C9C, 0.15 + 0.85 * max(value, 0) / 100)
         }
     }
 
@@ -314,7 +316,7 @@ extension UnitFormatter {
             if precipitation == .mm && converted < 0.05 { return "0\u{00A0}mm" }
             if precipitation == .inches && converted < 0.005 { return "0\u{00A0}in" }
             return precipitation(value).nonBreakingWeatherUnits
-        case .clouds:
+        case .clouds, .humidity:
             return Self.fixed(min(max(value, 0), 100), 0) + "%"
         }
     }
@@ -325,7 +327,7 @@ extension UnitFormatter {
         switch metric {
         case .temperature:
             return temperature(value, decimals: 0)
-        case .clouds:
+        case .clouds, .humidity:
             return Self.fixed(min(max(value, 0), 100), 0) + "%"
         case .wind, .rain:
             return compact(value, metric: metric)
@@ -348,8 +350,8 @@ extension UnitFormatter {
             return "\(compact(lo, metric: .wind))–\(compact(hi, metric: .wind))\u{00A0}\(wind.symbol)"
         case .rain:
             return "\(compact(lo, metric: .rain))–\(compact(hi, metric: .rain))\u{00A0}\(precipitation.symbol)"
-        case .clouds:
-            return "\(compact(lo, metric: .clouds))%–\(compact(hi, metric: .clouds))%"
+        case .clouds, .humidity:
+            return "\(compact(lo, metric: metric))%–\(compact(hi, metric: metric))%"
         }
     }
 }
@@ -367,6 +369,7 @@ extension Metric {
         case .wind: return "Wind"
         case .rain: return "Rain"
         case .clouds: return "Clouds"
+        case .humidity: return "Humidity"
         }
     }
 
@@ -376,6 +379,7 @@ extension Metric {
         case .wind: return "Wind speed"
         case .rain: return "Rain"
         case .clouds: return "Cloud cover"
+        case .humidity: return "Humidity"
         }
     }
 }
@@ -479,8 +483,8 @@ private struct ContrastBorderedCapsuleModifier: ViewModifier {
 
 /// Crisp minimalist segmented control styled to match Skysplit's monochrome typography
 /// while guaranteeing >= 44pt HIG touch targets without marshmallow pill bloat.
-/// On narrow compact widths (`horizontalSizeClass == .compact`) at `AX3–AX5`, 4-item metric
-/// selectors adapt into a balanced `2×2` grid inside one unified soft-wash container so every
+/// On narrow compact widths (`horizontalSizeClass == .compact`) at `AX3–AX5`, metric selectors
+/// of 4 or 5 items adapt into a grid of 2 columns, with a fifth item across both, inside one unified soft-wash container so every
 /// option stays immediately visible and tappable with zero clipping or horizontal scrolling.
 /// On iPad (including `AX5`) and standard iPhone sizes (`large`–`AX2`), stays a crisp single-row
 /// segmented bar, with a calm scroll-aware edge-fade mask if an unusually long bar ever overflows.
@@ -497,9 +501,9 @@ struct IOSSegmentedBar<Item: Hashable>: View {
     @ScaledMetric(relativeTo: .caption) private var compactHeight: CGFloat = 32
     @ScaledMetric(relativeTo: .footnote) private var regularHeight: CGFloat = 34
 
-    private var useAdaptiveTwoByTwoGrid: Bool {
+    private var useAdaptiveGrid: Bool {
         !compact
-            && items.count == 4
+            && (4...5).contains(items.count)
             && horizontalSizeClass == .compact
             && dynamicTypeSize >= .accessibility3
     }
@@ -537,8 +541,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         let trackBorder = IOSTheme.controlBorder(scheme, contrast: contrast)
         let trackBorderWidth: CGFloat = contrast == .increased ? 1.25 : 0
 
-        if useAdaptiveTwoByTwoGrid {
-            adaptiveTwoByTwoGrid(
+        if useAdaptiveGrid {
+            adaptiveGrid(
                 tileHeight: max(44, visualSegmentHeight),
                 trackFill: trackFill,
                 trackBorder: trackBorder,
@@ -595,7 +599,7 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         }
     }
 
-    private func adaptiveTwoByTwoGrid(
+    private func adaptiveGrid(
         tileHeight: CGFloat,
         trackFill: Color,
         trackBorder: Color,
@@ -605,10 +609,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         let containerPadding: CGFloat = 4
         let containerRadius: CGFloat = tileRadius + containerPadding
         let gridSpacing: CGFloat = 4
-        let rows: [[Item]] = [
-            Array(items.prefix(2)),
-            Array(items.dropFirst(2)),
-        ]
+        // A fifth item gets a row of its own.
+        let rows: [[Item]] = stride(from: 0, to: items.count, by: 2).map { Array(items[$0..<min($0 + 2, items.count)]) }
 
         return VStack(spacing: gridSpacing) {
             ForEach(rows.indices, id: \.self) { rowIndex in

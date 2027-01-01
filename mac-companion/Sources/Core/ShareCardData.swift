@@ -202,6 +202,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
         case .wind: return "Wind speed"
         case .rain: return "Rain"
         case .clouds: return "Cloud cover"
+        case .humidity: return "Humidity"
         }
     }
 
