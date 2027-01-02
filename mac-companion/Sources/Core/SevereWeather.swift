@@ -150,8 +150,7 @@ enum SevereWeatherEngine {
         uses24Hours: Bool? = nil,
         now: Date? = nil
     ) -> [WeatherAdvisory] {
-        let count = min(comparison.grid.size, lookaheadHours)
-        guard count > 0 else { return [] }
+        guard comparison.grid.size > 0 else { return [] }
         let labels = TimeLabels(timeZone: timeZone, uses24Hours: uses24Hours)
         var advisories: [WeatherAdvisory] = []
 
@@ -160,12 +159,17 @@ enum SevereWeatherEngine {
             return comparison.grid.time(at: index).addingTimeInterval(secondsPerHour) <= now
         }
 
+        guard let startIdx = (0..<comparison.grid.size).first(where: { !isPastHour($0) }) else {
+            return []
+        }
+        let endIdx = min(startIdx + lookaheadHours, comparison.grid.size)
+
         // 1. Wind Gusts
         var peakGustMs = -1.0
         var peakGustIdx = -1
         var gustSupport = 0
         var gustTotal = 0
-        for i in 0..<count {
+        for i in startIdx..<endIdx {
             if isPastHour(i) { continue }
             guard let medianGust = comparison.consensus[i].windGusts?.median, medianGust.isFinite else { continue }
             if medianGust > peakGustMs {
@@ -208,7 +212,7 @@ enum SevereWeatherEngine {
         // 2. Heavy / Extreme Precipitation (hourly spike OR 6h cumulative)
         var peakHourlyRain = -1.0
         var peakHourlyIdx = -1
-        for i in 0..<count {
+        for i in startIdx..<endIdx {
             if isPastHour(i) { continue }
             if let mm = comparison.consensus[i][.rain]?.median, mm.isFinite, mm > peakHourlyRain {
                 peakHourlyRain = mm
@@ -217,8 +221,8 @@ enum SevereWeatherEngine {
         }
         var peak6hRain = -1.0
         var peak6hStart = -1
-        if count >= precipRollingWindowHours {
-            for start in 0...(count - precipRollingWindowHours) {
+        if endIdx - startIdx >= precipRollingWindowHours {
+            for start in startIdx...(endIdx - precipRollingWindowHours) {
                 if isPastHour(start) { continue }
                 var sum = 0.0
                 var hasAny = false
@@ -258,7 +262,7 @@ enum SevereWeatherEngine {
             } else {
                 var rainyIn6h = 0
                 var reportingIn6h = 0
-                let windowEnd = min(peak6hStart + precipRollingWindowHours, count)
+                let windowEnd = min(peak6hStart + precipRollingWindowHours, endIdx)
                 for id in comparison.modelIDs {
                     var modelReported = false
                     var modelRainy = false
@@ -296,7 +300,7 @@ enum SevereWeatherEngine {
         var thunderHail = false
         var thunderCount = 0
         var thunderReporting = 0
-        for i in 0..<count {
+        for i in startIdx..<endIdx {
             if isPastHour(i) { continue }
             var tCount = 0
             var hailCount = 0
@@ -343,7 +347,7 @@ enum SevereWeatherEngine {
         var iceIdx = -1
         var iceCount = 0
         var iceReporting = 0
-        for i in 0..<count {
+        for i in startIdx..<endIdx {
             if isPastHour(i) { continue }
             var fCount = 0
             var reporting = 0
@@ -385,7 +389,7 @@ enum SevereWeatherEngine {
         var maxHeatIdx = -1
         var minColdC = Double.infinity
         var minColdIdx = -1
-        for i in 0..<count {
+        for i in startIdx..<endIdx {
             if isPastHour(i) { continue }
             let c = comparison.consensus[i]
             let apparent = c.apparentTemperature.flatMap { $0.isFinite ? $0 : nil }
@@ -443,22 +447,30 @@ enum SevereWeatherEngine {
     }
 
     static func officialCoversKind(_ official: WeatherAdvisory, kind: WeatherAdvisoryKind) -> Bool {
+        if kind == .official { return false }
+        if official.kind == kind { return true }
         let text = "\(official.title) \(official.summary)".lowercased()
         switch kind {
         case .windGusts:
-            return containsWord(text, "wind") || containsWord(text, "gale") || containsWord(text, "storm")
-                || text.contains("böen") || containsWord(text, "vind") || text.contains("vindkast")
+            return containsWord(text, "wind") || containsWord(text, "winds")
+                || containsWord(text, "gale") || containsWord(text, "gales")
+                || containsWord(text, "storm") || containsWord(text, "vind")
+                || containsWord(text, "kuling") || text.contains("böen") || text.contains("vindkast")
         case .heavyRain:
-            return text.contains("rain") || text.contains("flood") || text.contains("regen") || text.contains("nedbør")
+            return containsWord(text, "rain") || containsWord(text, "rainfall") || containsWord(text, "downpour")
+                || text.contains("flood") || text.contains("regen") || text.contains("nedbør")
         case .thunderstorm:
             return text.contains("thunder") || text.contains("gewitter") || containsWord(text, "lyn") || text.contains("torden")
         case .extremeHeat:
-            return containsWord(text, "heat") || text.contains("hitze")
+            return containsWord(text, "heat") || containsWord(text, "heatwave") || text.contains("hitze")
         case .extremeCold:
-            return containsWord(text, "cold") || text.contains("freeze") || text.contains("frost") || text.contains("kälte")
+            return containsWord(text, "cold") || containsWord(text, "freeze") || containsWord(text, "freezing")
+                || containsWord(text, "frost") || text.contains("kälte")
         case .freezingRain:
-            return containsWord(text, "ice") || text.contains("freezing") || text.contains("glätte")
-                || text.contains("glattis") || text.contains("isdekke") || text.contains("isingsfare")
+            return containsWord(text, "ice") || containsWord(text, "icy") || containsWord(text, "freezing")
+                || containsWord(text, "sleet") || containsWord(text, "glaze") || containsWord(text, "is")
+                || text.contains("glätte") || text.contains("glattis")
+                || text.contains("isdekke") || text.contains("isingsfare")
                 || text.contains("underkjølt")
         case .official:
             return false

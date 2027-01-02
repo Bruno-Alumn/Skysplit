@@ -266,7 +266,8 @@ struct SyncSession: Sendable {
 
     /// - Returns: the frame to send, and the envelope whose id the answer must carry.
     func request(type: String, bundle: SyncBundle? = nil, now: Int64) throws -> (frame: String, envelope: SyncEnvelope) {
-        let envelope = SyncEnvelope(ts: now, from: deviceName, type: type, bundle: bundle)
+        let fitted = bundle?.fittedToWireFrameLimit(deviceName: deviceName, now: now)
+        let envelope = SyncEnvelope(ts: now, from: deviceName, type: type, bundle: fitted)
         return (try seal(envelope), envelope)
     }
 
@@ -307,6 +308,7 @@ struct SyncSession: Sendable {
             )
         case SyncEnvelope.exchange:
             let merged = exchange(request.bundle ?? SyncBundle(), request.from)
+                .fittedToWireFrameLimit(deviceName: deviceName, now: now)
             reply = SyncEnvelope(
                 id: SyncEnvelope.replyPrefix + request.id, ts: now, from: deviceName,
                 type: SyncEnvelope.acknowledgement, bundle: merged

@@ -382,7 +382,9 @@ final class IOSTailscaleSyncService: ObservableObject {
         let endpoint = endpointFor(peer)
         let nowMs = SyncCrypto.milliseconds()
         let bundleWithKeys = await outgoingBundleWithAccuracy(now: nowMs, withKeys: syncsAPIKeys)
+            .fittedToWireFrameLimit(deviceName: deviceName, now: nowMs)
         let bundleWithoutKeys = bundleWithKeys.withoutAPIKeys()
+            .fittedToWireFrameLimit(deviceName: deviceName, now: nowMs)
         let requestEnvelope = SyncEnvelope(
             ts: nowMs,
             from: deviceName,
@@ -626,12 +628,15 @@ final class IOSTailscaleSyncService: ObservableObject {
                 peerLabel: label
             )
             guard isEnabled else { return nil }
+            let replyTs = SyncCrypto.milliseconds()
+            let rawReplyBundle = allowKeys ? outcome.bundle : outcome.bundle.withoutAPIKeys()
+            let fittedReplyBundle = rawReplyBundle.fittedToWireFrameLimit(deviceName: deviceName, now: replyTs)
             replyEnvelope = SyncEnvelope(
                 id: SyncEnvelope.replyPrefix + request.id,
-                ts: SyncCrypto.milliseconds(),
+                ts: replyTs,
                 from: deviceName,
                 type: SyncEnvelope.acknowledgement,
-                bundle: allowKeys ? outcome.bundle : outcome.bundle.withoutAPIKeys()
+                bundle: fittedReplyBundle
             )
         default:
             return nil

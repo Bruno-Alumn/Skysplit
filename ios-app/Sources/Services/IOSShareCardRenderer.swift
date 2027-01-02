@@ -169,15 +169,25 @@ enum IOSShareCardRenderer {
         drawHairline(in: cg, y: 102, left: pad, right: width - pad, color: palette.hairline)
 
         // 3. Hero consensus readout + agreement dot & spread detail (dynamic clearance)
-        let heroFont = UIFont.monospacedDigitSystemFont(ofSize: 68, weight: .semibold)
-        let heroWidth = ceil(measureText(snapshot.heroTempText, font: heroFont).width)
+        let heroMaxWidth = floor(innerWidth * 0.50)
+        let heroFont = fittingFont(
+            for: snapshot.heroTempText,
+            maxWidth: heroMaxWidth,
+            maxSize: 68,
+            minSize: 38,
+            weight: .semibold,
+            monospacedDigits: true
+        )
+        let heroWidth = min(ceil(measureText(snapshot.heroTempText, font: heroFont).width), heroMaxWidth)
         let rightColumnMaxWidth = max(180, innerWidth - heroWidth - 20)
+        let heroY: CGFloat = 110 + (68 - heroFont.pointSize) * 0.42
 
         drawText(
             snapshot.heroTempText,
-            at: CGPoint(x: pad, y: 110),
+            at: CGPoint(x: pad, y: heroY),
             font: heroFont,
-            color: palette.ink
+            color: palette.ink,
+            maxWidth: heroMaxWidth
         )
 
         if let agreementLabel = snapshot.agreementLabel, let confidence = snapshot.confidence {

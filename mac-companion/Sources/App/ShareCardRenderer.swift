@@ -227,15 +227,24 @@ enum ShareCardRenderer {
 
         drawHairline(in: cg, y: 196, left: pad, right: width - pad, color: palette.hairline)
 
-        // Hero consensus temperature + agreement / spread readout
-        let heroFont = NSFont.monospacedDigitSystemFont(ofSize: 132, weight: .semibold)
-        let heroWidth = ceil(measureText(snapshot.heroTempText, font: heroFont).width)
+        // Hero consensus metric readout + agreement / spread readout
+        let maxHeroWidth = floor((width - pad * 2) * 0.50)
+        let heroFont = fittingFont(
+            for: snapshot.heroTempText,
+            maxWidth: maxHeroWidth,
+            sizes: [132, 114, 98, 84, 72],
+            weight: .semibold,
+            monospacedDigits: true
+        )
+        let heroWidth = min(ceil(measureText(snapshot.heroTempText, font: heroFont).width), maxHeroWidth)
         let rightColumnMaxWidth = max(260, (width - pad) - (pad + heroWidth + 32))
+        let heroY: CGFloat = 214 + (132 - heroFont.pointSize) * 0.42
         drawText(
             snapshot.heroTempText,
-            at: CGPoint(x: pad, y: 214),
+            at: CGPoint(x: pad, y: heroY),
             font: heroFont,
-            color: palette.ink
+            color: palette.ink,
+            maxWidth: maxHeroWidth
         )
 
         if let agreementLabel = snapshot.agreementLabel, let confidence = snapshot.confidence {

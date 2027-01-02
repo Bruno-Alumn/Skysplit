@@ -114,6 +114,8 @@ WMO_CODE_TO_CONDITION: Final[dict[int, str]] = {
     65: "pouring",
     66: "snowy-rainy",
     67: "snowy-rainy",
+    68: "snowy-rainy",
+    69: "snowy-rainy",
     71: "snowy",
     73: "snowy",
     75: "snowy",

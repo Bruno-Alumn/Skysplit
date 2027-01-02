@@ -918,7 +918,13 @@ enum ConsensusEngine {
     ) -> RainNowcast? {
         let lookaheadSeconds = TimeInterval(rainNowcastLookaheadHours * 3600)
 
-        if let currentRain = comparison.consensus.first?.rainAgreement,
+        let currentIndex = (0..<comparison.consensus.count).first { index in
+            let start = comparison.grid.time(at: index)
+            return now >= start && now < start.addingTimeInterval(secondsPerHour)
+        } ?? (comparison.consensus.isEmpty ? nil : 0)
+
+        if let currentIndex,
+           let currentRain = comparison.consensus[currentIndex].rainAgreement,
            currentRain.totalModels > 0,
            currentRain.rainyModels * 2 >= currentRain.totalModels {
             return nil
@@ -930,7 +936,8 @@ enum ConsensusEngine {
         var modelPeak: Double?
 
         if comparison.consensus.count > 1 {
-            for index in 1..<comparison.consensus.count {
+            let scanStart = (currentIndex ?? 0) + 1
+            for index in scanStart..<comparison.consensus.count {
                 let time = comparison.grid.time(at: index)
                 let delta = time.timeIntervalSince(now)
                 if delta <= 0 { continue }

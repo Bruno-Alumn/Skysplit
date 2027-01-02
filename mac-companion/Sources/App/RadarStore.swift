@@ -337,6 +337,7 @@ final class RadarStore: ObservableObject {
     private var playTask: Task<Void, Never>?
     private var cameraTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
+    private var timelineGeneration: UInt64 = 0
     /// Asks again for the tiles on screen that failed.
     private var missingTilesTask: Task<Void, Never>?
     private var stormTrackTask: Task<Void, Never>?
@@ -503,6 +504,8 @@ final class RadarStore: ObservableObject {
         missingTilesTask = nil
         stormTrackTask?.cancel()
         stormTrackTask = nil
+        timelineGeneration &+= 1
+        isLoadingTimeline = false
         downloads.values.forEach { $0.cancel() }
         downloads = [:]
         queue = []
@@ -535,6 +538,10 @@ final class RadarStore: ObservableObject {
         syncTimelineStaleness(now: now)
         guard isActive, !demoFailureActive, let current = timeline else { return }
         if !hasExpiredFrameError && !current.isExpired(now: now) {
+            retryTask?.cancel()
+            retryTask = nil
+            timelineGeneration &+= 1
+            isLoadingTimeline = false
             hasFailed = false
             isServerBusy = false
             isCaptivePortal = false
@@ -578,11 +585,17 @@ final class RadarStore: ObservableObject {
             scheduleLoading()
             return
         }
+        timelineGeneration &+= 1
+        let gen = timelineGeneration
         isLoadingTimeline = true
-        defer { isLoadingTimeline = false }
+        defer {
+            if timelineGeneration == gen {
+                isLoadingTimeline = false
+            }
+        }
         do {
             let fresh = try await loader.timeline()
-            guard !Task.isCancelled, isActive else { return }
+            guard !Task.isCancelled, isActive, timelineGeneration == gen else { return }
             let refreshedAt = clock()
             timelineFetchedAt = refreshedAt
             hasFailed = false
@@ -609,13 +622,15 @@ final class RadarStore: ObservableObject {
             }
             syncTimelineStaleness(now: refreshedAt)
         } catch {
-            if Task.isCancelled { return }
+            if Task.isCancelled || timelineGeneration != gen { return }
             isCaptivePortal = (error as? RadarTileError) == .captivePortal
             isServerBusy = error is ServerBusy
             hasFailed = timeline == nil
             syncTimelineStaleness(now: clock())
         }
-        scheduleLoading()
+        if timelineGeneration == gen {
+            scheduleLoading()
+        }
     }
 
     /// Triggers a debounced RainViewer manifest refresh when displayed frames expire or return HTTP 404/410.

@@ -216,11 +216,11 @@ struct SettingsSyncSheet: View {
     }
 
     private var tailscaleStatusDotColor: Color {
-        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme, contrast: contrast) }
         guard sync.isEnabled else { return IOSTheme.secondaryInk(scheme, contrast: contrast).opacity(0.55) }
         switch sync.listener {
         case .listening: return IOSTheme.color(for: .high, scheme: scheme)
-        case .failed: return IOSTheme.warning(scheme)
+        case .failed: return IOSTheme.warning(scheme, contrast: contrast)
         case .starting, .off: return IOSTheme.secondaryInk(scheme, contrast: contrast).opacity(0.55)
         }
     }
@@ -236,10 +236,10 @@ struct SettingsSyncSheet: View {
     }
 
     private var homeAssistantStatusDotColor: Color {
-        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme, contrast: contrast) }
         switch sync.homeAssistantListener {
         case .listening: return IOSTheme.color(for: .high, scheme: scheme)
-        case .failed: return IOSTheme.warning(scheme)
+        case .failed: return IOSTheme.warning(scheme, contrast: contrast)
         case .starting, .off: return IOSTheme.secondaryInk(scheme, contrast: contrast).opacity(0.55)
         }
     }
@@ -254,7 +254,7 @@ private struct LocalNetworkDeniedSection: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        let tint = IOSTheme.warning(scheme)
+        let tint = IOSTheme.warning(scheme, contrast: contrast)
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         Section {
             VStack(alignment: .leading, spacing: 12) {
@@ -368,10 +368,10 @@ private struct SettingsStatusBadge: View {
     var body: some View {
         let dotSize = min(max(scaledDotSize, 7), 11)
         let resolvedTextColor = isWarning
-            ? IOSTheme.warning(scheme)
+            ? IOSTheme.warning(scheme, contrast: contrast)
             : IOSTheme.secondaryInk(scheme, contrast: contrast)
         let increasedBorder = isWarning
-            ? IOSTheme.warning(scheme)
+            ? IOSTheme.warning(scheme, contrast: contrast)
             : IOSTheme.controlBorder(scheme, contrast: contrast)
 
         HStack(alignment: .center, spacing: dynamicTypeSize.isAccessibilitySize ? 8 : 6) {
@@ -478,6 +478,8 @@ private struct TailscaleSyncDetailView: View {
     @ScaledMetric(relativeTo: .subheadline) private var scaledIPFontSize: CGFloat = 15
 
     @State private var passphraseDraft = ""
+    @State private var isPassphraseVisible = false
+    @State private var hasCopiedPassphrase = false
     @State private var aemetKeyDraft = ""
     @State private var newPeerHost = ""
     @State private var savedConfirmation: String?
@@ -547,6 +549,8 @@ private struct TailscaleSyncDetailView: View {
                         let generateButton = Button("Generate") {
                             sync.generatePassphrase()
                             passphraseDraft = sync.passphrase
+                            isPassphraseVisible = true
+                            hasCopiedPassphrase = false
                             showSaved("Passphrase updated")
                         }
                         .font(.footnote.weight(.semibold))
@@ -555,31 +559,91 @@ private struct TailscaleSyncDetailView: View {
                         .contrastBorderedControl()
                         .frame(minHeight: 44)
 
-                        if dynamicTypeSize.isAccessibilitySize {
-                            VStack(alignment: .leading, spacing: 4) {
-                                passphraseTitle
+                        let canCopyPassphrase = !passphraseDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let copyButton = Button(hasCopiedPassphrase ? "Copied" : "Copy") {
+                            let didCommit = passphraseDraft != sync.passphrase
+                            if didCommit {
+                                sync.savePassphrase(passphraseDraft)
+                                passphraseDraft = sync.passphrase
+                            }
+                            guard !sync.passphrase.isEmpty else { return }
+                            UIPasteboard.general.string = sync.passphrase
+                            hasCopiedPassphrase = true
+                            showSaved(didCommit ? "Passphrase saved and copied" : "Passphrase copied")
+                        }
+                        .font(.footnote.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(dynamicTypeSize.isAccessibilitySize ? .regular : .small)
+                        .contrastBorderedControl()
+                        .frame(minHeight: 44)
+                        .disabled(!canCopyPassphrase)
+                        .accessibilityLabel(hasCopiedPassphrase ? "Copied sync passphrase" : "Copy sync passphrase")
+
+                        let passphraseActions = ViewThatFits(in: .horizontal) {
+                            HStack(spacing: 8) {
+                                copyButton.fixedSize(horizontal: true, vertical: false)
+                                generateButton.fixedSize(horizontal: true, vertical: false)
+                            }
+
+                            VStack(alignment: .leading, spacing: 8) {
+                                copyButton
                                 generateButton
+                            }
+                        }
+
+                        if dynamicTypeSize.isAccessibilitySize {
+                            VStack(alignment: .leading, spacing: 8) {
+                                passphraseTitle
+                                passphraseActions
                             }
                         } else {
                             ViewThatFits(in: .horizontal) {
                                 HStack(spacing: 8) {
                                     passphraseTitle.fixedSize(horizontal: true, vertical: false)
                                     Spacer(minLength: 8)
-                                    generateButton.fixedSize(horizontal: true, vertical: false)
+                                    HStack(spacing: 8) {
+                                        copyButton.fixedSize(horizontal: true, vertical: false)
+                                        generateButton.fixedSize(horizontal: true, vertical: false)
+                                    }
                                 }
 
                                 VStack(alignment: .leading, spacing: 4) {
                                     passphraseTitle
-                                    generateButton
+                                    passphraseActions
                                 }
                             }
                         }
-                        SecureField("Optional passphrase", text: $passphraseDraft)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .submitLabel(.done)
-                            .onSubmit { commitPassphrase() }
-                            .modifier(SettingsInputFrame())
+                        HStack(spacing: 6) {
+                            if isPassphraseVisible {
+                                TextField("Optional passphrase", text: $passphraseDraft)
+                                    .font(.system(.body, design: .monospaced))
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.done)
+                                    .onSubmit { commitPassphrase() }
+                            } else {
+                                SecureField("Optional passphrase", text: $passphraseDraft)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .submitLabel(.done)
+                                    .onSubmit { commitPassphrase() }
+                            }
+                            Button {
+                                isPassphraseVisible.toggle()
+                            } label: {
+                                Image(systemName: isPassphraseVisible ? "eye.slash" : "eye")
+                                    .font(.subheadline)
+                                    .foregroundStyle(secondaryInk)
+                                    .frame(minWidth: 44, minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(isPassphraseVisible ? "Hide passphrase" : "Show passphrase")
+                        }
+                        .modifier(SettingsInputFrame())
+                        .onChange(of: passphraseDraft) { _, _ in
+                            hasCopiedPassphrase = false
+                        }
                     }
                     .padding(.vertical, 2)
                     .id("encryption")
@@ -889,7 +953,7 @@ private struct TailscaleSyncDetailView: View {
     private var listenerDotColor: Color {
         switch sync.listener {
         case .listening: return IOSTheme.color(for: .high, scheme: scheme)
-        case .failed: return IOSTheme.warning(scheme)
+        case .failed: return IOSTheme.warning(scheme, contrast: contrast)
         case .off, .starting: return .secondary.opacity(0.45)
         }
     }
@@ -1041,7 +1105,7 @@ private struct HomeAssistantDetailView: View {
     private var listenerDotColor: Color {
         switch sync.homeAssistantListener {
         case .listening: return IOSTheme.color(for: .high, scheme: scheme)
-        case .failed: return IOSTheme.warning(scheme)
+        case .failed: return IOSTheme.warning(scheme, contrast: contrast)
         case .off, .starting: return .secondary.opacity(0.45)
         }
     }
@@ -1057,7 +1121,7 @@ private struct HomeAssistantDetailView: View {
     }
 
     private var meshDotColor: Color {
-        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme) }
+        if sync.isLocalNetworkDenied { return IOSTheme.warning(scheme, contrast: contrast) }
         return sync.isEnabled ? IOSTheme.color(for: .high, scheme: scheme) : .secondary.opacity(0.45)
     }
 

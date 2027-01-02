@@ -759,11 +759,14 @@ final class IOSRadarStore: ObservableObject {
         syncTimelineStaleness(now: now)
         guard isActive, !isPaused, let current = timeline else { return }
         if !hasExpiredFrameError && !current.isExpired(now: now) {
-            hasFailed = false
-            isServerBusy = false
+            timelineTask?.cancel()
+            timelineTask = nil
             timelineRefreshTask?.cancel()
             timelineRefreshTask = nil
-            if timelineTask == nil, let timelineFetchedAt {
+            isLoading = false
+            hasFailed = false
+            isServerBusy = false
+            if let timelineFetchedAt {
                 let age = max(0, now.timeIntervalSince(timelineFetchedAt))
                 scheduleTimelineRefresh(after: max(0, timelineFreshFor - age), force: false)
             }
@@ -855,11 +858,18 @@ final class IOSRadarStore: ObservableObject {
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isLoading = false
-                self.syncTimelineStaleness(now: self.clock())
+                let now = self.clock()
+                self.syncTimelineStaleness(now: now)
+                let stillNeedsForce = force && (
+                    self.timeline == nil
+                        || self.hasExpiredFrameError
+                        || self.isTimelineStale
+                        || (self.timeline?.isExpired(now: now) ?? true)
+                )
                 self.isServerBusy = error is ServerBusy
-                self.hasFailed = self.timeline == nil || force
+                self.hasFailed = self.timeline == nil || stillNeedsForce
                 let delay = self.hasFailed ? self.tileRetryDelay : self.timelineFreshFor
-                self.scheduleTimelineRefresh(after: Self.listRetryWait(after: error, delay: delay), force: force)
+                self.scheduleTimelineRefresh(after: Self.listRetryWait(after: error, delay: delay), force: stillNeedsForce)
             }
             self.timelineTask = nil
         }

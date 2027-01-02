@@ -81,6 +81,10 @@ struct AirQualityPoint: Codable, Equatable, Sendable {
         usAQI.flatMap { $0 >= 0 ? $0 : nil }
     }
 
+    var hasBothAQIScales: Bool {
+        validEuropeanAQI != nil && validUSAQI != nil
+    }
+
     func aqiValue(for scale: AQIScale) -> Int? {
         switch scale {
         case .european: return validEuropeanAQI ?? validUSAQI

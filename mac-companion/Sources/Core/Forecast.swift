@@ -95,7 +95,19 @@ struct HourlySample: Equatable, Sendable {
     }
 
     var isEmpty: Bool {
-        Metric.allCases.allSatisfy { self[$0] == nil }
+        temperature == nil
+            && apparentTemperature == nil
+            && dewPoint == nil
+            && humidity == nil
+            && surfacePressure == nil
+            && uvIndex == nil
+            && windSpeed == nil
+            && windGusts == nil
+            && windDirection == nil
+            && precipitation == nil
+            && precipitationProbability == nil
+            && cloudCover == nil
+            && weatherCode == nil
     }
 
     /// Precipitation is added up, and the strongest gusts and the highest probability of the block are kept.

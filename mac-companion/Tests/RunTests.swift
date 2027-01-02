@@ -5689,7 +5689,7 @@ enum RunTests {
                 updatedAt: noon
             )
             expect(windCard.subtitle.contains("Wind speed · mph · Tomorrow"))
-            expectEqual(windCard.heroTempText, "61°")
+            expectEqual(windCard.heroTempText, "12 mph")
             expect(windCard.gustsMedian[0] != nil)
             expect((windCard.gustsMedian[0] ?? 0) > (windCard.envelopeMedian[0] ?? 0))
             expectEqual(ShareCardSnapshot.fileName(for: "  Zürich / Altstadt  "), "skysplit-zurich-altstadt-forecast.png")
@@ -8137,7 +8137,7 @@ enum RunTests {
             expectEqual(singleSnap.hourCount, 1)
             expectEqual(singleSnap.envelopeCount, [1])
             expectEqual(singleSnap.axisTicks.count, 1)
-            expectEqual(singleSnap.spreadDetailText, nil)
+            expectEqual(singleSnap.spreadDetailText, "Single model")
 
             // RadarMap NaN / extreme safety (must never trap on NaN->Int!)
             expect(WindStream(direction: .nan, speed: 20).isCalm)
@@ -8912,7 +8912,7 @@ enum RunTests {
                 formatter: metricFmt,
                 timeLabels: TimeLabels(timeZone: utc, uses24Hours: true)
             )
-            expectEqual(card.spreadDetailText, nil)
+            expectEqual(card.spreadDetailText, "Single model")
             expect(card.footerText.contains("1/1 model sees rain (12 h)"))
             expect(!card.footerText.contains("1/1 models"))
 
@@ -13125,6 +13125,114 @@ enum RunTests {
                 fetchedAt: base
             )
             expect(drySingle.detailText(timeZone: utc, uses24Hours: true, formatter: metricFmt, now: base) == nil)
+        }
+
+        test("v2.16.13: HourlySample.isEmpty preserves auxiliary-only samples during alignment") {
+            let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+            let auxOnly = ForecastPoint(
+                time: t0,
+                temperature: nil,
+                apparentTemperature: 14.0,
+                dewPoint: 8.0,
+                humidity: nil,
+                surfacePressure: 1014.5,
+                uvIndex: 4.0,
+                windSpeed: nil,
+                windGusts: 12.0,
+                windDirection: 180,
+                precipitation: nil,
+                precipitationProbability: 30,
+                cloudCover: nil,
+                weatherCode: 68
+            )
+            let forecast = ModelForecast(modelID: WeatherModel.ecmwf.id, fetchedAt: t0, points: [auxOnly])
+            let aligned = ForecastAligner.align(forecast, to: TimeGrid(start: t0, size: 1))
+            expect(aligned[0] != nil, "auxiliary-only sample must not be dropped")
+            expectEqual(aligned[0]?.surfacePressure, 1014.5)
+            expectEqual(aligned[0]?.uvIndex, 4.0)
+            expectEqual(aligned[0]?.weatherCode, 68)
+            expectEqual(HourlySample().isEmpty, true)
+        }
+
+        test("v2.16.13: SevereWeather stale-grid lookahead, word-safe dedup, rainNowcast current hour & WMO 68/69") {
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 68, isDay: true), "snowy-rainy")
+            expectEqual(HomeAssistantAPI.condition(forWMOCode: 69, isDay: false), "snowy-rainy")
+
+            // Word-safe officialCoversKind: Thunderstorm Warning must NOT suppress wind gusts; drainage must NOT suppress rain
+            let thunderWarn = WeatherAdvisory(
+                id: "off:1", kind: .thunderstorm, severity: .severe,
+                title: "Severe Thunderstorm Warning", summary: "Lightning and small hail",
+                description: nil, source: "NWS", onset: nil, expires: nil, peakHourIndex: nil, isOfficial: true
+            )
+            expect(!SevereWeatherEngine.officialCoversKind(thunderWarn, kind: .windGusts), "Thunderstorm warning must not suppress wind gusts")
+            let drainageWarn = WeatherAdvisory(
+                id: "off:2", kind: .official, severity: .moderate,
+                title: "Urban Drainage Advisory", summary: "Terrain runoff expected",
+                description: nil, source: "NWS", onset: nil, expires: nil, peakHourIndex: nil, isOfficial: true
+            )
+            expect(!SevereWeatherEngine.officialCoversKind(drainageWarn, kind: .heavyRain), "drainage/terrain must not match rain")
+
+            // Stale grid: grid starts 4 hours before `now`, gust peak is at index 26 (22h ahead of `now`)
+            let gridStart = Date(timeIntervalSince1970: 1_750_000_000)
+            let now = gridStart.addingTimeInterval(4 * 3600 + 600)
+            let grid = TimeGrid(start: gridStart, size: 30)
+            var samples: [HourlySample?] = Array(repeating: HourlySample(temperature: 15, windSpeed: 3, windGusts: 5, precipitation: 0, cloudCover: 20), count: 30)
+            samples[26] = HourlySample(temperature: 15, windSpeed: 18, windGusts: 28, precipitation: 0, cloudCover: 20)
+            let comp = Comparison(grid: grid, modelIDs: [WeatherModel.ecmwf.id], samples: [WeatherModel.ecmwf.id: samples])
+            let advisories = SevereWeatherEngine.detectConsensusAdvisories(in: comp, now: now)
+            expect(advisories.contains { $0.kind == .windGusts && $0.peakHourIndex == 26 }, "stale-grid lookahead must cover 24h from current hour")
+
+            // rainApproachingNowcast on stale grid checks hour containing `now` (index 4), not index 0
+            var rainSamples: [HourlySample?] = Array(repeating: HourlySample(temperature: 15, windSpeed: 3, precipitation: 0, cloudCover: 20), count: 10)
+            rainSamples[0] = HourlySample(temperature: 15, windSpeed: 3, precipitation: 5.0, cloudCover: 80) // 4h ago
+            rainSamples[5] = HourlySample(temperature: 15, windSpeed: 3, precipitation: 3.0, cloudCover: 80) // 50m from now
+            let rainComp = Comparison(grid: TimeGrid(start: gridStart, size: 10), modelIDs: [WeatherModel.ecmwf.id], samples: [WeatherModel.ecmwf.id: rainSamples])
+            let nowcast = ConsensusEngine.rainApproachingNowcast(in: rainComp, now: now)
+            expect(nowcast != nil, "stale-grid rain 4h ago must not suppress rain approaching in 50m")
+        }
+
+        test("v2.16.13: SyncSession.request and answer trim oversized accuracy bundles to 512 KB wire limit") {
+            let nowMs: Int64 = 1_750_000_000_000
+            let key = "test-passphrase-trim"
+            let sender = try SyncSession(passphrase: key, deviceName: "iPhone")
+            var receiver = try SyncSession(passphrase: key, deviceName: "Mac")
+
+            // Construct an oversized accuracy payload > 512 KB
+            var cities: [SyncAccuracyCity] = []
+            for c in 0..<20 {
+                var buckets: [AccuracyBucket] = []
+                for day in 0..<180 {
+                    buckets.append(AccuracyBucket(
+                        modelID: "ecmwf_ifs025",
+                        day: 20_500 + day,
+                        leadHours: 6,
+                        sampleCount: 12,
+                        temperatureCount: 12,
+                        temperatureErrorSum: 14.4,
+                        windCount: 12,
+                        windErrorSum: 8.4,
+                        rainCount: 12,
+                        rainHits: 2,
+                        relativeCount: 12,
+                        relativeScoreSum: 9.6,
+                        verifiedHoursMask: 0xFFF
+                    ))
+                }
+                cities.append(SyncAccuracyCity(
+                    coordKey: String(format: "%.2f,%.2f", 40.0 + Double(c) * 0.5, -3.0),
+                    cityName: "City \(c)",
+                    buckets: buckets,
+                    pending: []
+                ))
+            }
+            let hugeBundle = SyncBundle(accuracy: SyncAccuracy(updatedAt: nowMs, cities: cities))
+            let req = try sender.request(type: SyncEnvelope.exchange, bundle: hugeBundle, now: nowMs)
+            expect(req.frame.utf8.count <= SyncCrypto.maxFrameBytes, "request frame must fit within wire limit")
+            let replyFrame = receiver.answer(req.frame, now: nowMs) { _, _ in hugeBundle }
+            expect(replyFrame != nil, "answer must succeed even with oversized merged bundle")
+            if let replyFrame {
+                expect(replyFrame.utf8.count <= SyncCrypto.maxFrameBytes, "answer frame must fit within wire limit")
+            }
         }
     }
 }

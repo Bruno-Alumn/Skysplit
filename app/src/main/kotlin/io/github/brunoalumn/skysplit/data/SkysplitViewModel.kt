@@ -257,6 +257,9 @@ internal class CityScopedMemoryCache {
     private var warningsFetchedAtMillis: Long? = null
     @Volatile
     private var refreshedAtMillis: Long? = null
+    private val version = AtomicLong(0L)
+
+    fun snapshotVersion(): Long = version.get()
 
     fun clearForCitySwitch(nextCityId: String?) {
         boundCityId = nextCityId
@@ -265,6 +268,7 @@ internal class CityScopedMemoryCache {
         accuracyHistory = AccuracyHistoryFile(cityId = nextCityId.orEmpty())
         warningsFetchedAtMillis = null
         refreshedAtMillis = null
+        version.incrementAndGet()
     }
 
     fun setCitySnapshot(
@@ -281,6 +285,7 @@ internal class CityScopedMemoryCache {
         accuracyHistory = history
         warningsFetchedAtMillis = warningsFetchedAt
         refreshedAtMillis = refreshedAt
+        version.incrementAndGet()
     }
 
     fun updateForecasts(
@@ -294,6 +299,7 @@ internal class CityScopedMemoryCache {
         forecasts = forecastsByModel
         failures = failureReasons
         refreshedAtMillis = refreshedAt
+        version.incrementAndGet()
     }
 
     fun updateFailureReasons(cityId: String, failureReasons: Map<WeatherModel, String>) {
@@ -305,6 +311,7 @@ internal class CityScopedMemoryCache {
         if (boundCityId != null && boundCityId != cityId) return
         boundCityId = cityId
         accuracyHistory = history
+        version.incrementAndGet()
     }
 
     fun updateWarningsFetchedAt(cityId: String, fetchedAtMillis: Long?) {
@@ -919,6 +926,8 @@ class SkysplitViewModel(
     private var officialWarningsJob: Job? = null
     private var citySearchJob: Job? = null
     private var radarRefreshJob: Job? = null
+    private var radarRefreshGeneration: Long = 0L
+    private var radarRefreshStartedWhileExpired: Boolean = false
     private var accuracyVerifyJob: Job? = null
     private var tileVersionBumpJob: Job? = null
     private var locationJob: Job? = null
@@ -2421,13 +2430,32 @@ class SkysplitViewModel(
 
     override fun syncRadarFreshness() {
         val now = System.currentTimeMillis()
+        val currentRadar = _uiState.value.radarState
+        val framesFresh = currentRadar.frames.isNotEmpty() && !RadarMath.isManifestExpired(currentRadar.frames, now)
+        val cancelledStaleExpiredRefresh =
+            framesFresh && radarRefreshStartedWhileExpired && radarRefreshJob?.isActive == true
+        if (cancelledStaleExpiredRefresh) {
+            radarRefreshGeneration += 1L
+            radarRefreshStartedWhileExpired = false
+            radarRefreshJob?.cancel()
+            radarRefreshJob = null
+        }
         _uiState.update { state ->
-            val synced = RadarListState.syncFreshness(state.radarState, now)
+            var synced = RadarListState.syncFreshness(state.radarState, now)
+            if (cancelledStaleExpiredRefresh && synced.isLoading) {
+                synced = synced.copy(isLoading = false)
+            }
             if (synced === state.radarState) state else state.copy(radarState = synced)
         }
     }
 
     private fun loadRadarList(isQuiet: Boolean) {
+        val gen = ++radarRefreshGeneration
+        val currentRadar = _uiState.value.radarState
+        val startNow = System.currentTimeMillis()
+        radarRefreshStartedWhileExpired = !isQuiet &&
+            currentRadar.frames.isNotEmpty() &&
+            RadarMath.isManifestExpired(currentRadar.frames, startNow)
         radarRefreshJob = viewModelScope.launch {
             val wifiPreload = RadarPreloadPolicy.isUnmeteredWifi(appContext)
             _uiState.update {
@@ -2438,6 +2466,7 @@ class SkysplitViewModel(
             }
             try {
                 val manifest = forecastClient.fetchRadarManifest()
+                if (radarRefreshGeneration != gen) return@launch
                 val normalizedFrames = RadarMath.normalizeFrames(manifest.frames)
                 if (normalizedFrames.isEmpty()) throw NoRadarImagesException()
                 radarManifestFetchedAtMillis = System.currentTimeMillis()
@@ -2478,6 +2507,7 @@ class SkysplitViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
+                if (radarRefreshGeneration != gen) return@launch
                 _uiState.update { state ->
                     state.copy(
                         radarState = RadarListState.failed(state.radarState, e, isQuiet, System.currentTimeMillis()),
@@ -3597,6 +3627,7 @@ class SkysplitViewModel(
         val refreshedAt = cityMemory.refreshedAtFor(city.id)
         val settings = state.settings
         val expectedGen = citySwitchGuard.currentGeneration()
+        val expectedMemoryVersion = cityMemory.snapshotVersion()
         recomputeJob?.cancel()
         recomputeJob = viewModelScope.launch {
             val nowMillis = System.currentTimeMillis()
@@ -3619,6 +3650,9 @@ class SkysplitViewModel(
                 comp to computedGlance
             }
             if (!isCurrentCityGeneration(expectedGen, city.id)) return@launch
+            if (cityMemory.snapshotVersion() != expectedMemoryVersion || _uiState.value.settings != settings) {
+                return@launch
+            }
             _uiState.update { current ->
                 val nextGlances = if (glance != null) {
                     CityStateReducer.filterGlancesForRetainedCities(

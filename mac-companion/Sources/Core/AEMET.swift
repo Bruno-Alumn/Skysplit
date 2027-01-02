@@ -962,10 +962,13 @@ actor AEMETMunicipalityCache {
         maestroList = (items, now)
     }
 
+    private static let maxRateLimitCooldown: TimeInterval = 600.0
+
     /// True while AEMET HTTP 429 cooldown backoff is active.
     func isRateLimited(now: Date = Date()) -> Bool {
         guard let until = rateLimitUntil else { return false }
-        if now < until { return true }
+        let remaining = until.timeIntervalSince(now)
+        if remaining > 0 && remaining <= Self.maxRateLimitCooldown { return true }
         rateLimitUntil = nil
         return false
     }
@@ -973,10 +976,13 @@ actor AEMETMunicipalityCache {
     /// Records an HTTP 429 rate-limit response using `Retry-After` if present, otherwise exponential backoff (60s -> 120s -> 240s -> 600s max).
     func recordRateLimit(retryAfter: TimeInterval?, now: Date = Date()) {
         consecutiveRateLimits = min(consecutiveRateLimits + 1, 6)
-        let backoff = retryAfter ?? min(60.0 * pow(2.0, Double(consecutiveRateLimits - 1)), 600.0)
-        let nextUntil = now.addingTimeInterval(min(max(backoff, 15.0), 600.0))
-        if let existing = rateLimitUntil, existing > nextUntil {
-            return
+        let backoff = retryAfter ?? min(60.0 * pow(2.0, Double(consecutiveRateLimits - 1)), Self.maxRateLimitCooldown)
+        let nextUntil = now.addingTimeInterval(min(max(backoff, 15.0), Self.maxRateLimitCooldown))
+        if let existing = rateLimitUntil {
+            let existingRemaining = existing.timeIntervalSince(now)
+            if existingRemaining <= Self.maxRateLimitCooldown && existing > nextUntil {
+                return
+            }
         }
         rateLimitUntil = nextUntil
     }

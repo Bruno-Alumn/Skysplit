@@ -83,7 +83,7 @@ class AemetClient(
                 error = "Needs AEMET API key",
             )
         }
-        if (nowMillis < rateLimitedUntilMillis.get()) {
+        if (isRateLimited(nowMillis)) {
             return@withContext ModelForecast(
                 model = WeatherModel.AEMET,
                 fetchedAtMillis = nowMillis,
@@ -235,8 +235,7 @@ class AemetClient(
         appStore?.readAemetMunicipalityId(cacheKey, nowMillis)?.let { return it }
 
         // Throttle repeated lookups for coordinates that recently resolved to no municipality.
-        val negativeUntil = negativeLookupCache[cacheKey]
-        if (negativeUntil != null && nowMillis < negativeUntil) {
+        if (isNegativelyCached(cacheKey, nowMillis)) {
             return null
         }
 
@@ -288,10 +287,10 @@ class AemetClient(
         appStore?.readAemetMaestroCache(nowMillis)?.let { return it }
         return maestroMutex.withLock {
             appStore?.readAemetMaestroCache(nowMillis)?.let { return@withLock it }
-            if (nowMillis < maestroFailureUntilMillis.get()) {
+            if (isMaestroCooldownActive(nowMillis)) {
                 return@withLock emptyList()
             }
-            if (nowMillis < rateLimitedUntilMillis.get()) {
+            if (isRateLimited(nowMillis)) {
                 throw HttpStatusException(429, "HTTP 429")
             }
             try {
@@ -351,6 +350,34 @@ class AemetClient(
         }
     }
 
+    private fun isRateLimited(nowMillis: Long): Boolean {
+        val until = rateLimitedUntilMillis.get()
+        val remaining = until - nowMillis
+        if (remaining in 1L..MAX_RATE_LIMIT_COOLDOWN_MILLIS) return true
+        if (until != 0L) {
+            rateLimitedUntilMillis.compareAndSet(until, 0L)
+        }
+        return false
+    }
+
+    private fun isMaestroCooldownActive(nowMillis: Long): Boolean {
+        val until = maestroFailureUntilMillis.get()
+        val remaining = until - nowMillis
+        if (remaining in 1L..MAESTRO_FAILURE_COOLDOWN_MILLIS) return true
+        if (until != 0L) {
+            maestroFailureUntilMillis.compareAndSet(until, 0L)
+        }
+        return false
+    }
+
+    private fun isNegativelyCached(cacheKey: String, nowMillis: Long): Boolean {
+        val until = negativeLookupCache[cacheKey] ?: return false
+        val remaining = until - nowMillis
+        if (remaining in 1L..NEGATIVE_LOOKUP_COOLDOWN_MILLIS) return true
+        negativeLookupCache.remove(cacheKey, until)
+        return false
+    }
+
     private fun recordRateLimit(retryAfterHeader: String?, nowMillis: Long) {
         val clamped = RetryAfterParser.resolveCooldownMillis(
             header = retryAfterHeader,
@@ -362,7 +389,8 @@ class AemetClient(
         val until = nowMillis + clamped
         while (true) {
             val prev = rateLimitedUntilMillis.get()
-            if (until <= prev) break
+            val prevRemaining = prev - nowMillis
+            if (prevRemaining in 1L..MAX_RATE_LIMIT_COOLDOWN_MILLIS && until <= prev) break
             if (rateLimitedUntilMillis.compareAndSet(prev, until)) break
         }
     }
@@ -371,7 +399,8 @@ class AemetClient(
         if (negativeLookupCache.size >= MAX_NEGATIVE_CACHE_ENTRIES) {
             val iter = negativeLookupCache.entries.iterator()
             while (iter.hasNext()) {
-                if (nowMillis >= iter.next().value) iter.remove()
+                val remaining = iter.next().value - nowMillis
+                if (remaining <= 0L || remaining > NEGATIVE_LOOKUP_COOLDOWN_MILLIS) iter.remove()
             }
             if (negativeLookupCache.size >= MAX_NEGATIVE_CACHE_ENTRIES) {
                 negativeLookupCache.clear()

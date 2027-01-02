@@ -277,7 +277,13 @@ struct AtmosphereSolarView: View {
                             .lineLimit(1)
                         let pressureAction = Group {
                             if hasPressureHistory {
-                                HStack(spacing: 2) {
+                                HStack(spacing: 3) {
+                                    if pressureHistory?.hasRapidDrop == true {
+                                        Circle()
+                                            .fill(IOSTheme.warning(scheme, contrast: contrast))
+                                            .frame(width: 6, height: 6)
+                                            .accessibilityHidden(true)
+                                    }
                                     Text(showPressureChart ? "Hide" : "48\u{00A0}h")
                                         .font(.caption2.weight(.semibold))
                                         .monospacedDigit()
@@ -554,6 +560,32 @@ struct AtmosphereSolarView: View {
                 }
                 flushRun()
 
+                // Rapid pressure drop (storm front) markers
+                if !history.frontMarkers.isEmpty {
+                    let frontColor = IOSTheme.warning(scheme, contrast: contrast)
+                    for marker in history.frontMarkers {
+                        guard let markerPt = validPoints.first(where: { $0.hourIndex == marker.hourIndex }) else { continue }
+                        let mx = x(forHour: marker.hourIndex)
+                        let my = min(max(y(markerPt.medianHpa), 6), size.height - 6)
+                        var frontLine = Path()
+                        frontLine.move(to: CGPoint(x: mx, y: padY))
+                        frontLine.addLine(to: CGPoint(x: mx, y: size.height - padY))
+                        context.stroke(
+                            frontLine,
+                            with: .color(frontColor.opacity(contrast == .increased ? 0.90 : 0.65)),
+                            style: StrokeStyle(lineWidth: 1.1, dash: [2.5, 2.5])
+                        )
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: mx - 4.25, y: my - 4.25, width: 8.5, height: 8.5)),
+                            with: .color(IOSTheme.canvasHalo(scheme))
+                        )
+                        context.fill(
+                            Path(ellipseIn: CGRect(x: mx - 2.75, y: my - 2.75, width: 5.5, height: 5.5)),
+                            with: .color(frontColor)
+                        )
+                    }
+                }
+
                 // Active / scrubbed hour vertical hairline + haloed white active marker dot
                 if isInspecting, let pt = activePoint {
                     let ax = x(forHour: pt.hourIndex)
@@ -672,6 +704,29 @@ struct AtmosphereSolarView: View {
                     break
                 }
             }
+
+            let startTick = store.selectedDayIndex == nil
+                ? "Now"
+                : (validPoints.first.map { store.timeLabels.hour($0.time) } ?? "Start")
+            let endTick = store.selectedDayIndex == nil
+                ? "+48\u{00A0}h"
+                : (validPoints.last.map { store.timeLabels.hour($0.time) } ?? "End")
+            let rangeText = "\(store.formatter.pressure(safeMin))–\(store.formatter.pressure(safeMax))".nonBreakingWeatherUnits
+            HStack(spacing: 8) {
+                Text(startTick)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 4)
+                Text(rangeText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                Text(endTick)
+                    .fixedSize(horizontal: true, vertical: false)
+            }
+            .font(.caption2)
+            .monospacedDigit()
+            .foregroundStyle(secondaryInk)
+            .accessibilityHidden(true)
         }
         .padding(12)
         .background(
@@ -1310,7 +1365,24 @@ struct AtmosphereSolarView: View {
             .textCase(.uppercase)
             .tracking(0.5)
             .accessibilityAddTraits(.isHeader)
-        let scaleToggle = IOSSegmentedBar(items: AQIScale.allCases, selection: $store.aqiScale, compact: true) { $0.shortLabel }
+        let scaleToggle = Group {
+            if point.hasBothAQIScales {
+                IOSSegmentedBar(items: AQIScale.allCases, selection: $store.aqiScale, compact: true) { $0.shortLabel }
+            } else if aqi != nil {
+                Text(scale.shortLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(secondaryInk)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(IOSTheme.subtleFill(scheme, contrast: contrast)))
+                    .overlay(
+                        Capsule().strokeBorder(
+                            contrast == .increased ? IOSTheme.controlBorder(scheme, contrast: contrast) : Color.clear,
+                            lineWidth: 0.75
+                        )
+                    )
+            }
+        }
 
         let aqiBadge = Group {
             if let aqi {

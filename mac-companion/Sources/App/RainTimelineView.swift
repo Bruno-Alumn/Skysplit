@@ -366,6 +366,7 @@ private struct PrecipitationTotalsBar: View {
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
 
+    @Environment(\.layoutDirection) private var layoutDirection
     private var isIncreasedContrast: Bool { contrast == .increased }
     private var mutedInk: Color { isIncreasedContrast ? Color.primary.opacity(0.80) : Color.secondary }
 
@@ -420,16 +421,20 @@ private struct PrecipitationTotalsBar: View {
                     let rainW = usable * CGFloat(safeRain)
                     let snowW = usable * CGFloat(safeSnow)
 
+                    let isRTL = layoutDirection == .rightToLeft
                     context.clip(to: Path(roundedRect: fullRect, cornerRadius: size.height / 2))
 
                     if rainW > 0.5 {
+                        let rainX = isRTL ? size.width - rainW : 0
                         context.fill(
-                            Path(CGRect(x: 0, y: 0, width: rainW, height: size.height)),
+                            Path(CGRect(x: rainX, y: 0, width: rainW, height: size.height)),
                             with: .color(Theme.rain(scheme))
                         )
                     }
                     if snowW > 0.5 {
-                        let snowX = rainW > 0.5 ? rainW + gap : 0
+                        let snowX: CGFloat = isRTL
+                            ? max(size.width - (rainW > 0.5 ? rainW + gap : 0) - snowW, 0)
+                            : (rainW > 0.5 ? rainW + gap : 0)
                         let snowRect = CGRect(x: snowX, y: 0, width: snowW, height: size.height)
                         context.fill(Path(snowRect), with: .color(snowColor))
                         var hatch = Path()

@@ -675,4 +675,10 @@ class HomeAssistantApiServerTest {
         assertEquals(null, aqObj["pm10"])
         assertFalse("-0.0" in resp.bodyJson)
     }
+
+    @Test
+    fun `WMO 68 and 69 sleet codes map to snowy-rainy`() {
+        assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(68, isDay = true))
+        assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(69, isDay = false))
+    }
 }

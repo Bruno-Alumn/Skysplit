@@ -139,17 +139,37 @@ struct ShareCardSnapshot: Equatable, Sendable {
         let scale = ChartScale(values: allValues, metric: metric, minSpan: rainMinSpan)
 
         let nowConsensus = comparison.consensus.first
-        let heroTempValue = summary?.temperature?.median ?? nowConsensus?[.temperature]?.median
-        let heroTempText = heroTempValue.map { formatter.temperature($0) } ?? "--°"
+        let activeEnvelope = metric == .temperature
+            ? (summary?.temperature ?? nowConsensus?[.temperature])
+            : (nowConsensus?[metric] ?? summary?.temperature ?? nowConsensus?[.temperature])
+        let activeSpreadMetric: Metric = (metric == .temperature || nowConsensus?[metric] != nil)
+            ? metric
+            : .temperature
+
+        let heroTempText: String = {
+            if metric == .temperature {
+                let value = summary?.temperature?.median ?? nowConsensus?[.temperature]?.median
+                return value.map { formatter.temperature($0) } ?? "--°"
+            }
+            if let value = nowConsensus?[metric]?.median, value.isFinite {
+                return formatter.detailed(value, metric: metric)
+            }
+            let fallback = summary?.temperature?.median ?? nowConsensus?[.temperature]?.median
+            return fallback.map { formatter.temperature($0) } ?? "--°"
+        }()
 
         let confidence = summary?.confidence ?? nowConsensus?.confidence
         let agreementLabel = confidence.map { "\($0.label) agreement" }
-        let tempEnv = summary?.temperature ?? nowConsensus?[.temperature]
-        let spreadDetailText: String? = tempEnv.flatMap { env in
-            guard env.count >= 2 else { return nil }
-            let prefix = comparison.isAccuracyWeighted ? "Weighted · " : ""
-            return "\(prefix)\(formatter.halfSpread(env)) across \(UnitFormatter.plural(env.count, "model"))"
-        }
+        let spreadDetailText: String? = {
+            if let env = activeEnvelope, env.count >= 2, env.spread.isFinite {
+                let prefix = comparison.isAccuracyWeighted ? "Weighted · " : ""
+                return "\(prefix)\(formatter.halfSpread(env, metric: activeSpreadMetric)) across \(UnitFormatter.plural(env.count, "model"))"
+            }
+            if models.count == 1 {
+                return "Single model"
+            }
+            return nil
+        }()
 
         let windowLabel = selectedDayTitle ?? "Next \(hourCount) h"
         let updatedLabel = updatedAt.map { timeLabels.dayTime($0) } ?? timeLabels.dayTime(comparison.grid.start)

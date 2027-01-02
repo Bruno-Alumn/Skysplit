@@ -448,4 +448,27 @@ class SevereWeatherTest {
         assertFalse(key.contains('\r'))
         assertFalse(key.contains('\t'))
     }
+
+    @Test
+    fun `official thunderstorm warning does not suppress consensus wind gusts`() {
+        val thunderWarn = WeatherAdvisory(
+            id = "nws:thunder",
+            kind = WeatherAdvisoryKind.THUNDERSTORM,
+            severity = WeatherAdvisorySeverity.SEVERE,
+            title = "Severe Thunderstorm Warning",
+            summary = "Frequent lightning and hail",
+            source = "NWS",
+            isOfficial = true,
+        )
+        assertFalse(SevereWeatherEngine.officialCoversKind(thunderWarn, WeatherAdvisoryKind.WIND_GUSTS))
+        assertTrue(SevereWeatherEngine.officialCoversKind(thunderWarn, WeatherAdvisoryKind.THUNDERSTORM))
+
+        val stormWarn = thunderWarn.copy(
+            id = "nws:storm",
+            kind = WeatherAdvisoryKind.OFFICIAL,
+            title = "Coastal Storm Warning",
+            summary = "Damaging gusts along the coast",
+        )
+        assertTrue(SevereWeatherEngine.officialCoversKind(stormWarn, WeatherAdvisoryKind.WIND_GUSTS))
+    }
 }

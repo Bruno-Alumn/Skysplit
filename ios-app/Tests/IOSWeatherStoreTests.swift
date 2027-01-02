@@ -32,6 +32,7 @@ private final class FlakyTileServer: URLProtocol {
     nonisolated(unsafe) private static var hasRain = false
     nonisolated(unsafe) private static var isBusy = false
     nonisolated(unsafe) private static var rainStatus: Int? = nil
+    nonisolated(unsafe) private static var hangList = false
     nonisolated(unsafe) private static var requests = 0
 
     static var requestCount: Int { lock.withLock { requests } }
@@ -50,8 +51,11 @@ private final class FlakyTileServer: URLProtocol {
         return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
     }
 
-    static func reset(hasRain: Bool, isBusy: Bool = false, rainStatus: Int? = nil) {
-        lock.withLock { (asked, requests, Self.hasRain, Self.isBusy, Self.rainStatus) = ([], 0, hasRain, isBusy, rainStatus) }
+    static func reset(hasRain: Bool, isBusy: Bool = false, rainStatus: Int? = nil, hangList: Bool = false) {
+        lock.withLock {
+            (asked, requests, Self.hasRain, Self.isBusy, Self.rainStatus, Self.hangList) =
+                ([], 0, hasRain, isBusy, rainStatus, hangList)
+        }
         setNewest(nil)
     }
 
@@ -60,11 +64,14 @@ private final class FlakyTileServer: URLProtocol {
     override func stopLoading() {}
     override func startLoading() {
         let address = request.url!.absoluteString
-        let (isFirst, hasRain, isBusy, rainStatus) = Self.lock.withLock {
+        let (isFirst, hasRain, isBusy, rainStatus, hangList) = Self.lock.withLock {
             Self.requests += MapTiles.isMap(address) ? 1 : 0
-            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy, Self.rainStatus)
+            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy, Self.rainStatus, Self.hangList)
         }
         let isList = request.url! == RainViewerParser.timelineURL
+        if isList && hangList {
+            return
+        }
         if hasRain, !isList, !MapTiles.isMap(address) {
             guard let rainStatus else { return }
             let response = HTTPURLResponse(
@@ -605,6 +612,45 @@ final class IOSWeatherStoreTests: XCTestCase {
             XCTAssertEqual(radar.currentFrame?.time, isPlaying ? shown : Date(timeIntervalSince1970: TimeInterval(now)))
             radar.deactivate()
         }
+    }
+
+    func testClockCorrectionCancelsHangingForcedRefresh() async {
+        FlakyTileServer.reset(hasRain: true)
+        var offset: TimeInterval = 3600 // clock +1h fast
+        let radar = IOSRadarStore(
+            diskCache: nil,
+            tileRetryDelay: 0.5,
+            clock: { Date().addingTimeInterval(offset) },
+            protocolClasses: [FlakyTileServer.self]
+        )
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("initial timeline loads under fast clock") { radar.timeline != nil }
+        XCTAssertTrue(radar.isTimelineStale)
+
+        // Start a forced refresh that hangs indefinitely (simulating blackholed offline socket)
+        FlakyTileServer.reset(hasRain: false, hangList: true)
+        radar.reload()
+        XCTAssertTrue(radar.isLoading)
+
+        // Fix the clock back to real time while still offline
+        offset = 0
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitUntil("stale state and hanging refresh clear immediately") {
+            !radar.isTimelineStale && !radar.isLoading && !radar.hasFailed
+        }
+        XCTAssertFalse(radar.isTimelineStale)
+        XCTAssertFalse(radar.isLoading)
+        XCTAssertFalse(radar.hasFailed)
+        radar.deactivate()
+    }
+
+    func testWeatherStoreClockAndTimeZoneChangeReactsAndInvalidatesLocale() {
+        let store = IOSWeatherStore(isDemo: true)
+        let beforeRev = store.localeRevision
+        store.handleTimeZoneOrLocaleDidChange()
+        XCTAssertEqual(store.localeRevision, beforeRev &+ 1)
+        store.handleSystemClockDidChange()
+        XCTAssertEqual(store.localeRevision, beforeRev &+ 2)
     }
 
     private func fillHoles(hasRain: Bool) async {

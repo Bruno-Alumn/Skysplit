@@ -694,4 +694,40 @@ class AemetClientTest {
             errorWhen { _, hasKey -> 200 to if (hasKey) envelope else """{"estado":401,"descripcion":"no"}""" },
         )
     }
+
+    @Test
+    fun `backward clock jump clears poisoned AEMET rate limit cooldown`() = runTest {
+        val madrid = City("es:mad", "Madrid", country = "Spain", countryCode = "ES", latitude = 40.4168, longitude = -3.7038)
+        var metaHits = 0
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val url = chain.request().url.toString()
+            val (code, body) = when {
+                url.startsWith(AemetEndpoints.GEOLOCATION_URL) ->
+                    200 to """<a href="municipios/madrid-id28079">Madrid</a>"""
+                else -> {
+                    metaHits += 1
+                    429 to ""
+                }
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("-")
+                .body(body.toResponseBody("application/json".toMediaType())).build()
+        }.build()
+        val client = AemetClient(httpClient = http)
+        val futureClock = 2_000_000_000_000L
+        val realClock = futureClock - 2L * 3_600_000L // set back 2 hours
+
+        val first = client.fetchHourlyForecast(madrid, apiKey = "k", nowMillis = futureClock)
+        assertEquals("AEMET rate limited", first.error)
+        assertEquals(1, metaHits)
+
+        // Still within cooldown at futureClock + 10s -> no network hit
+        val during = client.fetchHourlyForecast(madrid, apiKey = "k", nowMillis = futureClock + 10_000L)
+        assertEquals("AEMET rate limited", during.error)
+        assertEquals(1, metaHits)
+
+        // Clock rolled back 2h -> cooldown > MAX_RATE_LIMIT_COOLDOWN_MILLIS must clear and hit network again
+        val afterRollback = client.fetchHourlyForecast(madrid, apiKey = "k", nowMillis = realClock)
+        assertEquals("AEMET rate limited", afterRollback.error)
+        assertEquals(2, metaHits)
+    }
 }

@@ -324,7 +324,7 @@ final class IOSForecastService: Sendable {
             let raw = try await data(from: endpoint.url)
             if Task.isCancelled { return nil }
             let now = Date()
-            let warnings = SevereWeatherParser.parse(provider: endpoint.provider, data: raw, now: now)
+            let warnings = try SevereWeatherParser.parseStrict(provider: endpoint.provider, data: raw, now: now)
             let entry = OfficialWarningsCache(fetchedAt: now, warnings: warnings)
             await cache.storeOfficialWarnings(entry, for: key)
             return entry

@@ -34,7 +34,7 @@ data class TomorrowDelta(val deltaC: Double) {
         fun from(hourly: List<HourlyConsensus>, timeZoneId: String): TomorrowDelta? {
             val now = hourly.firstOrNull() ?: return null
             // 23 or 25 hours away on the days the clock changes.
-            val target = Calendar.getInstance(TimeZone.getTimeZone(timeZoneId)).apply {
+            val target = Calendar.getInstance(ForecastAligner.resolveTimeZone(timeZoneId)).apply {
                 timeInMillis = now.epochMillis
                 add(Calendar.DAY_OF_MONTH, 1)
             }.timeInMillis

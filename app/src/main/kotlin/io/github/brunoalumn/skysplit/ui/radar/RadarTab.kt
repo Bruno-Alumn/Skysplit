@@ -53,6 +53,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1303,8 +1304,12 @@ private fun RadarCityPinsOverlay(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
-    BoxWithConstraints(modifier = modifier) {
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = AbsoluteAlignment.TopLeft,
+    ) {
         val pinScale = RadarMath.effectiveHudScale(density.fontScale, maxEffectiveScale = 1.40f)
         val pinFontSp = RadarMath.scaledHudFontSp(11f, density.fontScale, maxEffectiveScale = 1.40f).sp
         val widthPx = with(density) { maxWidth.toPx() }
@@ -1312,8 +1317,10 @@ private fun RadarCityPinsOverlay(
         val minSpacingXPx = with(density) { (88f * pinScale).dp.toPx() }
         val minSpacingYPx = with(density) { (36f * pinScale).dp.toPx() }
         val startInsetPx = with(density) { ((if (usesSideRail) 96f else 48f) * pinScale).dp.toPx() }
-        // Reserve right-edge Maps control pills (48dp + 16dp edge margin) + pin half-width + breathing gap.
+        // Reserve trailing-edge Maps control pills (48dp + 16dp edge margin) + pin half-width + breathing gap.
         val endInsetPx = with(density) { (72f + 50f * pinScale).dp.toPx() }
+        val leftInsetPx = if (isRtl) endInsetPx else startInsetPx
+        val rightInsetPx = if (isRtl) startInsetPx else endInsetPx
         val topInsetPx = with(density) { (topInsetDp * pinScale).dp.toPx() }
         val bottomInsetPx = with(density) { bottomInsetDp.dp.toPx() }
 
@@ -1325,8 +1332,8 @@ private fun RadarCityPinsOverlay(
             widthPx,
             heightPx,
             tileDrawSizePx,
-            startInsetPx,
-            endInsetPx,
+            leftInsetPx,
+            rightInsetPx,
             topInsetPx,
             bottomInsetPx,
         ) {
@@ -1340,10 +1347,10 @@ private fun RadarCityPinsOverlay(
                 tileDrawSizePx = tileDrawSizePx,
                 minSpacingX = minSpacingXPx,
                 minSpacingY = minSpacingYPx,
-                edgeInsetPx = startInsetPx,
+                edgeInsetPx = leftInsetPx,
                 topInsetPx = topInsetPx,
                 bottomInsetPx = bottomInsetPx,
-                endInsetPx = endInsetPx,
+                endInsetPx = rightInsetPx,
             )
         }
 
@@ -1873,7 +1880,7 @@ private fun RadarScrubberControls(
                                 maxLines = 1,
                                 softWrap = false,
                                 modifier = Modifier
-                                    .align(Alignment.CenterStart)
+                                    .align(AbsoluteAlignment.CenterLeft)
                                     .absoluteOffset { IntOffset(nowLeftPx.roundToInt(), 0) },
                             )
                         }

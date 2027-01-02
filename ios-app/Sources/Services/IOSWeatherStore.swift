@@ -193,6 +193,7 @@ final class IOSWeatherStore: ObservableObject {
     let scrubber = IOSScrubber()
     let radar: IOSRadarStore
     @Published var demoAccuracyScrubIndex: Int?
+    @Published private(set) var localeRevision: UInt64 = 0
     private(set) var isDemoMode = false
     private let demoNoAEMETKey: Bool
     private(set) var isDemoOffline = false
@@ -233,6 +234,7 @@ final class IOSWeatherStore: ObservableObject {
     private var networkRecoveryTask: Task<Void, Never>?
     private var hourTicksTask: Task<Void, Never>?
     private var slowRefreshTask: Task<Void, Never>?
+    private var systemObservers: [NSObjectProtocol] = []
     private var hasStarted = false
     private var isInBackground = false
     private var isBatchUpdating = false
@@ -351,9 +353,14 @@ final class IOSWeatherStore: ObservableObject {
         locationService.onEvent = { [weak self] event in
             self?.handleLocationEvent(event)
         }
+        installSystemObservers()
     }
 
     deinit {
+        for observer in systemObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        systemObservers.removeAll()
         networkMonitor?.pathUpdateHandler = nil
         networkMonitor?.cancel()
         networkRecoveryTask?.cancel()
@@ -713,6 +720,8 @@ final class IOSWeatherStore: ObservableObject {
             return
         }
         guard let city else { return }
+        TimeLabels.invalidateLocaleCache()
+        localeRevision &+= 1
         dropPassedTime()
         startHourTicks()
         // Going to the background may have cancelled a refresh.
@@ -727,6 +736,69 @@ final class IOSWeatherStore: ObservableObject {
         }
         if tab == .radar {
             radar.resumeFromInactive(for: city, isDemo: false)
+        }
+    }
+
+    private func installSystemObservers() {
+        let tzObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemTimeZoneDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleTimeZoneOrLocaleDidChange()
+            }
+        }
+        let clockObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemClockDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemClockDidChange()
+            }
+        }
+        let localeObserver = NotificationCenter.default.addObserver(
+            forName: NSLocale.currentLocaleDidChangeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleTimeZoneOrLocaleDidChange()
+            }
+        }
+        systemObservers = [tzObserver, clockObserver, localeObserver]
+    }
+
+    func handleTimeZoneOrLocaleDidChange(now: Date = Date()) {
+        NSTimeZone.resetSystemTimeZone()
+        TimeLabels.invalidateLocaleCache()
+        localeRevision &+= 1
+        guard !isDemoMode else { return }
+        dropPassedTime(now: now)
+        rebuild()
+        if !isInBackground {
+            startHourTicks()
+        }
+    }
+
+    func handleSystemClockDidChange(now: Date = Date()) {
+        TimeLabels.invalidateLocaleCache()
+        localeRevision &+= 1
+        guard !isDemoMode else { return }
+        dropPassedTime(now: now)
+        if !isInBackground {
+            startHourTicks()
+            let stale = forecasts.isEmpty
+                || isWaitingForModels
+                || isStaleDataDue
+                || (lastUpdated.map {
+                    let elapsed = now.timeIntervalSince($0)
+                    return elapsed < 0 || elapsed >= Self.refreshInterval
+                } ?? true)
+            if stale && !isRefreshing && (!isOffline || forecasts.isEmpty || isWaitingForModels) {
+                refresh(force: false)
+            }
         }
     }
 
@@ -799,6 +871,14 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     // MARK: - Cities & Location
+
+    func selectCity(id: Int) {
+        if let saved = cities.first(where: { $0.id == id }) {
+            select(saved)
+        } else if let located = preferences.locatedCity, located.id == id {
+            select(located)
+        }
+    }
 
     func select(_ newCity: City) {
         locationService.cancelPending()
@@ -1222,7 +1302,7 @@ final class IOSWeatherStore: ObservableObject {
             preset: outdoorPreset,
             customThresholds: customOutdoorThresholds,
             isDaylight: { date in
-                Solar.isDaylight(at: date, latitude: city.latitude, longitude: city.longitude)
+                Solar.isDaylight(at: date.addingTimeInterval(secondsPerHour / 2), latitude: city.latitude, longitude: city.longitude)
             }
         )
         biggestSplit = ConsensusEngine.biggestSplit(in: horizon, metric: metric)

@@ -2380,6 +2380,39 @@ class TestAdversarialHardening(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(trend_data.rain_approaching.approaching)
         self.assertEqual(trend_data.rain_approaching.rainy_models, 0)
 
+    def test_wmo_sleet_single_model_none_spread_and_sparse_pressure_trend(self) -> None:
+        self.assertEqual(derive_ha_condition(68, is_day=True), "snowy-rainy")
+        self.assertEqual(derive_ha_condition(69, is_day=False), "snowy-rainy")
+
+        base = 1_750_000_000
+        base -= base % 3600
+        # Single model with sparse epochs (+0h, +1h, +3h, +6h) so index 3 is +6h, not +3h.
+        series = [
+            {
+                "id": "ecmwf_ifs025",
+                "name": "ECMWF",
+                "short_name": "ECMWF",
+                "samples": {
+                    base: {"temperature_c": 18.0, "pressure_hpa": 1012.0, "wmo_code": 68},
+                    base + 1 * 3600: {"temperature_c": 19.0, "pressure_hpa": 1013.0},
+                    base + 3 * 3600: {"temperature_c": 20.0, "pressure_hpa": 1015.0},
+                    base + 6 * 3600: {"temperature_c": 21.0, "pressure_hpa": 1020.0},
+                },
+            }
+        ]
+        data = compute_standalone_consensus(
+            city_name="Oslo",
+            latitude=59.91,
+            longitude=10.75,
+            model_series=series,
+            now_epoch=base,
+        )
+        self.assertIsNone(data.current.temperature_spread_c)
+        self.assertIsNone(data.current.agreement)
+        self.assertEqual(data.current.condition, "snowy-rainy")
+        # Must use base + 3h (1015 - 1012 = +3.0), not aggregated[3] (+6h -> +8.0).
+        self.assertEqual(data.current.pressure_trend_3h_hpa, 3.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -466,5 +466,18 @@ class AtmosphereAndSolarTest {
         assertNotNull(tromsoFall.sunriseMillis)
         assertNotNull(tromsoFall.sunsetMillis)
         assertTrue(tromsoFall.sunriseMillis!! < tromsoFall.sunsetMillis!!)
+
+        // Midnight-DST fall-back: America/Santiago 2026-04-04 (25h) & America/Havana 2025-11-02 (00:00 repeated -> 25h)
+        val santiagoTz = TimeZone.getTimeZone("America/Santiago")
+        val santiagoFall = SolarCalculator.computeSolarDay(utcMillis(2026, 4, 4, 16, 0), -33.45, -70.66, santiagoTz)
+        assertEquals(25L * ForecastAligner.HOUR_MILLIS, santiagoFall.dayEndMillis - santiagoFall.dayStartMillis)
+        assertNotNull(santiagoFall.sunriseMillis)
+        assertNotNull(santiagoFall.sunsetMillis)
+
+        val havanaTz = TimeZone.getTimeZone("America/Havana")
+        val havanaFall = SolarCalculator.computeSolarDay(utcMillis(2025, 11, 2, 16, 0), 23.11, -82.37, havanaTz)
+        assertEquals(25L * ForecastAligner.HOUR_MILLIS, havanaFall.dayEndMillis - havanaFall.dayStartMillis)
+        assertNotNull(havanaFall.sunriseMillis)
+        assertNotNull(havanaFall.sunsetMillis)
     }
 }

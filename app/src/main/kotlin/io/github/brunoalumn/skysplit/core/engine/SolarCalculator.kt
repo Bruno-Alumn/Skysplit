@@ -84,23 +84,25 @@ object SolarCalculator {
         longitude: Double,
         timeZone: TimeZone,
     ): SolarDay {
-        val startCal = Calendar.getInstance(timeZone).apply {
+        val refCal = Calendar.getInstance(timeZone).apply {
             timeInMillis = referenceMillis
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
         }
-        val dayStart = startCal.timeInMillis
-        val endCal = (startCal.clone() as Calendar).apply {
+        val dayStart = ForecastAligner.startOfLocalDayMillis(
+            year = refCal.get(Calendar.YEAR),
+            month = refCal.get(Calendar.MONTH),
+            dayOfMonth = refCal.get(Calendar.DAY_OF_MONTH),
+            timeZone = timeZone,
+        )
+        val nextDayCal = Calendar.getInstance(timeZone).apply {
+            timeInMillis = dayStart
             add(Calendar.DAY_OF_YEAR, 1)
-            // Reset time-of-day after advancing so midnight-DST spring-forward days don't shift dayEnd to 01:00.
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
         }
-        val dayEnd = endCal.timeInMillis
+        val dayEnd = ForecastAligner.startOfLocalDayMillis(
+            year = nextDayCal.get(Calendar.YEAR),
+            month = nextDayCal.get(Calendar.MONTH),
+            dayOfMonth = nextDayCal.get(Calendar.DAY_OF_MONTH),
+            timeZone = timeZone,
+        )
         val daySpanMillis = (dayEnd - dayStart).coerceAtLeast(MS_PER_MINUTE)
 
         val stepMillis = SAMPLE_STEP_MINUTES * MS_PER_MINUTE

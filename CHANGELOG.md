@@ -4,6 +4,16 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.13
+
+**Android, Mac, iOS/iPadOS & Home Assistant — Resilience Under Clock Jumps, Sync & Share Card Parity, RTL & Accessibility Polish**
+- **Android, Mac & iPhone/iPad:** provider rate-limit and AEMET cooldowns recover cleanly if the device clock is set back, Mac honors HTTP 503 `Retry-After` cooldowns on the final retry attempt, and in-flight radar refreshes no longer stamp offline errors onto fresh frames after a clock correction
+- **iPhone & iPad:** malformed warning responses no longer overwrite cached official severe weather warnings, 12-hour/24-hour clock and timezone changes update live without restarting, saved-city pins on the radar map are tappable and VoiceOver-accessible, radar nowcasts drop the `~` prefix, the Tailscale Sync passphrase can be revealed and copied, AQI scale switching hides when only one scale is available, and the 48-hour pressure chart displays storm-front markers and axis ticks
+- **Mac & iPhone/iPad:** share cards show the active metric's hero value and spread (and `"Single model"` when one model is active), Tailscale Sync frames trim cleanly to the 512 KB wire limit, auxiliary-only hourly samples are preserved during alignment, outdoor window daylight matches Android at hour midpoints, stale-grid severe advisories and rain nowcasts anchor to the current hour, and Mac refreshes mid-hour expired forecasts immediately and resets day selection across midnight
+- **Android, Mac & iPhone/iPad:** RTL layout fixes across Android radar scrubber/city pins, iOS Days Ahead range bars and 24-hour rain timeline, and Mac daily range bars, precipitation split bars, and city pager chevrons; Increase Contrast tokens threaded across iOS sheets and radar banners; keyboard/VoiceOver-reachable Mac peer ping button with zero hover jitter; and cleaner Android Days Ahead large-font layout and TalkBack grouping
+- **Android, Mac, iPhone/iPad & Home Assistant:** WMO 68/69 sleet maps to `snowy-rainy` consistently, standalone Home Assistant reports `None` spread/agreement for single-model hours and exact `+3 h` pressure lookups, Android solar day handles midnight-DST fall-back cleanly, and official warning deduplication uses word-safe matching
+
+
 # Skysplit 2.16.12
 
 **Android, Mac, iOS/iPadOS & Home Assistant — Cleaner Metric Controls, Offline Radar Clock Recovery & Out-of-Range Guardrails**

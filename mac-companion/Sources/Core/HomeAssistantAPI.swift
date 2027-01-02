@@ -8,7 +8,7 @@ import Foundation
 /// Skysplit for Android and `home-assistant/custom_components/skysplit`.
 enum HomeAssistantAPI {
     /// For builds without an `Info.plist`. Apps have their own version.
-    static let fallbackVersion = "2.16.12"
+    static let fallbackVersion = "2.16.13"
     static let defaultPort: UInt16 = 47836
     static let schemaVersion = 1
     static let serviceName = "skysplit"
@@ -113,7 +113,7 @@ enum HomeAssistantAPI {
                 return "fog"
             case 51, 53, 55, 61, 63, 80, 81:
                 return "rainy"
-            case 56, 57, 66, 67:
+            case 56, 57, 66, 67, 68, 69:
                 return "snowy-rainy"
             case 65, 82:
                 return "pouring"

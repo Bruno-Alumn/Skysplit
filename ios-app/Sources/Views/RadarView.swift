@@ -90,7 +90,10 @@ struct RadarView: View {
     // MARK: - Nowcast Banner
 
     private func nowcastBanner(_ nowcast: RainNowcast) -> some View {
-        let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
+        let countdown = ConsensusEngine.formatNowcastCountdown(
+            minutes: nowcast.minutesUntilStart,
+            approximate: nowcast.source == .models
+        )
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let leadText = Text("\(nowcast.intensityTier.label) rain \(countdown)".nonBreakingWeatherUnits)
             .font(.footnote.weight(.semibold))
@@ -159,106 +162,108 @@ struct RadarView: View {
             )
             let activeWind = activeSurfaceWind
 
-            Canvas { context, canvasSize in
-                guard canvasSize.width > 10, canvasSize.height > 10 else { return }
+            ZStack {
+                Canvas { context, canvasSize in
+                    guard canvasSize.width > 10, canvasSize.height > 10 else { return }
 
-                // Clean cartographic base tone
-                let baseBg = scheme == .dark ? Color(hex: 0x0B111A) : Color(hex: 0xE7EDF4)
-                context.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(baseBg))
+                    // Clean cartographic base tone
+                    let baseBg = scheme == .dark ? Color(hex: 0x0B111A) : Color(hex: 0xE7EDF4)
+                    context.fill(Path(CGRect(origin: .zero, size: canvasSize)), with: .color(baseBg))
 
-                let cityOffset = radar.camera.offset(of: radar.cityPoint, tileSize: Double(RadarTimeline.tileSize))
-                let cx = canvasSize.width / 2 + CGFloat(cityOffset.x)
-                let cy = canvasSize.height / 2 + CGFloat(cityOffset.y)
+                    let cityOffset = radar.camera.offset(of: radar.cityPoint, tileSize: Double(RadarTimeline.tileSize))
+                    let cx = canvasSize.width / 2 + CGFloat(cityOffset.x)
+                    let cy = canvasSize.height / 2 + CGFloat(cityOffset.y)
 
-                if radar.isDemoMode {
-                    if hasLoadedMapTiles {
-                        drawDemoMapAndRadar(in: &context, size: canvasSize, cityCenter: CGPoint(x: cx, y: cy))
+                    if radar.isDemoMode {
+                        if hasLoadedMapTiles {
+                            drawDemoMapAndRadar(in: &context, size: canvasSize, cityCenter: CGPoint(x: cx, y: cy))
+                        }
+                    } else {
+                        drawLiveTiles(in: &context, size: canvasSize)
                     }
-                } else {
-                    drawLiveTiles(in: &context, size: canvasSize)
+
+                    if !hideCenterOverlays {
+                        // 25 / 50 km (or 15 / 30 mi) haloed range rings around active city,
+                        // de-collided simultaneously against both storm-motion and surface-wind vectors via Shared Core.
+                        if let rings = radar.camera.rangeRings(
+                            for: radar.cityPoint,
+                            tileSize: Double(RadarTimeline.tileSize),
+                            useImperial: useImperial
+                        ) {
+                            let labelAzimuth = RadarRangeRings.labelAzimuthDegrees(
+                                stormBearingDegrees: radar.stormTrack?.bearingToDegrees,
+                                windArrowBearingDegrees: activeWind?.stream.arrowBearingDegrees
+                            )
+                            drawRangeRings(
+                                in: &context,
+                                rings: rings,
+                                center: CGPoint(x: cx, y: cy),
+                                canvasSize: canvasSize,
+                                labelAzimuthDegrees: labelAzimuth
+                            )
+                        }
+
+                        // Storm track vector arrow (starts cleanly outside city marker dot)
+                        if let track = radar.stormTrack {
+                            drawStormTrackVector(in: &context, track: track, center: CGPoint(x: cx, y: cy))
+                        }
+
+                        // Surface-wind vector arrow (pointing where wind blows toward, distinct monochrome ink/halo)
+                        if let activeWind {
+                            drawWindVector(
+                                in: &context,
+                                wind: activeWind.stream,
+                                speedMs: activeWind.speedMs,
+                                center: CGPoint(x: cx, y: cy),
+                                canvasSize: canvasSize
+                            )
+                        }
+
+                        // Active city marker + high-contrast city pill label
+                        drawActiveCityMarker(in: &context, at: CGPoint(x: cx, y: cy))
+                    }
                 }
+                .onAppear { radar.updateViewport(size) }
+                .onChange(of: size) { _, newSize in radar.updateViewport(newSize) }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(radarAccessibilitySummary)
+                .gesture(
+                    DragGesture()
+                        .updating($isPanning) { _, state, _ in
+                            state = true
+                        }
+                        .onChanged { value in
+                            let delta = CGSize(
+                                width: value.translation.width - lastDragTranslation.width,
+                                height: value.translation.height - lastDragTranslation.height
+                            )
+                            lastDragTranslation = value.translation
+                            radar.pan(by: delta)
+                        }
+                        .onEnded { _ in
+                            lastDragTranslation = .zero
+                        }
+                )
+                .simultaneousGesture(
+                    MagnificationGesture()
+                        .updating($isPinching) { _, state, _ in
+                            state = true
+                        }
+                        .onChanged { scale in
+                            let delta = Double(scale / max(lastPinchScale, 0.01))
+                            lastPinchScale = scale
+                            radar.zoom(by: delta)
+                        }
+                        .onEnded { _ in
+                            lastPinchScale = 1.0
+                        }
+                )
 
-                if !hideCenterOverlays {
-                    // 25 / 50 km (or 15 / 30 mi) haloed range rings around active city,
-                    // de-collided simultaneously against both storm-motion and surface-wind vectors via Shared Core.
-                    if let rings = radar.camera.rangeRings(
-                        for: radar.cityPoint,
-                        tileSize: Double(RadarTimeline.tileSize),
-                        useImperial: useImperial
-                    ) {
-                        let labelAzimuth = RadarRangeRings.labelAzimuthDegrees(
-                            stormBearingDegrees: radar.stormTrack?.bearingToDegrees,
-                            windArrowBearingDegrees: activeWind?.stream.arrowBearingDegrees
-                        )
-                        drawRangeRings(
-                            in: &context,
-                            rings: rings,
-                            center: CGPoint(x: cx, y: cy),
-                            canvasSize: canvasSize,
-                            labelAzimuthDegrees: labelAzimuth
-                        )
-                    }
-
-                    // Storm track vector arrow (starts cleanly outside city marker dot)
-                    if let track = radar.stormTrack {
-                        drawStormTrackVector(in: &context, track: track, center: CGPoint(x: cx, y: cy))
-                    }
-
-                    // Surface-wind vector arrow (pointing where wind blows toward, distinct monochrome ink/halo)
-                    if let activeWind {
-                        drawWindVector(
-                            in: &context,
-                            wind: activeWind.stream,
-                            speedMs: activeWind.speedMs,
-                            center: CGPoint(x: cx, y: cy),
-                            canvasSize: canvasSize
-                        )
-                    }
-
-                    // Active city marker + high-contrast city pill label
-                    drawActiveCityMarker(in: &context, at: CGPoint(x: cx, y: cy))
-
-                    // Saved-city temperature pins
-                    if radar.showCityPins {
-                        drawSavedCityPins(in: &context, canvasSize: canvasSize)
-                    }
+                // Interactive saved-city pins (tappable + VoiceOver-accessible)
+                if !hideCenterOverlays && radar.showCityPins {
+                    savedCityPinsOverlay(in: size)
                 }
             }
-            .onAppear { radar.updateViewport(size) }
-            .onChange(of: size) { _, newSize in radar.updateViewport(newSize) }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(radarAccessibilitySummary)
-            .gesture(
-                DragGesture()
-                    .updating($isPanning) { _, state, _ in
-                        state = true
-                    }
-                    .onChanged { value in
-                        let delta = CGSize(
-                            width: value.translation.width - lastDragTranslation.width,
-                            height: value.translation.height - lastDragTranslation.height
-                        )
-                        lastDragTranslation = value.translation
-                        radar.pan(by: delta)
-                    }
-                    .onEnded { _ in
-                        lastDragTranslation = .zero
-                    }
-            )
-            .simultaneousGesture(
-                MagnificationGesture()
-                    .updating($isPinching) { _, state, _ in
-                        state = true
-                    }
-                    .onChanged { scale in
-                        let delta = Double(scale / max(lastPinchScale, 0.01))
-                        lastPinchScale = scale
-                        radar.zoom(by: delta)
-                    }
-                    .onEnded { _ in
-                        lastPinchScale = 1.0
-                    }
-            )
         }
     }
 
@@ -479,9 +484,14 @@ struct RadarView: View {
         context.draw(resolvedCity, at: pillCenter, anchor: .center)
     }
 
-    private func drawSavedCityPins(in context: inout GraphicsContext, canvasSize: CGSize) {
+    @ViewBuilder
+    private func savedCityPinsOverlay(in canvasSize: CGSize) -> some View {
         let isDark = scheme == .dark
         let textInk = isDark ? Color(hex: 0xF1F4F8) : Color(hex: 0x0D1014)
+        let pillBg = isDark ? Color(hex: 0x101620, opacity: 0.90) : Color.white.opacity(0.94)
+        let pillStroke = contrast == .increased
+            ? (isDark ? Color.white.opacity(0.46) : Color(hex: 0x0D1014).opacity(0.40))
+            : (isDark ? Color.white.opacity(0.22) : Color(hex: 0x0D1014).opacity(0.18))
         let candidates = radar.cityPins.filter { !$0.isSelected }.map { pin in
             RadarCityPinCandidate(
                 id: pin.id,
@@ -496,41 +506,38 @@ struct RadarView: View {
             viewportHeight: Double(canvasSize.height),
             tileSize: Double(RadarTimeline.tileSize)
         )
-        for pin in placed {
-            let pt = CGPoint(x: pin.x, y: pin.y)
-            let pillText = "\(pin.payload.name) \(pin.payload.temperatureText)"
-            let resolved = context.resolve(
-                Text(pillText)
-                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(textInk)
-            )
-            let textSize = resolved.measure(in: CGSize(width: 180, height: 24))
-            let pillRect = CGRect(
-                x: pt.x - textSize.width / 2 - 8,
-                y: pt.y - textSize.height / 2 - 4,
-                width: textSize.width + 16,
-                height: textSize.height + 8
-            )
-            let pillPath = Path(roundedRect: pillRect, cornerRadius: 8.5)
-            context.fill(
-                Path(roundedRect: pillRect.offsetBy(dx: 0, dy: 1), cornerRadius: 8.5),
-                with: .color(Color.black.opacity(isDark ? 0.36 : 0.14))
-            )
-            context.fill(
-                pillPath,
-                with: .color(isDark ? Color(hex: 0x101620, opacity: 0.90) : Color.white.opacity(0.94))
-            )
-            context.stroke(
-                pillPath,
-                with: .color(
-                    contrast == .increased
-                        ? (isDark ? Color.white.opacity(0.46) : Color(hex: 0x0D1014).opacity(0.40))
-                        : (isDark ? Color.white.opacity(0.22) : Color(hex: 0x0D1014).opacity(0.18))
-                ),
-                lineWidth: contrast == .increased ? 1.1 : 0.8
-            )
-            context.draw(resolved, at: pt, anchor: .center)
+
+        ZStack(alignment: .topLeading) {
+            ForEach(placed, id: \.id) { pin in
+                let pillText = "\(pin.payload.name) \(pin.payload.temperatureText)"
+                Button {
+                    store.selectCity(id: pin.payload.id)
+                } label: {
+                    Text(pillText)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(textInk)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                .fill(pillBg)
+                                .shadow(color: Color.black.opacity(isDark ? 0.36 : 0.14), radius: 2, y: 1)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 8.5, style: .continuous)
+                                .strokeBorder(pillStroke, lineWidth: contrast == .increased ? 1.1 : 0.8)
+                        )
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .position(x: CGFloat(pin.x), y: CGFloat(pin.y))
+                .accessibilityLabel("Switch radar to \(pin.payload.name), \(pin.payload.temperatureText)")
+            }
         }
+        .environment(\.layoutDirection, .leftToRight)
+        .frame(width: canvasSize.width, height: canvasSize.height)
     }
 
     private var radarAccessibilitySummary: String {
@@ -1173,7 +1180,7 @@ struct RadarView: View {
             HStack(spacing: 10) {
                 Image(systemName: store.isOffline ? "wifi.slash" : "exclamationmark.triangle.fill")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(IOSTheme.warning(scheme))
+                    .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
                     .accessibilityHidden(true)
                 Text(failureTitle(otherwise: "Radar temporarily unavailable"))
                     .font(.caption.weight(.medium))
@@ -1188,7 +1195,7 @@ struct RadarView: View {
                 } label: {
                     Text("Retry")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent(scheme))
+                        .foregroundStyle(IOSTheme.accent(scheme, contrast: contrast))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 4)
@@ -1208,7 +1215,7 @@ struct RadarView: View {
             HStack(spacing: 10) {
                 Image(systemName: "clock.arrow.circlepath")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(IOSTheme.warning(scheme))
+                    .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
                     .accessibilityHidden(true)
                 Text("Radar frames outdated")
                     .font(.caption.weight(.medium))
@@ -1223,7 +1230,7 @@ struct RadarView: View {
                 } label: {
                     Text("Refresh")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(IOSTheme.accent(scheme))
+                        .foregroundStyle(IOSTheme.accent(scheme, contrast: contrast))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 4)

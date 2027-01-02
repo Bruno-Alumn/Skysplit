@@ -716,7 +716,7 @@ object HomeAssistantApiRouter {
         3 -> "cloudy"
         45, 48 -> "fog"
         51, 53, 55, 61, 63, 80, 81 -> "rainy"
-        56, 57, 66, 67 -> "snowy-rainy"
+        56, 57, 66, 67, 68, 69 -> "snowy-rainy"
         65, 82 -> "pouring"
         71, 73, 75, 77, 85, 86 -> "snowy"
         95 -> "lightning-rainy"

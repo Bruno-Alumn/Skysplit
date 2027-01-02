@@ -1183,7 +1183,7 @@ def compute_standalone_consensus(
             )
 
         temp_med = _median_or_none(temps, 1)
-        temp_spread = round(max(temps) - min(temps), 2) if len(temps) >= 2 else 0.0
+        temp_spread = round(max(temps) - min(temps), 2) if len(temps) >= 2 else None
         precip_med = _median_or_none(precips, 2)
         cloud_med = _median_or_none(clouds, 0)
         wind_med = _median_or_none(winds, 1)
@@ -1198,18 +1198,21 @@ def compute_standalone_consensus(
             temperature_c=temp_med,
         )
 
-        # Agreement tier combines temperature spread and rain consensus.
-        rain_agreement = (
-            max(rainy_count, rain_reporting - rainy_count) / rain_reporting
-            if rain_reporting > 0
-            else 1.0
-        )
-        if temp_spread <= 1.5 and rain_agreement >= 0.8:
-            agreement = AGREEMENT_HIGH
-        elif temp_spread <= 3.5 and rain_agreement >= 0.6:
-            agreement = AGREEMENT_MEDIUM
+        # Agreement tier combines temperature spread and rain consensus (None when fewer than 2 models).
+        if temp_spread is None:
+            agreement = None
         else:
-            agreement = AGREEMENT_LOW
+            rain_agreement = (
+                max(rainy_count, rain_reporting - rainy_count) / rain_reporting
+                if rain_reporting > 0
+                else 1.0
+            )
+            if temp_spread <= 1.5 and rain_agreement >= 0.8:
+                agreement = AGREEMENT_HIGH
+            elif temp_spread <= 3.5 and rain_agreement >= 0.6:
+                agreement = AGREEMENT_MEDIUM
+            else:
+                agreement = AGREEMENT_LOW
 
         return {
             "epoch": hour_epoch,
@@ -1234,6 +1237,7 @@ def compute_standalone_consensus(
         }
 
     aggregated = [_aggregate_hour(ep) for ep in all_epochs]
+    aggregated_by_epoch = {h["epoch"]: h for h in aggregated}
     current_agg = aggregated[0]
 
     # Pressure 3h trend: prefer past 3h if models include it, else next 3h delta.
@@ -1247,8 +1251,10 @@ def compute_standalone_consensus(
     if current_agg["pressure_hpa"] is not None:
         if past_3h_pressures:
             pressure_trend_3h = round(current_agg["pressure_hpa"] - float(median(past_3h_pressures)), 1)
-        elif len(aggregated) > 3 and aggregated[3]["pressure_hpa"] is not None:
-            pressure_trend_3h = round(aggregated[3]["pressure_hpa"] - current_agg["pressure_hpa"], 1)
+        else:
+            future_3h = aggregated_by_epoch.get(current_agg["epoch"] + 3 * 3600)
+            if future_3h is not None and future_3h["pressure_hpa"] is not None:
+                pressure_trend_3h = round(future_3h["pressure_hpa"] - current_agg["pressure_hpa"], 1)
 
     # Peak UV today (same UTC date as base_hour).
     today_date = current_agg["datetime"][:10]

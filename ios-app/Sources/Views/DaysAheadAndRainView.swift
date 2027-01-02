@@ -8,6 +8,7 @@ struct DaysAheadAndRainView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.layoutDirection) private var layoutDirection
     @ScaledMetric(relativeTo: .footnote) private var scaledDayLabelWidth: CGFloat = 76
     @ScaledMetric(relativeTo: .footnote) private var scaledTempWidth: CGFloat = 42
     @ScaledMetric(relativeTo: .caption) private var scaledRainLabelWidth: CGFloat = 80
@@ -56,7 +57,7 @@ struct DaysAheadAndRainView: View {
                 Text(precipTotalSummary(totals))
                     .font(.caption.weight(.semibold))
                     .monospacedDigit()
-                    .foregroundStyle(IOSTheme.rain(scheme))
+                    .foregroundStyle(IOSTheme.rain(scheme, contrast: contrast))
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -92,6 +93,7 @@ struct DaysAheadAndRainView: View {
                 let tickGuideColor = scheme == .dark
                     ? Color.white.opacity(contrast == .increased ? 0.28 : 0.12)
                     : Color.black.opacity(contrast == .increased ? 0.24 : 0.09)
+                let isRTL = layoutDirection == .rightToLeft
                 VStack(spacing: stackRainRows ? 8 : 6) {
                     ForEach(rain.rows, id: \.modelID) { row in
                         if let model = WeatherModel.named(row.modelID) {
@@ -108,7 +110,8 @@ struct DaysAheadAndRainView: View {
 
                                 // Subtle 6h / 12h / 18h vertical reference guides matching footer ticks
                                 for tickHour in [6, 12, 18] where tickHour < count {
-                                    let x = CGFloat(tickHour) * slotW
+                                    let rawX = CGFloat(tickHour) * slotW
+                                    let x = isRTL ? (size.width - rawX) : rawX
                                     var guide = Path()
                                     guide.move(to: CGPoint(x: x, y: 1))
                                     guide.addLine(to: CGPoint(x: x, y: size.height - 1))
@@ -118,7 +121,9 @@ struct DaysAheadAndRainView: View {
                                 for idx in 0..<row.amounts.count {
                                     if let mm = row.amounts[idx], mm.isFinite, ConsensusEngine.isRain(mm) {
                                         let barColor = IOSTheme.rainIntensityColor(mm: mm, scheme: scheme)
-                                        let rect = CGRect(x: CGFloat(idx) * slotW, y: 0, width: barW, height: size.height)
+                                        let rawX = CGFloat(idx) * slotW
+                                        let barX = isRTL ? max(size.width - rawX - barW, 0) : rawX
+                                        let rect = CGRect(x: barX, y: 0, width: barW, height: size.height)
                                         context.fill(
                                             Path(roundedRect: rect, cornerRadius: 2),
                                             with: .color(barColor)
@@ -154,18 +159,23 @@ struct DaysAheadAndRainView: View {
                                     .minimumScaleFactor(stackRainRows ? 1.0 : 0.85)
                                     .fixedSize(horizontal: false, vertical: stackRainRows)
                             }
+                            let rowA11y = rainModelAccessibilityLabel(model: model, row: row, grid: comparison.grid)
 
                             if stackRainRows {
                                 VStack(alignment: .leading, spacing: 3) {
                                     labelView
                                     bar
                                 }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(rowA11y)
                             } else {
                                 HStack(spacing: 8) {
                                     labelView
                                         .frame(width: modelColW, alignment: .leading)
                                     bar
                                 }
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(rowA11y)
                             }
                         }
                     }
@@ -221,10 +231,24 @@ struct DaysAheadAndRainView: View {
                     }
                     .padding(.top, 1)
                 }
-                .accessibilityElement(children: .ignore)
+                .accessibilityElement(children: .contain)
                 .accessibilityLabel(rainTimelineAccessibilityLabel(rain))
             }
         }
+    }
+
+    private func rainModelAccessibilityLabel(model: WeatherModel, row: RainTimeline.Row, grid: TimeGrid) -> String {
+        let wetIndices = row.amounts.enumerated().compactMap { idx, mm -> Int? in
+            guard let mm, mm.isFinite, ConsensusEngine.isRain(mm), idx < grid.size else { return nil }
+            return idx
+        }
+        guard let first = wetIndices.first else {
+            return "\(model.name), dry over the next 24 hours"
+        }
+        let peakMm = wetIndices.compactMap { row.amounts[$0] }.max() ?? 0
+        let firstTime = first == 0 ? "now" : store.timeLabels.hour(grid.time(at: first))
+        let countText = wetIndices.count == 1 ? "1 wet hour" : "\(wetIndices.count) wet hours"
+        return "\(model.name), \(countText) starting \(firstTime), peak \(store.formatter.detailed(peakMm, metric: .rain))"
     }
 
     private func rainTimelineAccessibilityLabel(_ rain: RainTimeline) -> String {
@@ -328,7 +352,9 @@ struct DaysAheadAndRainView: View {
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(dayAccessibilityLabel(index: index, day: day))
+                        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
                         .accessibilityHint(isExpanded ? "Double-tap to collapse daily breakdown." : "Double-tap to expand daily breakdown.")
+                        .accessibilityAddTraits(isChartFocused ? .isSelected : [])
 
                         if isExpanded {
                             expandedDayDetail(day, index: index, isChartFocused: isChartFocused)
@@ -389,7 +415,7 @@ struct DaysAheadAndRainView: View {
                         )
                     )
                     .frame(width: clampedW, height: 5)
-                    .offset(x: left)
+                    .padding(.leading, left)
             }
             .frame(maxHeight: .infinity, alignment: .center)
         }
@@ -407,7 +433,7 @@ struct DaysAheadAndRainView: View {
                         .lineLimit(1)
                 }
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(day.hasSnow ? IOSTheme.snow(scheme) : IOSTheme.rain(scheme))
+                .foregroundStyle(day.hasSnow ? IOSTheme.snow(scheme) : IOSTheme.rain(scheme, contrast: contrast))
             } else {
                 Text("Dry")
                     .font(.caption)
@@ -689,7 +715,7 @@ struct DaysAheadAndRainView: View {
         let lo = (temps.min() ?? 0) - 1
         let hi = (temps.max() ?? 20) + 1
         let span = max(hi - lo, 1)
-        let rainColor = IOSTheme.rain(scheme)
+        let rainColor = IOSTheme.rain(scheme, contrast: contrast)
         let bandColor = (scheme == .dark ? Color.white : Color.black).opacity(contrast == .increased ? 0.18 : 0.10)
         let lineColor: Color = scheme == .dark ? .white : .black
 

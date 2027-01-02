@@ -562,13 +562,16 @@ final class WeatherStore: ObservableObject {
     }
 
     /// Drops future-dated or expired (`>= staleFor`) in-memory snapshots and marks aged forecasts as stale.
-    private func pruneExpiredInMemoryState(now: Date) {
+    @discardableResult
+    private func pruneExpiredInMemoryState(now: Date) -> Bool {
         let skewTolerance: TimeInterval = 5 * 60
+        var didEvictForecasts = false
         for (modelID, forecast) in forecasts {
             let age = now.timeIntervalSince(forecast.fetchedAt)
             if age < -skewTolerance || age >= ForecastService.staleFor {
                 forecasts.removeValue(forKey: modelID)
                 statuses.removeValue(forKey: modelID)
+                didEvictForecasts = true
             } else if age >= ForecastCache.freshFor, case .loaded(let fetchedAt, false) = statuses[modelID] {
                 statuses[modelID] = .loaded(fetchedAt: fetchedAt, isStale: true)
             }
@@ -593,6 +596,7 @@ final class WeatherStore: ObservableObject {
         } else if let updated = lastUpdated, now.timeIntervalSince(updated) < -skewTolerance {
             lastUpdated = forecasts.values.map(\.fetchedAt).max()
         }
+        return didEvictForecasts
     }
 
     /// Last known device-location city, if resolved.
@@ -1801,9 +1805,14 @@ final class WeatherStore: ObservableObject {
             }
         }
         guard city != nil else { return }
-        pruneExpiredInMemoryState(now: now)
-        if let comparison, comparison.grid != TimeGrid.starting(at: now, hours: Self.horizonHours) {
-            // A new hour has started: the consensus of the menu bar is the one of that hour.
+        let didEvictForecasts = pruneExpiredInMemoryState(now: now)
+        let gridChanged = comparison.map { $0.grid != TimeGrid.starting(at: now, hours: Self.horizonHours) } ?? false
+        if didEvictForecasts || gridChanged {
+            if gridChanged, let today = days.first, now >= today.end {
+                selectedDayIndex = nil
+                expandedDayIndex = nil
+            }
+            // A new hour has started or expired models were dropped: refresh the consensus right away.
             scrubber.reset()
             rebuild(now: now)
         }

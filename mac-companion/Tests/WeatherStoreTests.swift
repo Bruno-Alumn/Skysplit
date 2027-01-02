@@ -256,6 +256,17 @@ struct WeatherStoreTests {
         expect(expiredRadar.isTimelineStale, "reopening popover after stop() still flags dead 404 timeline")
         expiredTask2.cancel()
 
+        // AEMETMunicipalityCache recovers from backward clock jump > 600s on 429 cooldown
+        let aemetCache = AEMETMunicipalityCache(file: nil)
+        let futureClock = Date(timeIntervalSince1970: 1_800_000_000)
+        let realClock = futureClock.addingTimeInterval(-7200)
+        await aemetCache.recordRateLimit(retryAfter: 120, now: futureClock)
+        expect(await aemetCache.isRateLimited(now: futureClock.addingTimeInterval(30)), "AEMET cooldown active within 120s")
+        expect(!(await aemetCache.isRateLimited(now: realClock)), "backward clock jump > 600s clears poisoned AEMET cooldown")
+        await aemetCache.recordRateLimit(retryAfter: 60, now: realClock)
+        expect(await aemetCache.isRateLimited(now: realClock.addingTimeInterval(30)), "fresh AEMET cooldown active after rollback")
+        expect(!(await aemetCache.isRateLimited(now: realClock.addingTimeInterval(61))), "fresh AEMET cooldown expires cleanly")
+
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
         try? FileManager.default.removeItem(at: folder)
         exit(failures == 0 ? 0 : 1)

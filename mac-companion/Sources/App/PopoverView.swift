@@ -711,10 +711,10 @@ private struct CityPagerControl: View {
         let restTint: Color = effectiveContrast == .increased ? Color.primary.opacity(0.85) : Color.secondary
         HStack(spacing: 1) {
             Button(action: onPrevious) {
-                Image(systemName: "chevron.left")
+                Image(systemName: "chevron.backward")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(hoveredPrev ? Color.primary : restTint)
-                    .frame(width: 15, height: 18)
+                    .frame(width: 20, height: 22)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(hoveredPrev ? Theme.innerWash(scheme, isHovered: true) : Color.clear)
@@ -735,10 +735,10 @@ private struct CityPagerControl: View {
                 .accessibilityLabel("Saved city \(index + 1) of \(total)")
 
             Button(action: onNext) {
-                Image(systemName: "chevron.right")
+                Image(systemName: "chevron.forward")
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(hoveredNext ? Color.primary : restTint)
-                    .frame(width: 15, height: 18)
+                    .frame(width: 20, height: 22)
                     .background(
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
                             .fill(hoveredNext ? Theme.innerWash(scheme, isHovered: true) : Color.clear)
@@ -752,7 +752,7 @@ private struct CityPagerControl: View {
             .accessibilityLabel("Next saved city")
         }
         .padding(.horizontal, 2)
-        .frame(height: 20)
+        .frame(height: 22)
         .background(
             RoundedRectangle(cornerRadius: Theme.controlRadius, style: .continuous)
                 .fill(Theme.innerWash(scheme))

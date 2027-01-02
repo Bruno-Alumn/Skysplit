@@ -160,8 +160,7 @@ class ForecastClient(
         val url = ForecastEndpoints.forecastUrl(model, city.latitude, city.longitude)
         val allowlist = allowlistForModel(model)
         val host = hostKey(url)
-        val cooldownUntil = rateLimitedUntilByHost[host]
-        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+        if (isHostRateLimited(host, nowMillis)) {
             return ModelForecast(
                 model = model,
                 fetchedAtMillis = nowMillis,
@@ -301,8 +300,7 @@ class ForecastClient(
         val url = ForecastEndpoints.geocodingUrl(query, language)
         val host = hostKey(url)
         val nowMillis = System.currentTimeMillis()
-        val cooldownUntil = rateLimitedUntilByHost[host]
-        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+        if (isHostRateLimited(host, nowMillis)) {
             throw HttpStatusException(429, "HTTP 429")
         }
         val body = try {
@@ -334,8 +332,7 @@ class ForecastClient(
         val url = ForecastEndpoints.observationsUrl(latitude, longitude)
         val host = hostKey(url)
         val nowMillis = System.currentTimeMillis()
-        val cooldownUntil = rateLimitedUntilByHost[host]
-        if (cooldownUntil != null && nowMillis < cooldownUntil) {
+        if (isHostRateLimited(host, nowMillis)) {
             return@withContext emptyList()
         }
         val body = try {
@@ -364,9 +361,7 @@ class ForecastClient(
     ): RadarManifest = withContext(Dispatchers.IO) {
         val url = ForecastEndpoints.RAINVIEWER_MANIFEST_URL
         val host = hostKey(url)
-        val cooldownLeft = rateLimitedUntilByHost[host]?.let { it - nowMillis } ?: 0L
-        // A longer wait than any that is noted means that the clock was set back.
-        if (cooldownLeft in 1L..MAX_RADAR_COOLDOWN_MILLIS) {
+        if (isHostRateLimited(host, nowMillis, maxMillis = MAX_RADAR_COOLDOWN_MILLIS)) {
             throw HttpStatusException(429, "HTTP 429")
         }
         val body = try {
@@ -408,8 +403,7 @@ class ForecastClient(
         if (!isValidCoordinate(city.latitude, city.longitude)) return@withContext null
         val url = ForecastEndpoints.airQualityUrl(city.latitude, city.longitude)
         val host = hostKey(url)
-        val cooldownUntil = rateLimitedUntilByHost[host]
-        if (cooldownUntil != null && nowMillis < cooldownUntil) return@withContext null
+        if (isHostRateLimited(host, nowMillis)) return@withContext null
         try {
             val body = executeGet(
                 url = url,
@@ -445,8 +439,7 @@ class ForecastClient(
         if (!isValidCoordinate(city.latitude, city.longitude)) return@withContext null
         val endpoint = ForecastEndpoints.officialWarningsEndpoint(city) ?: return@withContext null
         val host = hostKey(endpoint.url)
-        val cooldownUntil = rateLimitedUntilByHost[host]
-        if (cooldownUntil != null && nowMillis < cooldownUntil) return@withContext null
+        if (isHostRateLimited(host, nowMillis)) return@withContext null
         val accept = when (endpoint.provider) {
             OfficialWarningProvider.NWS -> "application/geo+json, application/json;q=0.9"
             else -> "application/json"
@@ -517,6 +510,19 @@ class ForecastClient(
 
     private fun hostKey(url: String): String =
         runCatching { url.toHttpUrl().host.lowercase(Locale.ROOT) }.getOrDefault(url)
+
+    private fun isHostRateLimited(
+        host: String,
+        nowMillis: Long,
+        maxMillis: Long = MAX_RATE_LIMIT_COOLDOWN_MILLIS,
+    ): Boolean {
+        val until = rateLimitedUntilByHost[host] ?: return false
+        val remaining = until - nowMillis
+        if (remaining in 1L..maxMillis) return true
+        // Expired or device clock rolled backwards past the maximum possible cooldown: clear stale lock.
+        rateLimitedUntilByHost.remove(host, until)
+        return false
+    }
 
     private fun recordRateLimit(
         host: String,

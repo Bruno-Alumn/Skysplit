@@ -41,7 +41,7 @@ object SevereWeatherEngine {
 
     // Word-boundary regexes prevent short tokens ("ice", "is", "lyn", "rain", "wind", etc.) from
     // false-matching unrelated words like "advisory", "service", "risk", "notice", or "localized".
-    private val WIND_WORD_REGEX = Regex("""\b(wind|winds|gale|gales)\b""")
+    private val WIND_WORD_REGEX = Regex("""\b(wind|winds|gale|gales|storm|vind|kuling)\b""")
     private val RAIN_WORD_REGEX = Regex("""\b(rain|rainfall|downpour)\b""")
     private val THUNDER_WORD_REGEX = Regex("""\blyn\b""")
     private val HEAT_WORD_REGEX = Regex("""\b(heat|heatwave)\b""")
@@ -511,7 +511,7 @@ object SevereWeatherEngine {
         val text = "${official.title} ${official.summary}".lowercase(Locale.ROOT)
         return when (kind) {
             WeatherAdvisoryKind.WIND_GUSTS ->
-                WIND_WORD_REGEX.containsMatchIn(text) || "storm" in text || "böen" in text || "vind" in text || "kuling" in text
+                WIND_WORD_REGEX.containsMatchIn(text) || "böen" in text || "vindkast" in text
             WeatherAdvisoryKind.HEAVY_RAIN ->
                 RAIN_WORD_REGEX.containsMatchIn(text) || "flood" in text || "regen" in text || "nedbør" in text
             WeatherAdvisoryKind.THUNDERSTORM ->

@@ -787,6 +787,8 @@ private struct PeerRow: View {
     var syncDemoTarget: FocusDemoTarget? = nil
 
     @State private var isHovered = false
+    @FocusState private var isPingFocused: Bool
+    @AccessibilityFocusState private var isPingA11yFocused: Bool
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
@@ -826,22 +828,23 @@ private struct PeerRow: View {
                 .truncationMode(.tail)
                 .layoutPriority(1)
 
-            if isHovered {
-                Button {
-                    Task { await service.pingPeer(peer) }
-                } label: {
-                    Image(systemName: "waveform.path.ecg")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(secondaryTint)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .keyboardFocusRing(cornerRadius: 4)
-                .disabled(!canAsk || isBusy)
-                .help("Test connection latency")
-                .accessibilityLabel("Test connection to \(peer.name)")
+            Button {
+                Task { await service.pingPeer(peer) }
+            } label: {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(secondaryTint)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .focused($isPingFocused)
+            .accessibilityFocused($isPingA11yFocused)
+            .keyboardFocusRing(cornerRadius: 4)
+            .opacity(isHovered || isPingFocused || isPingA11yFocused ? 1 : 0)
+            .disabled(!canAsk || isBusy)
+            .help("Test connection latency")
+            .accessibilityLabel("Test connection to \(peer.name)")
 
             Button("Sync") {
                 Task { await service.sync(with: peer) }

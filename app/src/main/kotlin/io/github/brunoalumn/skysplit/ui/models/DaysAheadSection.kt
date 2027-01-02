@@ -178,7 +178,7 @@ fun DaysAheadSection(
         }
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val useTwoLineLayout = maxWidth < 300.dp || density.fontScale >= 1.35f
+            val useTwoLineLayout = maxWidth < 300.dp || density.fontScale >= 1.25f
             val sharedTempColWidth = computeDaysAheadTempColumnWidthDp(
                 maxMeasuredTempWidthDp = maxMeasuredTempWidthDp,
                 fontScale = density.fontScale,
@@ -375,6 +375,9 @@ private fun DayOutlookRow(
             }
         }
     } else {
+        val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val dayColWidth = (50f * fontScale).dp
+        val rainColWidth = (40f * fontScale).dp
         Row(
             modifier = rowModifier,
             verticalAlignment = Alignment.CenterVertically,
@@ -388,7 +391,7 @@ private fun DayOutlookRow(
                 color = colors.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(50.dp),
+                modifier = Modifier.width(dayColWidth),
             )
 
             Box(
@@ -399,7 +402,7 @@ private fun DayOutlookRow(
             )
 
             Row(
-                modifier = Modifier.width(40.dp),
+                modifier = Modifier.width(rainColWidth),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -1076,7 +1079,9 @@ private fun DayModelPill(
     val rainPart = summary.totalPrecipMm?.takeIf { it >= 0.1 }?.let { bindNonBreakingWeatherUnits(formatDayAccum(it, settings.precipUnit)) }
 
     Row(
-        modifier = Modifier.padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
+        modifier = Modifier
+            .padding(end = 6.dp, top = 2.dp, bottom = 2.dp)
+            .semantics(mergeDescendants = true) {},
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy((4.5f + 1.5f * glyphT).dp),
     ) {

@@ -215,14 +215,15 @@ struct SyncBundle: Codable, Equatable, Sendable {
             copy.accuracy = cappedAcc.isEmpty ? nil : cappedAcc
         }
         let encoder = JSONEncoder()
-        // Representative worst-case reply envelope overhead ("re:" + 32 hex chars + SYNC_ACK).
+        // Conservative upper-bound envelope overhead covering both SYNC_EXCHANGE (13-char type)
+        // and SYNC_ACK ("re:" + 32 hex char id).
         let probeID = SyncEnvelope.replyPrefix + String(repeating: "0", count: 32)
         func sealedSize(of bundle: SyncBundle) -> Int {
             let env = SyncEnvelope(
                 id: probeID,
                 ts: now,
                 from: deviceName,
-                type: SyncEnvelope.acknowledgement,
+                type: SyncEnvelope.exchange,
                 bundle: bundle
             )
             guard let data = try? encoder.encode(env) else { return Int.max }

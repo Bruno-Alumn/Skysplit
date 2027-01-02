@@ -118,6 +118,7 @@ private struct DayRow: View {
     @State private var isHovered = false
 
     private var isIncreasedContrast: Bool { contrast == .increased }
+    @Environment(\.layoutDirection) private var layoutDirection
     private var mutedInk: Color { isIncreasedContrast ? Color.primary.opacity(0.80) : Color.secondary }
 
     var body: some View {
@@ -243,7 +244,8 @@ private struct DayRow: View {
         // A day whose temperature hardly changes still gets a dot, clamped to available width.
         let rawLength = width * max(to - from, 0) / span
         let length = min(max(rawLength, min(6, width)), width)
-        let x = min(max(width * (from - scale.lowerBound) / span, 0), max(width - length, 0))
+        let rawX = min(max(width * (from - scale.lowerBound) / span, 0), max(width - length, 0))
+        let x = layoutDirection == .rightToLeft ? max(width - length - rawX, 0) : rawX
         return Path(roundedRect: CGRect(x: x, y: 0, width: length, height: 6), cornerRadius: 3)
     }
 
@@ -614,6 +616,7 @@ private struct DayPrecipitationSplitView: View {
     let contrast: ColorSchemeContrast
 
     private var isIncreasedContrast: Bool { contrast == .increased }
+    @Environment(\.layoutDirection) private var layoutDirection
     private var mutedInk: Color { isIncreasedContrast ? Color.primary.opacity(0.80) : Color.secondary }
 
     private var snowColor: Color {
@@ -678,12 +681,16 @@ private struct DayPrecipitationSplitView: View {
                         let rainW = usable * CGFloat(safeRain)
                         let snowW = usable * CGFloat(safeSnow)
 
+                        let isRTL = layoutDirection == .rightToLeft
                         context.clip(to: Path(roundedRect: fullRect, cornerRadius: size.height / 2))
                         if rainW > 0.5 {
-                            context.fill(Path(CGRect(x: 0, y: 0, width: rainW, height: size.height)), with: .color(Theme.rain(scheme)))
+                            let rainX = isRTL ? size.width - rainW : 0
+                            context.fill(Path(CGRect(x: rainX, y: 0, width: rainW, height: size.height)), with: .color(Theme.rain(scheme)))
                         }
                         if snowW > 0.5 {
-                            let snowX = rainW > 0.5 ? rainW + gap : 0
+                            let snowX: CGFloat = isRTL
+                                ? max(size.width - (rainW > 0.5 ? rainW + gap : 0) - snowW, 0)
+                                : (rainW > 0.5 ? rainW + gap : 0)
                             let snowRect = CGRect(x: snowX, y: 0, width: snowW, height: size.height)
                             context.fill(Path(snowRect), with: .color(snowColor))
                             var hatch = Path()

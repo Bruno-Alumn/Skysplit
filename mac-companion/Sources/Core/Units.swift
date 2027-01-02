@@ -228,6 +228,22 @@ struct UnitFormatter: Equatable, Sendable {
         return "±" + Self.fixed(temperature.convertDelta(max(envelope.spread, 0)) / 2, 1) + "°"
     }
 
+    /// Half-spread formatted for any forecast metric ("±0.8°", "±3.5 km/h", "±0.6 mm", "±12%").
+    func halfSpread(_ envelope: Envelope, metric: Metric) -> String {
+        guard envelope.spread.isFinite else { return "±–" }
+        let half = max(envelope.spread, 0) / 2
+        switch metric {
+        case .temperature:
+            return halfSpread(envelope)
+        case .wind:
+            return "±" + Self.fixed(wind.convert(half), 1) + " " + wind.symbol
+        case .rain:
+            return "±" + precipitation(half)
+        case .clouds, .humidity:
+            return "±" + Self.fixed(min(max(half, 0), 100), 0) + "%"
+        }
+    }
+
     /// Bare number for the matrix, where the unit is given once for all cells.
     func compact(_ value: Double, metric: Metric) -> String {
         guard value.isFinite else { return "–" }

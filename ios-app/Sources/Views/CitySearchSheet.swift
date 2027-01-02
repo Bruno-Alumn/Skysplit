@@ -118,7 +118,7 @@ struct CitySearchSheet: View {
                     } else if store.locationState == .failed {
                         Text("Couldn't determine location — tap to retry")
                             .font(.caption)
-                            .foregroundStyle(IOSTheme.warning(scheme))
+                            .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -360,7 +360,7 @@ struct CitySearchSheet: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: failureIcon(for: searchError))
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(IOSTheme.warning(scheme))
+                            .foregroundStyle(IOSTheme.warning(scheme, contrast: contrast))
                             .accessibilityHidden(true)
                         Text(searchError == .offline ? "Search Unavailable Offline" : "Couldn't Search Cities")
                             .font(.subheadline.weight(.semibold))

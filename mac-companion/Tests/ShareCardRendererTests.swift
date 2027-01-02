@@ -530,6 +530,45 @@ struct ShareCardRendererTestRunner {
             expectEqual(UnitFormatter().compact(-5, metric: .wind), "0")
         }
 
+        test("v2.16.13: ShareCardSnapshot renders active-metric hero, spread, and Single model label") {
+            let start = Date(timeIntervalSince1970: 1_767_225_600)
+            let grid = TimeGrid(start: start, size: 3)
+            let madrid = City(id: 3117735, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", latitude: 40.4165, longitude: -3.7026, timeZoneID: "Europe/Madrid")
+            let fmt = UnitFormatter(temperature: .celsius, wind: .kmh, precipitation: .mm, pressure: .hpa)
+            let labels = TimeLabels(timeZone: TimeZone(identifier: "Europe/Madrid")!)
+
+            let windSnap = makeMadridSnapshot(metric: .wind)
+            expect(windSnap.heroTempText.contains("km/h"), "Wind card hero must display wind speed, got '\(windSnap.heroTempText)'")
+            expect(windSnap.spreadDetailText?.contains("km/h") == true, "Wind card spread must use wind units, got '\(windSnap.spreadDetailText ?? "nil")'")
+            let windPNG = ShareCardRenderer.renderPNGData(windSnap, isDark: true)
+            expect(windPNG != nil, "Wind share card PNG should render cleanly")
+
+            let humiditySnap = makeMadridSnapshot(metric: .humidity)
+            expect(humiditySnap.heroTempText.hasSuffix("%"), "Humidity card hero must display percentage, got '\(humiditySnap.heroTempText)'")
+            expect(humiditySnap.spreadDetailText?.contains("%") == true, "Humidity card spread must use percentage, got '\(humiditySnap.spreadDetailText ?? "nil")'")
+
+            // Single-model comparison shows "Single model" instead of nil spread
+            let singleSamples: [String: [HourlySample?]] = [
+                WeatherModel.ecmwf.id: [
+                    HourlySample(temperature: 18, humidity: 55, windSpeed: 6, precipitation: 0, cloudCover: 25),
+                    HourlySample(temperature: 19, humidity: 52, windSpeed: 5, precipitation: 0, cloudCover: 20),
+                    HourlySample(temperature: 20, humidity: 50, windSpeed: 4, precipitation: 0, cloudCover: 15),
+                ]
+            ]
+            let singleComp = Comparison(grid: grid, modelIDs: [WeatherModel.ecmwf.id], samples: singleSamples)
+            let singleSnap = ShareCardSnapshot.build(
+                city: madrid,
+                comparison: singleComp,
+                summary: ConsensusSummary(comparison: singleComp, isDaylight: true),
+                metric: .temperature,
+                formatter: fmt,
+                timeLabels: labels,
+                biggestSplit: nil,
+                updatedAt: start
+            )
+            expectEqual(singleSnap.spreadDetailText, "Single model")
+        }
+
         print("")
         if failures.isEmpty {
             print("All \(testCount) ShareCardRenderer tests passed (\(assertionCount) assertions).")

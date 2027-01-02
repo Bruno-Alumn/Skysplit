@@ -385,16 +385,18 @@ final class ForecastService: Sendable {
             case 400..<500:
                 throw RefreshRules.isNotCovered(httpStatus: http.statusCode) ? FetchFailure.notAvailable : .server
             default:
-                if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
+                if HTTPResilience.isRetryableHTTPStatus(http.statusCode) {
                     let headerRetry = http.statusCode == 503
                         ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 600)
                         : nil
                     if let headerRetry, headerRetry > Self.maxInlineRetryAfterSeconds {
                         throw AEMETError.rateLimited(retryAfter: min(max(headerRetry, 15), 600))
                     }
-                    let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    continue
+                    if attempt < Self.maxTransientRetries {
+                        let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        continue
+                    }
                 }
                 throw FetchFailure.server
             }
@@ -537,7 +539,7 @@ final class ForecastService: Sendable {
             case 400..<500:
                 throw RefreshRules.isNotCovered(httpStatus: http.statusCode) ? FetchFailure.notAvailable : .server
             default:
-                if HTTPResilience.isRetryableHTTPStatus(http.statusCode), attempt < Self.maxTransientRetries {
+                if HTTPResilience.isRetryableHTTPStatus(http.statusCode) {
                     let headerRetry = http.statusCode == 503
                         ? HTTPResilience.parseRetryAfter(http.value(forHTTPHeaderField: "Retry-After"), minSeconds: 0.1, maxSeconds: 600)
                         : nil
@@ -547,9 +549,11 @@ final class ForecastService: Sendable {
                         }
                         throw FetchFailure.rateLimited
                     }
-                    let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    continue
+                    if attempt < Self.maxTransientRetries {
+                        let delay = HTTPResilience.retryDelay(attempt: attempt, retryAfter: headerRetry)
+                        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                        continue
+                    }
                 }
                 throw FetchFailure.server
             }
