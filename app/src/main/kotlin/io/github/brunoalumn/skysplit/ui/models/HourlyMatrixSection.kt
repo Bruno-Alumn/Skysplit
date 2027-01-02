@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
@@ -152,14 +153,16 @@ internal fun buildMatrixColumns(
                 var sum = 0.0
                 var any = false
                 for (k in i..end) {
-                    pts[k].modelValues[model]?.precipitationMm?.takeIf { it.isFinite() }?.let {
-                        sum += it.coerceAtLeast(0.0)
+                    val pt = pts[k].modelValues[model]
+                    val rainVal = pt?.let { ConsensusEngine.sanitizedMetricValue(it, MetricKind.RAIN) }
+                    if (rainVal != null) {
+                        sum += rainVal
                         any = true
                     }
                 }
                 mVals[model] = if (any) sum else null
             } else {
-                mVals[model] = primary.modelValues[model]?.valueFor(metric)?.takeIf { it.isFinite() }
+                mVals[model] = primary.modelValues[model]?.let { ConsensusEngine.sanitizedMetricValue(it, metric) }
             }
             mDirs[model] = primary.modelValues[model]?.windDirectionDeg?.takeIf { it.isFinite() }
         }
@@ -395,7 +398,7 @@ fun HourlyMatrixSection(
     val currentOnSelect by rememberUpdatedState(onSelectLocalIndex)
 
     val matrixA11yDescription = remember(columns, metric, unitStr, models.size) {
-        "Hourly ${metric.label.lowercase()} table in $unitStr across ${Formatters.formatCount(models.size, "model", "models")} and ${Formatters.formatCount(columns.size, "time slot", "time slots")}"
+        "Hourly ${metric.spokenName.lowercase()} table in $unitStr across ${Formatters.formatCount(models.size, "model", "models")} and ${Formatters.formatCount(columns.size, "time slot", "time slots")}"
     }
     val matrixA11yState = remember(columns, selectedColIndex, metric, settings, tzId, use24Hour) {
         val colIdx = selectedColIndex ?: return@remember ""
@@ -451,8 +454,7 @@ fun HourlyMatrixSection(
                         .matchParentSize()
                         .padding(vertical = if (isLargeToggleFont) 0.dp else 8.dp)
                         .clip(CircleShape)
-                        .background(colors.wash)
-                        .border(0.75.dp, colors.hairline, CircleShape),
+                        .background(colors.wash),
                 )
                 Row(
                     modifier = Modifier

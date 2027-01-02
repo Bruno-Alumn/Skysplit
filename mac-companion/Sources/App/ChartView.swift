@@ -244,7 +244,9 @@ private struct FocusedModelBanner: View {
 
     var body: some View {
         let hour = min(scrubber.hour ?? 0, max(comparison.grid.size - 1, 0))
-        let modelVal = comparison.sample(model.id, at: hour)?[metric]
+        let modelVal = comparison.sample(model.id, at: hour).flatMap {
+            ConsensusEngine.sanitizedMetricValue($0, metric: metric)
+        }
         let consensusVal = comparison.consensus.indices.contains(hour) ? comparison.consensus[hour][metric]?.median : nil
         let delta = ConsensusEngine.modelDelta(in: comparison, modelID: model.id, metric: metric, at: hour)
         let color = model.color(scheme)
@@ -345,7 +347,8 @@ struct ChartData: Equatable {
         values.reserveCapacity(models.count * comparison.grid.size + comparison.grid.size)
         for model in models {
             for hour in comparison.grid.indices {
-                if let raw = comparison.sample(model.id, at: hour)?[metric], raw.isFinite {
+                if let sample = comparison.sample(model.id, at: hour),
+                   let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: metric) {
                     let converted = formatter.convert(raw, metric: metric)
                     if converted.isFinite { values.append(converted) }
                 }
@@ -401,7 +404,8 @@ struct ChartData: Equatable {
     var hours: Int { comparison.grid.size }
 
     func value(of model: WeatherModel, at hour: Int) -> Double? {
-        guard let raw = comparison.sample(model.id, at: hour)?[metric], raw.isFinite else { return nil }
+        guard let sample = comparison.sample(model.id, at: hour),
+              let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: metric) else { return nil }
         let converted = formatter.convert(raw, metric: metric)
         return converted.isFinite ? converted : nil
     }
@@ -1059,7 +1063,9 @@ private struct ChartTooltip: View {
     }
 
     private func value(of model: WeatherModel) -> String? {
-        data.comparison.sample(model.id, at: hour)?[data.metric].map(detailed)
+        guard let sample = data.comparison.sample(model.id, at: hour),
+              let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: data.metric) else { return nil }
+        return detailed(raw)
     }
 
     private func detailed(_ value: Double) -> String {

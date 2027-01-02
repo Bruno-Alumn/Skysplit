@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -42,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -63,17 +65,21 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -170,8 +176,11 @@ internal fun rankAccuracyScores(
 }
 
 /** Only these models, in this order: the legend shows their 30-day scores, which the last day alone may not follow. */
-internal fun AccuracyTrend.orderedBy(models: List<WeatherModel>): AccuracyTrend =
-    copy(series = models.distinct().mapNotNull { model -> series.firstOrNull { it.model == model } })
+internal fun AccuracyTrend.orderedBy(models: List<WeatherModel>): AccuracyTrend {
+    val kept = models.distinct().mapNotNull { model -> series.firstOrNull { it.model == model } }
+    val keptDays = kept.flatMap { s -> s.points.map { it.utcDay } }.distinct().sorted()
+    return AccuracyTrend(days = keptDays, series = kept)
+}
 
 private fun Double.toScoreLabel(): String? = takeIf { it.isFinite() }?.roundToInt()?.toString()
 
@@ -211,7 +220,7 @@ internal fun findAccuracyLeaderHighlight(
     val firstScore = first.score.scoreFor(selectedMetric)?.takeIf { it.isFinite() } ?: return null
     val secondScore = second.score.scoreFor(selectedMetric)?.takeIf { it.isFinite() } ?: return null
     val lead = firstScore - secondScore
-    return if (lead >= MIN_LEAD_POINTS_FOR_HIGHLIGHT) first.score to lead else null
+    return if (lead >= MIN_LEAD_POINTS_FOR_HIGHLIGHT - AccuracyEngine.SCORE_PRECISION) first.score to lead else null
 }
 
 internal data class AccuracySplitWeights(
@@ -306,7 +315,7 @@ fun AccuracyTab(
     val maxChecks = remember(rankedEntries) {
         rankedEntries.maxOfOrNull { it.metricChecks } ?: 0
     }
-    val isWarming = summary == null || rankedEntries.isEmpty() || maxChecks < MIN_CHECKS_FOR_RANKING
+    val isWarming = summary == null || rankedEntries.none { it.isRankable }
 
     val leaderHighlight = remember(rankedEntries, selectedMetric, isWarming) {
         if (isWarming) null else findAccuracyLeaderHighlight(rankedEntries, selectedMetric)
@@ -373,6 +382,7 @@ fun AccuracyTab(
                 canExport = canExport,
                 onExport = actions::exportAccuracy,
                 canVerify = canVerify,
+                nextDueLabel = nextDueLabel,
                 onVerifyNow = actions::verifyAccuracyNow,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -444,7 +454,7 @@ fun AccuracyTab(
                         )
                     }
 
-                    if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.isNotEmpty()) {
+                    if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.any { it.points.size >= 2 }) {
                         HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                         AccuracyTrendSparklineCard(
                             trend = filteredTrend,
@@ -589,6 +599,7 @@ fun AccuracyTab(
                 canExport = canExport,
                 onExport = actions::exportAccuracy,
                 canVerify = canVerify,
+                nextDueLabel = nextDueLabel,
                 onVerifyNow = actions::verifyAccuracyNow,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -641,7 +652,7 @@ fun AccuracyTab(
                 )
             }
 
-            if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.isNotEmpty()) {
+            if (filteredTrend != null && filteredTrend.days.size >= 2 && filteredTrend.series.any { it.points.size >= 2 }) {
                 HorizontalDivider(thickness = 1.dp, color = colors.hairline)
                 AccuracyTrendSparklineCard(
                     trend = filteredTrend,
@@ -716,6 +727,7 @@ private fun AccuracyEditorialHeader(
     canExport: Boolean,
     onExport: (AccuracyExportFormat) -> Unit,
     canVerify: Boolean,
+    nextDueLabel: String? = null,
     onVerifyNow: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -863,7 +875,12 @@ private fun AccuracyEditorialHeader(
                             .alpha(if (canVerify) 1f else 0.45f)
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(enabled = canVerify, role = Role.Button, onClick = onVerifyNow)
-                            .semantics { contentDescription = "Verify forecast accuracy now" }
+                            .semantics {
+                                contentDescription = "Verify forecast accuracy now"
+                                if (!canVerify) {
+                                    stateDescription = nextDueLabel ?: "No forecasts waiting"
+                                }
+                            }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -913,6 +930,14 @@ internal fun accuracyTabFadeWidthDp(
     return (base + (safeFont - 1f) * 10f).coerceIn(34f, 48f)
 }
 
+internal fun shouldUseAccuracyMetricGrid(
+    availableWidthDp: Float,
+    fontScale: Float,
+): Boolean {
+    if (!availableWidthDp.isFinite() || !fontScale.isFinite()) return false
+    return availableWidthDp < 420f && fontScale >= 1.8f
+}
+
 @Composable
 private fun AccuracyMetricTabs(
     selectedMetric: AccuracyMetric,
@@ -921,125 +946,205 @@ private fun AccuracyMetricTabs(
 ) {
     val colors = LocalSkysplitColors.current
     val density = LocalDensity.current
-    val scrollState = rememberScrollState()
-    val tabPadX = when {
-        compactHorizontalPadding -> 8.dp
-        density.fontScale >= 1.5f -> 8.dp
-        else -> 12.dp
-    }
-    val fadeWidthDp = accuracyTabFadeWidthDp(
-        fontScale = density.fontScale,
-        compactHorizontalPadding = compactHorizontalPadding,
-    ).dp
-    Column {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .drawWithContent {
-                    drawContent()
-                    val (startAlpha, endAlpha) = accuracyTabEdgeFadeAlphas(
-                        scrollValue = scrollState.value,
-                        maxScrollValue = scrollState.maxValue,
-                    )
-                    val fadeW = fadeWidthDp.toPx().coerceAtMost(size.width * 0.28f)
-                    val isRtl = layoutDirection == LayoutDirection.Rtl
-                    if (startAlpha > 0.01f) {
-                        val leftX = if (isRtl) size.width - fadeW else 0f
-                        val startStops = if (isRtl) {
-                            arrayOf(
-                                0.00f to Color.Transparent,
-                                0.45f to colors.paper.copy(alpha = 0.58f * startAlpha),
-                                0.84f to colors.paper.copy(alpha = startAlpha),
-                                1.00f to colors.paper.copy(alpha = startAlpha),
-                            )
-                        } else {
-                            arrayOf(
-                                0.00f to colors.paper.copy(alpha = startAlpha),
-                                0.16f to colors.paper.copy(alpha = startAlpha),
-                                0.55f to colors.paper.copy(alpha = 0.58f * startAlpha),
-                                1.00f to Color.Transparent,
-                            )
-                        }
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colorStops = startStops,
-                                startX = leftX,
-                                endX = leftX + fadeW,
-                            ),
-                            topLeft = Offset(leftX, 0f),
-                            size = Size(fadeW, size.height),
-                        )
-                    }
-                    if (endAlpha > 0.01f) {
-                        val leftX = if (isRtl) 0f else size.width - fadeW
-                        val endStops = if (isRtl) {
-                            arrayOf(
-                                0.00f to colors.paper.copy(alpha = endAlpha),
-                                0.16f to colors.paper.copy(alpha = endAlpha),
-                                0.55f to colors.paper.copy(alpha = 0.58f * endAlpha),
-                                1.00f to Color.Transparent,
-                            )
-                        } else {
-                            arrayOf(
-                                0.00f to Color.Transparent,
-                                0.45f to colors.paper.copy(alpha = 0.58f * endAlpha),
-                                0.84f to colors.paper.copy(alpha = endAlpha),
-                                1.00f to colors.paper.copy(alpha = endAlpha),
-                            )
-                        }
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                colorStops = endStops,
-                                startX = leftX,
-                                endX = leftX + fadeW,
-                            ),
-                            topLeft = Offset(leftX, 0f),
-                            size = Size(fadeW, size.height),
-                        )
-                    }
-                },
-        ) {
-            Row(
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        if (shouldUseAccuracyMetricGrid(maxWidth.value, density.fontScale)) {
+            val trackShape = RoundedCornerShape(12.dp)
+            val tileShape = RoundedCornerShape(9.dp)
+            val activeTileBg = if (colors.isDark) colors.strongWash else colors.paper
+            val activeTileBorder = if (colors.isDark) Color.Transparent else colors.strongLine.copy(alpha = 0.45f)
+            val rows = remember { AccuracyMetric.entries.chunked(2) }
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .horizontalScroll(scrollState)
+                    .clip(trackShape)
+                    .background(colors.wash)
+                    .padding(3.dp)
                     .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(if (compactHorizontalPadding) 2.dp else 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                AccuracyMetric.entries.forEach { metric ->
-                    val isSelected = metric == selectedMetric
-                    Column(
-                        modifier = Modifier
-                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .semantics { selected = isSelected }
-                            .clickable(role = Role.Tab) { onSelectMetric(metric) }
-                            .padding(horizontal = tabPadX, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
+                rows.forEach { rowMetrics ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = metric.label,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            ),
-                            color = if (isSelected) colors.ink else colors.softInk,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(width = 24.dp, height = 2.dp)
-                                .clip(CircleShape)
-                                .background(if (isSelected) colors.ink else Color.Transparent),
-                        )
+                        rowMetrics.forEach { metric ->
+                            val isSelected = metric == selectedMetric
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .clip(tileShape)
+                                    .background(if (isSelected) activeTileBg else Color.Transparent)
+                                    .then(
+                                        if (isSelected && !colors.isDark) {
+                                            Modifier.border(0.75.dp, activeTileBorder, tileShape)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .semantics { selected = isSelected }
+                                    .clickable(role = Role.Tab) { onSelectMetric(metric) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = metric.label,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (isSelected) colors.ink else colors.softInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
+        } else {
+            val scrollState = rememberScrollState()
+            val tabBoundsPx = remember { mutableStateMapOf<AccuracyMetric, Pair<Int, Int>>() }
+            val viewportWidthPx = with(density) { maxWidth.roundToPx() }
+            val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+            val selectedBounds = tabBoundsPx[selectedMetric]
+            LaunchedEffect(selectedMetric, selectedBounds, scrollState.maxValue, viewportWidthPx, isRtl) {
+                if (scrollState.maxValue > 0 && selectedBounds != null) {
+                    val (leftPx, widthPx) = selectedBounds
+                    val target = io.github.brunoalumn.skysplit.ui.models.computeMetricTabScrollTargetPx(
+                        leftPx = leftPx,
+                        widthPx = widthPx,
+                        viewportWidthPx = viewportWidthPx,
+                        maxScrollPx = scrollState.maxValue,
+                        isRtl = isRtl,
+                    )
+                    scrollState.animateScrollTo(target)
+                }
+            }
+            val tabPadX = when {
+                compactHorizontalPadding -> 8.dp
+                density.fontScale >= 1.5f -> 8.dp
+                else -> 12.dp
+            }
+            val fadeWidthDp = accuracyTabFadeWidthDp(
+                fontScale = density.fontScale,
+                compactHorizontalPadding = compactHorizontalPadding,
+            ).dp
+            Column {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            val (startAlpha, endAlpha) = accuracyTabEdgeFadeAlphas(
+                                scrollValue = scrollState.value,
+                                maxScrollValue = scrollState.maxValue,
+                            )
+                            val fadeW = fadeWidthDp.toPx().coerceAtMost(size.width * 0.28f)
+                            val isRtl = layoutDirection == LayoutDirection.Rtl
+                            if (startAlpha > 0.01f) {
+                                val leftX = if (isRtl) size.width - fadeW else 0f
+                                val startStops = if (isRtl) {
+                                    arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.45f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                        0.84f to colors.paper.copy(alpha = startAlpha),
+                                        1.00f to colors.paper.copy(alpha = startAlpha),
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to colors.paper.copy(alpha = startAlpha),
+                                        0.16f to colors.paper.copy(alpha = startAlpha),
+                                        0.55f to colors.paper.copy(alpha = 0.58f * startAlpha),
+                                        1.00f to Color.Transparent,
+                                    )
+                                }
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = startStops,
+                                        startX = leftX,
+                                        endX = leftX + fadeW,
+                                    ),
+                                    topLeft = Offset(leftX, 0f),
+                                    size = Size(fadeW, size.height),
+                                )
+                            }
+                            if (endAlpha > 0.01f) {
+                                val leftX = if (isRtl) 0f else size.width - fadeW
+                                val endStops = if (isRtl) {
+                                    arrayOf(
+                                        0.00f to colors.paper.copy(alpha = endAlpha),
+                                        0.16f to colors.paper.copy(alpha = endAlpha),
+                                        0.55f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                        1.00f to Color.Transparent,
+                                    )
+                                } else {
+                                    arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.45f to colors.paper.copy(alpha = 0.58f * endAlpha),
+                                        0.84f to colors.paper.copy(alpha = endAlpha),
+                                        1.00f to colors.paper.copy(alpha = endAlpha),
+                                    )
+                                }
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colorStops = endStops,
+                                        startX = leftX,
+                                        endX = leftX + fadeW,
+                                    ),
+                                    topLeft = Offset(leftX, 0f),
+                                    size = Size(fadeW, size.height),
+                                )
+                            }
+                        },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(scrollState)
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactHorizontalPadding) 2.dp else 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AccuracyMetric.entries.forEach { metric ->
+                            val isSelected = metric == selectedMetric
+                            Column(
+                                modifier = Modifier
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .onGloballyPositioned { coords ->
+                                        tabBoundsPx[metric] = coords.positionInParent().x.roundToInt() to coords.size.width
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .semantics { selected = isSelected }
+                                    .clickable(role = Role.Tab) { onSelectMetric(metric) }
+                                    .padding(horizontal = tabPadX, vertical = 10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = metric.label,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    ),
+                                    color = if (isSelected) colors.ink else colors.softInk,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 24.dp, height = 2.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isSelected) colors.ink else Color.Transparent),
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = colors.hairline)
+            }
         }
-        HorizontalDivider(thickness = 1.dp, color = colors.hairline)
     }
 }
 
@@ -1165,11 +1270,20 @@ private fun AccuracyWarmingCard(
             }
         }
 
+        val verifyWaitingReason = remember(nextVerificationMillis, timeZoneId, use24Hour) {
+            nextVerificationMillis?.let { "Next check ${formatShortTime(it, timeZoneId, use24Hour)}" }
+                ?: "No forecasts waiting"
+        }
         MinimalOutlineButton(
             label = "Verify now",
             onClick = onVerifyNow,
             enabled = canVerify,
-            modifier = Modifier.semantics { contentDescription = "Verify forecast accuracy now" },
+            modifier = Modifier.semantics {
+                contentDescription = "Verify forecast accuracy now"
+                if (!canVerify) {
+                    stateDescription = verifyWaitingReason
+                }
+            },
         )
     }
 }
@@ -1194,11 +1308,12 @@ private fun AccuracyLeaderHighlight(
     val biasNote = resolveBiasNote(leader, selectedMetric, settings)
 
     val leadPts = leadMargin.takeIf { it.isFinite() }?.roundToInt() ?: 0
-    val sublineParts = remember(leadPts, leader.sampleCount, biasNote, fontScale) {
+    val leaderChecks = leader.sampleCountFor(selectedMetric)
+    val sublineParts = remember(leadPts, leaderChecks, biasNote, fontScale) {
         formatWrappedMetadataLines(
             parts = buildList {
                 add("${Formatters.formatCount(leadPts, "point", "points")} ahead")
-                add(Formatters.formatCount(leader.sampleCount, "check", "checks"))
+                add(Formatters.formatCount(leaderChecks, "check", "checks"))
                 if (biasNote != null) add(biasNote)
             },
             fontScale = fontScale,
@@ -1207,7 +1322,7 @@ private fun AccuracyLeaderHighlight(
     val spokenLeader = buildString {
         append("${leader.model.displayName} leads $metricPhrase, ")
         append("${Formatters.formatCount(leadPts, "point", "points")} ahead across ")
-        append(Formatters.formatCount(leader.sampleCount, "check", "checks"))
+        append(Formatters.formatCount(leaderChecks, "check", "checks"))
         if (biasNote != null) append(". $biasNote")
     }
 
@@ -1283,7 +1398,7 @@ internal fun buildAccuracyRowA11ySummary(
                 append(". Wind mean error plus or minus ${formatWindDelta(maeMs, settings.windUnit)}")
             }
         }
-        append(". ${Formatters.formatCount(score.sampleCount, "check", "checks")}")
+        append(". ${Formatters.formatCount(score.sampleCountFor(selectedMetric), "check", "checks")}")
         if (biasNote != null) append(". $biasNote")
         val validLeads = score.leadScores.filter { it.score?.isFinite() == true && it.sampleCount > 0 }
         if (validLeads.isNotEmpty()) {
@@ -1841,8 +1956,8 @@ private fun AccuracyTrendSparklineCard(
                 if (!pt.score.isFinite()) return@mapNotNull null
                 AccuracyScrubRow(model = series.model, score = pt.score)
             }.sortedWith(
-                compareByDescending<AccuracyScrubRow> { it.score }
-                    .thenBy { it.model.shortName },
+                compareByDescending<AccuracyScrubRow> { AccuracyEngine.quantizedScoreKey(it.score) }
+                    .thenBy { it.model.wireId },
             )
         }
     }
@@ -2307,6 +2422,7 @@ private fun AccuracyTrendTooltipCard(
 
     Column(
         modifier = modifier
+            .clearAndSetSemantics {}
             .shadow(
                 elevation = if (colors.isDark) 6.dp else 4.dp,
                 shape = shape,

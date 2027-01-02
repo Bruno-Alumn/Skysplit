@@ -498,7 +498,7 @@ struct MatrixCanvas: View, Equatable {
                     let sample = column.samples[model.id]
                     drawCell(
                         &context,
-                        value: sample?[data.metric],
+                        value: sample.flatMap { ConsensusEngine.sanitizedMetricValue($0, metric: data.metric) },
                         direction: sample?.windDirection,
                         origin: CGPoint(x: x, y: data.rowY(row + 1)),
                         isConsensus: false

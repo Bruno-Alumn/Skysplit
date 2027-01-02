@@ -78,6 +78,7 @@ private struct HourlyMatrixGridView: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 86
     @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 45
     @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 22
@@ -160,63 +161,80 @@ private struct HourlyMatrixGridView: View {
                 }
             }
 
-            // Horizontally scrolling hour columns with subtle trailing edge fade
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 3) {
-                    ForEach(Array(columns.enumerated()), id: \.offset) { colIndex, col in
-                        let hourIndex = col.hours.lowerBound
-                        let isSelected = scrubber.scrubbedHour.map { col.hours.contains($0) } ?? false
-                        let timeText = colIndex == 0 ? "Now" : labels.hour(col.time)
-                        Button {
-                            scrubber.scrubbedHour = isSelected ? nil : hourIndex
-                        } label: {
-                            VStack(spacing: 2) {
-                                Text(timeText)
-                                    .font(.caption2.weight(isSelected ? .bold : .medium))
-                                    .monospacedDigit()
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.68)
-                                    .foregroundStyle(isSelected ? accent : secondaryInk)
-                                    .frame(width: cellWidth, height: headerHeight)
+            // Horizontally scrolling hour columns synced to scrubber with subtle trailing edge fade
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 3) {
+                        ForEach(Array(columns.enumerated()), id: \.offset) { colIndex, col in
+                            let hourIndex = col.hours.lowerBound
+                            let isSelected = scrubber.scrubbedHour.map { col.hours.contains($0) } ?? false
+                            let timeText = colIndex == 0 ? "Now" : labels.hour(col.time)
+                            Button {
+                                scrubber.scrubbedHour = isSelected ? nil : hourIndex
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text(timeText)
+                                        .font(.caption2.weight(isSelected ? .bold : .medium))
+                                        .monospacedDigit()
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.68)
+                                        .foregroundStyle(isSelected ? accent : secondaryInk)
+                                        .frame(width: cellWidth, height: headerHeight)
 
-                                // Consensus cell
-                                cell(
-                                    rawValue: col.consensus.envelopes[metric]?.median,
-                                    isConsensus: true,
-                                    isHighlighted: isSelected
-                                )
-
-                                Rectangle()
-                                    .fill(hairlineColor)
-                                    .frame(width: cellWidth, height: hairlineHeight)
-                                    .padding(.vertical, (consensusSeparatorHeight - hairlineHeight) / 2)
-                                    .accessibilityHidden(true)
-
-                                // Per-model cells
-                                ForEach(modelIDs, id: \.self) { id in
+                                    // Consensus cell
                                     cell(
-                                        rawValue: col.samples[id]?[metric],
-                                        isConsensus: false,
+                                        rawValue: col.consensus.envelopes[metric]?.median,
+                                        isConsensus: true,
                                         isHighlighted: isSelected
                                     )
+
+                                    Rectangle()
+                                        .fill(hairlineColor)
+                                        .frame(width: cellWidth, height: hairlineHeight)
+                                        .padding(.vertical, (consensusSeparatorHeight - hairlineHeight) / 2)
+                                        .accessibilityHidden(true)
+
+                                    // Per-model cells
+                                    ForEach(modelIDs, id: \.self) { id in
+                                        cell(
+                                            rawValue: col.samples[id].flatMap {
+                                                ConsensusEngine.sanitizedMetricValue($0, metric: metric)
+                                            },
+                                            isConsensus: false,
+                                            isHighlighted: isSelected
+                                        )
+                                    }
                                 }
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(
+                                            isSelected ? accent : Color.clear,
+                                            lineWidth: contrast == .increased ? 1.5 : 1
+                                        )
+                                )
+                                .contentShape(Rectangle())
                             }
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(
-                                        isSelected ? accent : Color.clear,
-                                        lineWidth: contrast == .increased ? 1.5 : 1
-                                    )
-                            )
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .id(colIndex)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(columnAccessibilityLabel(timeText: timeText, column: col))
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(columnAccessibilityLabel(timeText: timeText, column: col))
-                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                    .padding(.trailing, 22)
+                }
+                .onChange(of: scrubber.scrubbedHour) { _, newHour in
+                    guard let newHour,
+                          let targetIndex = columns.firstIndex(where: { $0.hours.contains(newHour) })
+                    else { return }
+                    if reduceMotion {
+                        proxy.scrollTo(targetIndex, anchor: .center)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(targetIndex, anchor: .center)
+                        }
                     }
                 }
-                .padding(.trailing, 22)
             }
             .overlay(alignment: .trailing) {
                 let canvas = IOSTheme.background(scheme)
@@ -241,10 +259,10 @@ private struct HourlyMatrixGridView: View {
         if let med = column.consensus.envelopes[metric]?.median, med.isFinite {
             parts.append("consensus \(formatter.detailed(med, metric: metric))")
         }
-        let modelReads: [String] = modelIDs.prefix(4).compactMap { id in
+        let modelReads: [String] = modelIDs.compactMap { id in
             guard let model = WeatherModel.named(id),
-                  let raw = column.samples[id]?[metric],
-                  raw.isFinite else { return nil }
+                  let sample = column.samples[id],
+                  let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: metric) else { return nil }
             return "\(model.shortName) \(formatter.chipValue(raw, metric: metric))"
         }
         if !modelReads.isEmpty {

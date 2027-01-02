@@ -2276,6 +2276,110 @@ class TestAdversarialHardening(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 canonical_coord_key(bad_lat, bad_lon)
 
+    def test_standalone_consensus_sanitizes_out_of_range_values(self) -> None:
+        """Corrupt negative, >100%, sentinel temp, and invalid pressure readings are rejected or clamped."""
+        base = 1_767_225_600
+        series = [
+            {
+                "id": "ecmwf_ifs025",
+                "name": "ECMWF",
+                "short_name": "ECMWF",
+                "samples": {
+                    base: {
+                        "temperature_c": -999.0,
+                        "precipitation_mm": -5.0,
+                        "cloud_cover_pct": -20.0,
+                        "humidity_pct": -15.0,
+                        "wind_speed_ms": -8.0,
+                        "pressure_hpa": 50.0,
+                    },
+                },
+            },
+            {
+                "id": "gfs_seamless",
+                "name": "GFS",
+                "short_name": "GFS",
+                "samples": {
+                    base: {
+                        "temperature_c": 18.0,
+                        "precipitation_mm": 2.0,
+                        "cloud_cover_pct": 140.0,
+                        "humidity_pct": 130.0,
+                        "wind_speed_ms": 6.0,
+                        "pressure_hpa": 1014.0,
+                    },
+                },
+            },
+            {
+                "id": "icon_seamless",
+                "name": "ICON",
+                "short_name": "ICON",
+                "samples": {
+                    base: {
+                        "temperature_c": 20.0,
+                        "precipitation_mm": 4.0,
+                        "cloud_cover_pct": 60.0,
+                        "humidity_pct": 50.0,
+                        "wind_speed_ms": 8.0,
+                        "pressure_hpa": 1016.0,
+                    },
+                },
+            },
+        ]
+        data = compute_standalone_consensus(
+            city_name="Madrid",
+            latitude=40.42,
+            longitude=-3.70,
+            model_series=series,
+            now_epoch=base,
+        )
+        self.assertEqual(data.current.temperature_c, 19.0)
+        self.assertEqual(data.current.temperature_spread_c, 2.0)
+        self.assertEqual(data.current.cloud_cover_pct, 80.0)
+        self.assertEqual(data.current.humidity_pct, 75.0)
+        self.assertEqual(data.current.wind_speed_ms, 7.0)
+        self.assertEqual(data.current.pressure_hpa, 1015.0)
+        self.assertEqual(data.current.precipitation_mm, 3.0)
+        self.assertIsNone(data.current.models[0]["temperature_c"])
+        self.assertIsNone(data.current.models[0]["wind_speed_ms"])
+        self.assertIsNone(data.current.models[0]["precipitation_mm"])
+        self.assertIsNone(data.current.models[0]["cloud_cover_pct"])
+        self.assertEqual(data.current.models[1]["cloud_cover_pct"], 100.0)
+
+        # Corrupt past-3h pressure (50 hPa / NaN) and corrupt rain_approaching (-5 / 9999 mm) are ignored.
+        series_trend = [
+            {
+                "id": "ecmwf_ifs025",
+                "name": "ECMWF",
+                "short_name": "ECMWF",
+                "samples": {
+                    base - 3 * 3600: {"pressure_hpa": 50.0},
+                    base: {"temperature_c": 18.0, "precipitation_mm": 0.0, "pressure_hpa": 1015.0},
+                    base + 3600: {"temperature_c": 18.0, "precipitation_mm": 9999.0},
+                },
+            },
+            {
+                "id": "gfs_seamless",
+                "name": "GFS",
+                "short_name": "GFS",
+                "samples": {
+                    base - 3 * 3600: {"pressure_hpa": 1012.0},
+                    base: {"temperature_c": 19.0, "precipitation_mm": 0.0, "pressure_hpa": 1015.0},
+                    base + 3600: {"temperature_c": 19.0, "precipitation_mm": -5.0},
+                },
+            },
+        ]
+        trend_data = compute_standalone_consensus(
+            city_name="Madrid",
+            latitude=40.42,
+            longitude=-3.70,
+            model_series=series_trend,
+            now_epoch=base,
+        )
+        self.assertEqual(trend_data.current.pressure_trend_3h_hpa, 3.0)
+        self.assertFalse(trend_data.rain_approaching.approaching)
+        self.assertEqual(trend_data.rain_approaching.rainy_models, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

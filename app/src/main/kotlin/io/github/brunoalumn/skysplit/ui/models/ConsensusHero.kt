@@ -741,7 +741,7 @@ private fun FocusedModelDeltaStrip(
     val fontScale = LocalDensity.current.fontScale
     val isLargeFont = fontScale >= 1.5f
     val modelColor = colors.modelColor(model)
-    val modelVal = hour.modelValues[model]?.valueFor(metric)
+    val modelVal = hour.modelValues[model]?.let { ConsensusEngine.sanitizedMetricValue(it, metric) }
     val consensusVal = hour.envelopeFor(metric)?.median
     val delta = ConsensusEngine.modelDeltaAgainstConsensus(hour, model, metric)
 
@@ -835,7 +835,7 @@ private fun ModelValuesStrip(
         comparison.models.forEach { model ->
             key(model) {
                 val point = hour.modelValues[model]
-                val valueStr = point?.valueFor(metric)
+                val valueStr = point?.let { ConsensusEngine.sanitizedMetricValue(it, metric) }
                     ?.let { formatMetricValue(it, metric, settings) }
                     ?: "–"
                 val isFocused = focusedModel == model

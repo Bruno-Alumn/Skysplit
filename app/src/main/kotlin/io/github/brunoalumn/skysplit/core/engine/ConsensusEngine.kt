@@ -293,46 +293,46 @@ object ConsensusEngine {
                 val pt = alignedByModel.getValue(model)[i] ?: continue
                 modelValues[model] = pt
 
-                pt.temperatureC?.takeIf { it.isFinite() }?.let {
+                sanitizedMetricValue(pt, MetricKind.TEMP)?.let {
                     tempBuf[tempN] = it; tempWBuf[tempN] = w; tempN++; if (ranked) tempRankedN++
                 }
-                pt.apparentTemperatureC?.takeIf { it.isFinite() }?.let {
+                pt.apparentTemperatureC?.takeIf { it.isFinite() && it in -120.0..80.0 }?.let {
                     apparentBuf[apparentN] = it; apparentWBuf[apparentN] = w; apparentN++; if (ranked) apparentRankedN++
                 }
-                pt.dewPointC?.takeIf { it.isFinite() }?.let {
+                pt.dewPointC?.takeIf { it.isFinite() && it in -120.0..70.0 }?.let {
                     dewPointBuf[dewPointN] = it; dewPointWBuf[dewPointN] = w; dewPointN++; if (ranked) dewPointRankedN++
                 }
-                pt.windSpeedMs?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                sanitizedMetricValue(pt, MetricKind.WIND)?.let {
                     windBuf[windN] = it; windWBuf[windN] = w; windN++; if (ranked) windRankedN++
                 }
-                pt.windGustsMs?.takeIf { it.isFinite() && it >= 0.0 }?.let {
-                    gustBuf[gustN] = it; gustWBuf[gustN] = w; gustN++; if (ranked) gustRankedN++
+                pt.windGustsMs?.takeIf { it.isFinite() && it >= -EPSILON && it <= 150.0 }?.let {
+                    gustBuf[gustN] = it.coerceAtLeast(0.0); gustWBuf[gustN] = w; gustN++; if (ranked) gustRankedN++
                 }
                 pt.windDirectionDeg?.takeIf { it.isFinite() }?.let {
-                    val safeSpeed = pt.windSpeedMs?.takeIf { s -> s.isFinite() && s >= 0.0 } ?: 0.0
+                    val safeSpeed = sanitizedMetricValue(pt, MetricKind.WIND) ?: 0.0
                     dirBuf[dirN] = it
                     dirSpeedBuf[dirN] = safeSpeed
                     dirWeightedSpeedBuf[dirN] = safeSpeed * w
                     dirN++
                     if (ranked) dirRankedN++
                 }
-                pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }?.let {
+                sanitizedMetricValue(pt, MetricKind.RAIN)?.let {
                     precipBuf[precipN] = it; precipWBuf[precipN] = w; precipN++; if (ranked) precipRankedN++
                 }
                 pt.precipitationProbabilityPct?.takeIf { it.isFinite() && it >= -EPSILON }?.let {
                     probBuf[probN] = it.coerceIn(0.0, 100.0); probWBuf[probN] = w; probN++; if (ranked) probRankedN++
                 }
-                pt.cloudCoverPct?.takeIf { it.isFinite() && it >= -EPSILON }?.let {
-                    cloudBuf[cloudN] = it.coerceIn(0.0, 100.0); cloudWBuf[cloudN] = w; cloudN++; if (ranked) cloudRankedN++
+                sanitizedMetricValue(pt, MetricKind.CLOUDS)?.let {
+                    cloudBuf[cloudN] = it; cloudWBuf[cloudN] = w; cloudN++; if (ranked) cloudRankedN++
                 }
-                pt.humidityPct?.takeIf { it.isFinite() && it >= -EPSILON }?.let {
-                    humidityBuf[humidityN] = it.coerceIn(0.0, 100.0); humidityWBuf[humidityN] = w; humidityN++; if (ranked) humidityRankedN++
+                sanitizedMetricValue(pt, MetricKind.HUMIDITY)?.let {
+                    humidityBuf[humidityN] = it; humidityWBuf[humidityN] = w; humidityN++; if (ranked) humidityRankedN++
                 }
                 pt.pressureHpa?.takeIf { it.isFinite() && it in 800.0..1100.0 }?.let {
                     pressureBuf[pressureN] = it; pressureWBuf[pressureN] = w; pressureN++; if (ranked) pressureRankedN++
                 }
-                pt.uvIndex?.takeIf { it.isFinite() && it >= 0.0 }?.let {
-                    uvBuf[uvN] = it; uvWBuf[uvN] = w; uvN++; if (ranked) uvRankedN++
+                pt.uvIndex?.takeIf { it.isFinite() && it >= -EPSILON && it <= 30.0 }?.let {
+                    uvBuf[uvN] = it.coerceAtLeast(0.0); uvWBuf[uvN] = w; uvN++; if (ranked) uvRankedN++
                 }
 
                 pt.effectiveRainMm?.takeIf { it.isFinite() }?.let { rainMm ->
@@ -583,7 +583,7 @@ object ConsensusEngine {
             var hi = median
             var count = 0
             for (pt in h.modelValues.values) {
-                val p = pt.pressureHpa?.takeIf { it.isFinite() } ?: continue
+                val p = pt.pressureHpa?.takeIf { it.isFinite() && it in 800.0..1100.0 } ?: continue
                 count++
                 if (p < lo) lo = p
                 if (p > hi) hi = p
@@ -678,7 +678,8 @@ object ConsensusEngine {
         model: WeatherModel,
         metric: MetricKind,
     ): Double? {
-        val modelValue = hour.modelValues[model]?.valueFor(metric)?.takeIf { it.isFinite() } ?: return null
+        val pt = hour.modelValues[model] ?: return null
+        val modelValue = sanitizedMetricValue(pt, metric) ?: return null
         val consensusMedian = hour.envelopeFor(metric)?.median?.takeIf { it.isFinite() } ?: return null
         return (modelValue - consensusMedian).takeIf { it.isFinite() }
     }
@@ -790,6 +791,22 @@ object ConsensusEngine {
         MetricKind.HUMIDITY -> 15.0
     }
 
+    /**
+     * Single source of truth for per-model metric value sanitization across consensus envelopes,
+     * `biggestSplit`, `modelDeltaAgainstConsensus`, charts, hourly matrix, hero chips, share cards,
+     * and peer Home Assistant payloads.
+     */
+    fun sanitizedMetricValue(point: ForecastPoint, metric: MetricKind): Double? {
+        val raw = point.valueFor(metric) ?: return null
+        if (!raw.isFinite()) return null
+        return when (metric) {
+            MetricKind.TEMP -> raw.takeIf { it in -100.0..70.0 }
+            MetricKind.WIND -> raw.takeIf { it >= -EPSILON && it <= 150.0 }?.coerceAtLeast(0.0)
+            MetricKind.RAIN -> raw.takeIf { it >= -EPSILON && it <= 1000.0 }?.coerceAtLeast(0.0)
+            MetricKind.CLOUDS, MetricKind.HUMIDITY -> raw.takeIf { it >= -EPSILON }?.coerceIn(0.0, 100.0)
+        }
+    }
+
     /** Finds the peak disagreement in [comparison] over the next 48 hours for [metric]. */
     fun biggestSplit(comparison: ComparisonData, metric: MetricKind = MetricKind.TEMP): BiggestSplit? {
         return biggestSplit(comparison.hourly, comparison.models, metric)
@@ -823,8 +840,11 @@ object ConsensusEngine {
         var lowestModel: WeatherModel? = null
         var lowestValue = Double.POSITIVE_INFINITY
 
+        var count = 0
         for (model in models) {
-            val value = hour.modelValues[model]?.valueFor(metric)?.takeIf { it.isFinite() } ?: continue
+            val pt = hour.modelValues[model] ?: continue
+            val value = sanitizedMetricValue(pt, metric) ?: continue
+            count++
             if (value > highestValue) {
                 highestValue = value
                 highestModel = model
@@ -834,7 +854,7 @@ object ConsensusEngine {
                 lowestModel = model
             }
         }
-        if (highestModel == null || lowestModel == null) return null
+        if (count < 2 || highestModel == null || lowestModel == null) return null
         val resolvedSpread = highestValue - lowestValue
         if (!resolvedSpread.isFinite() || resolvedSpread < minSplitThreshold(metric) - EPSILON) return null
 

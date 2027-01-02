@@ -32,21 +32,21 @@ enum ForecastAligner {
             let overlapping = overlappingPoints(points, cursor: cursor, lastPrecipCursor: lastPrecipCursor, time: time)
             let precip = accumulate(overlapping, time: time)
             let sample = HourlySample(
-                temperature: interpolate(time, previous, next, \.temperature),
-                apparentTemperature: interpolate(time, previous, next, \.apparentTemperature),
-                dewPoint: interpolate(time, previous, next, \.dewPoint),
-                humidity: interpolate(time, previous, next, \.humidity).flatMap { $0 >= -1e-6 ? min(max($0, 0), 100) : nil },
-                surfacePressure: interpolate(time, previous, next, \.surfacePressure),
-                uvIndex: interpolate(time, previous, next, \.uvIndex).flatMap { $0 >= -1e-6 ? max($0, 0) : nil },
-                windSpeed: interpolate(time, previous, next, \.windSpeed).flatMap { $0 >= -1e-6 ? max($0, 0) : nil },
-                windGusts: interpolate(time, previous, next, \.windGusts).flatMap { $0 >= -1e-6 ? max($0, 0) : nil },
+                temperature: interpolate(time, previous, next, \.temperature, sanitize: { (-100.0...70.0).contains($0) ? $0 : nil }),
+                apparentTemperature: interpolate(time, previous, next, \.apparentTemperature, sanitize: { (-120.0...80.0).contains($0) ? $0 : nil }),
+                dewPoint: interpolate(time, previous, next, \.dewPoint, sanitize: { (-120.0...70.0).contains($0) ? $0 : nil }),
+                humidity: interpolate(time, previous, next, \.humidity, sanitize: { $0 >= -1e-6 ? min(max($0, 0), 100) : nil }),
+                surfacePressure: interpolate(time, previous, next, \.surfacePressure, sanitize: { (800.0...1100.0).contains($0) ? $0 : nil }),
+                uvIndex: interpolate(time, previous, next, \.uvIndex, sanitize: { ($0 >= -1e-6 && $0 <= 30.0) ? max($0, 0) : nil }),
+                windSpeed: interpolate(time, previous, next, \.windSpeed, sanitize: { ($0 >= -1e-6 && $0 <= 150.0) ? max($0, 0) : nil }),
+                windGusts: interpolate(time, previous, next, \.windGusts, sanitize: { ($0 >= -1e-6 && $0 <= 150.0) ? max($0, 0) : nil }),
                 windDirection: interpolateDirection(time, previous, next),
                 precipitation: precip,
                 precipitationProbability: overlapping.compactMap { entry in
                     guard let prob = entry.point.precipitationProbability, prob.isFinite, prob >= -1e-6 else { return nil }
                     return min(max(prob, 0), 100)
                 }.max(),
-                cloudCover: interpolate(time, previous, next, \.cloudCover).flatMap { $0 >= -1e-6 ? min(max($0, 0), 100) : nil },
+                cloudCover: interpolate(time, previous, next, \.cloudCover, sanitize: { $0 >= -1e-6 ? min(max($0, 0), 100) : nil }),
                 weatherCode: resolveWeatherCode(time, previous, next),
                 precipitationStep: precip != nil
                     ? overlapping.compactMap { longStep($0.point) }.max { $0.total < $1.total }
@@ -107,15 +107,18 @@ enum ForecastAligner {
         _ time: Date,
         _ previous: ForecastPoint?,
         _ next: ForecastPoint?,
-        _ value: KeyPath<ForecastPoint, Double?>
+        _ value: KeyPath<ForecastPoint, Double?>,
+        sanitize: (Double) -> Double?
     ) -> Double? {
-        guard let previous, let from = previous[keyPath: value], from.isFinite else { return nil }
+        guard let previous, let rawFrom = previous[keyPath: value], rawFrom.isFinite,
+              let from = sanitize(rawFrom) else { return nil }
         if previous.time == time { return from }
-        guard let next, let to = next[keyPath: value], to.isFinite else { return nil }
+        guard let next, let rawTo = next[keyPath: value], rawTo.isFinite,
+              let to = sanitize(rawTo) else { return nil }
         let gap = next.time.timeIntervalSince(previous.time)
         guard gap > 0, gap <= maxInterpolationGap else { return nil }
         let result = from + (to - from) * time.timeIntervalSince(previous.time) / gap
-        return result.isFinite ? result : nil
+        return result.isFinite ? sanitize(result) : nil
     }
 
     /// Takes the shortest way: halfway between 350° and 10° is 0°, not 180°.

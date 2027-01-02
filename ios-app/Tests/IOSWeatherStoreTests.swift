@@ -31,6 +31,7 @@ private final class FlakyTileServer: URLProtocol {
     nonisolated(unsafe) private static var asked: Set<String> = []
     nonisolated(unsafe) private static var hasRain = false
     nonisolated(unsafe) private static var isBusy = false
+    nonisolated(unsafe) private static var rainStatus: Int? = nil
     nonisolated(unsafe) private static var requests = 0
 
     static var requestCount: Int { lock.withLock { requests } }
@@ -49,8 +50,8 @@ private final class FlakyTileServer: URLProtocol {
         return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
     }
 
-    static func reset(hasRain: Bool, isBusy: Bool = false) {
-        lock.withLock { (asked, requests, Self.hasRain, Self.isBusy) = ([], 0, hasRain, isBusy) }
+    static func reset(hasRain: Bool, isBusy: Bool = false, rainStatus: Int? = nil) {
+        lock.withLock { (asked, requests, Self.hasRain, Self.isBusy, Self.rainStatus) = ([], 0, hasRain, isBusy, rainStatus) }
         setNewest(nil)
     }
 
@@ -59,12 +60,21 @@ private final class FlakyTileServer: URLProtocol {
     override func stopLoading() {}
     override func startLoading() {
         let address = request.url!.absoluteString
-        let (isFirst, hasRain, isBusy) = Self.lock.withLock {
+        let (isFirst, hasRain, isBusy, rainStatus) = Self.lock.withLock {
             Self.requests += MapTiles.isMap(address) ? 1 : 0
-            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy)
+            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy, Self.rainStatus)
         }
         let isList = request.url! == RainViewerParser.timelineURL
-        if hasRain, !isList, !MapTiles.isMap(address) { return }
+        if hasRain, !isList, !MapTiles.isMap(address) {
+            guard let rainStatus else { return }
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: rainStatus, httpVersion: nil, headerFields: ["Content-Type": "image/png"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data())
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let isRefused = isList ? !hasRain : isFirst || !MapTiles.isMap(address)
         let status = isRefused ? (isBusy ? 429 : 500) : 200
         let response = HTTPURLResponse(
@@ -470,6 +480,90 @@ final class IOSWeatherStoreTests: XCTestCase {
         offset = 0
         radar.resumeFromInactive(for: madrid, isDemo: false)
         await waitUntil("images are called recent again") { !radar.isTimelineStale }
+        radar.deactivate()
+    }
+
+    func testImagesAreNoLongerCalledOldOnceTheClockIsRightWhileOffline() async {
+        FlakyTileServer.reset(hasRain: true)
+        nonisolated(unsafe) var offset: TimeInterval = 3600
+        let radar = IOSRadarStore(
+            diskCache: nil, clock: { Date().addingTimeInterval(offset) }, protocolClasses: [FlakyTileServer.self]
+        )
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        XCTAssertTrue(radar.isTimelineStale)
+
+        // Go offline and fix the clock while away.
+        FlakyTileServer.reset(hasRain: false)
+        radar.pauseForInactive()
+        offset = 0
+        radar.resumeFromInactive(for: madrid, isDemo: false)
+        XCTAssertFalse(radar.isTimelineStale)
+        XCTAssertFalse(radar.hasFailed)
+        radar.deactivate()
+    }
+
+    func testClockCorrectionInForegroundWhileOfflineClearsStale() async {
+        FlakyTileServer.reset(hasRain: true)
+        nonisolated(unsafe) var offset: TimeInterval = 3600
+        let radar = IOSRadarStore(
+            diskCache: nil, clock: { Date().addingTimeInterval(offset) }, protocolClasses: [FlakyTileServer.self]
+        )
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        XCTAssertTrue(radar.isTimelineStale)
+
+        FlakyTileServer.reset(hasRain: false)
+        offset = 0
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitUntil("stale flag clears on clock notification") { !radar.isTimelineStale }
+        XCTAssertFalse(radar.hasFailed)
+        radar.deactivate()
+    }
+
+    func testForegroundClockCorrectionClearsPriorOfflineForceFailure() async {
+        FlakyTileServer.reset(hasRain: true)
+        nonisolated(unsafe) var offset: TimeInterval = 3600
+        let radar = IOSRadarStore(
+            diskCache: nil, tileRetryDelay: 0.5, clock: { Date().addingTimeInterval(offset) },
+            protocolClasses: [FlakyTileServer.self]
+        )
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("the list loads") { radar.timeline != nil }
+        XCTAssertTrue(radar.isTimelineStale)
+
+        // Go offline while clock is still ahead and trigger a forced refresh via scrub -> hasFailed becomes true.
+        FlakyTileServer.reset(hasRain: false)
+        radar.selectFrame(0)
+        await waitUntil("forced offline refresh fails") { radar.hasFailed }
+        XCTAssertTrue(radar.hasFailed)
+
+        // Fix the clock while still offline in the foreground -> both isTimelineStale and hasFailed clear.
+        offset = 0
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitUntil("stale and failed clear on clock fix") { !radar.isTimelineStale && !radar.hasFailed }
+        XCTAssertFalse(radar.isTimelineStale)
+        XCTAssertFalse(radar.hasFailed)
+        radar.deactivate()
+    }
+
+    func testExpiredTileErrorKeepsTimelineStaleWhileOffline() async {
+        FlakyTileServer.reset(hasRain: true, rainStatus: 404)
+        let radar = IOSRadarStore(diskCache: nil, protocolClasses: [FlakyTileServer.self])
+        radar.activate(for: madrid, isDemo: false)
+        await waitUntil("404 marks timeline stale") { radar.timeline != nil && radar.isTimelineStale }
+
+        // Offline reload() + background/resume must NOT drop 404 staleness until a newer manifest loads.
+        FlakyTileServer.reset(hasRain: false)
+        radar.reload()
+        await waitUntil("offline reload fails") { radar.hasFailed }
+        XCTAssertTrue(radar.isTimelineStale)
+
+        radar.pauseForInactive()
+        radar.resumeFromInactive(for: madrid, isDemo: false)
+        await waitUntil("offline resume retries and keeps stale") { !radar.isLoading && radar.isTimelineStale }
+        XCTAssertTrue(radar.isTimelineStale)
+        XCTAssertTrue(radar.hasFailed)
         radar.deactivate()
     }
 

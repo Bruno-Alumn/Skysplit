@@ -927,6 +927,35 @@ def _extract_open_meteo_hourly(
     }
 
 
+def _sanitize_temp(value: Any) -> float | None:
+    v = _safe_float(value)
+    return v if v is not None and -100.0 <= v <= 70.0 else None
+
+
+def _sanitize_apparent_temp(value: Any) -> float | None:
+    v = _safe_float(value)
+    return v if v is not None and -120.0 <= v <= 80.0 else None
+
+
+def _sanitize_nonneg(value: Any, *, max_val: float) -> float | None:
+    v = _safe_float(value)
+    if v is None or v < -1e-6 or v > max_val:
+        return None
+    return max(v, 0.0)
+
+
+def _sanitize_pct(value: Any) -> float | None:
+    v = _safe_float(value)
+    if v is None or v < -1e-6:
+        return None
+    return min(max(v, 0.0), 100.0)
+
+
+def _sanitize_pressure(value: Any) -> float | None:
+    v = _safe_float(value)
+    return v if v is not None and 800.0 <= v <= 1100.0 else None
+
+
 def _extract_met_norway_hourly(payload: dict[str, Any]) -> dict[str, Any]:
     """Extract aligned epoch -> sample map from MET Norway Locationforecast 2.0 JSON."""
     props = payload.get("properties") if isinstance(payload.get("properties"), dict) else {}
@@ -1100,33 +1129,42 @@ def compute_standalone_consensus(
             sample = m["samples"].get(hour_epoch)
             if not sample:
                 continue
-            t = sample.get("temperature_c")
+            t = _sanitize_temp(sample.get("temperature_c"))
             if t is not None:
                 temps.append(t)
-            if sample.get("apparent_temperature_c") is not None:
-                apparents.append(sample["apparent_temperature_c"])
-            p = sample.get("precipitation_mm")
+            app_t = _sanitize_apparent_temp(sample.get("apparent_temperature_c"))
+            if app_t is not None:
+                apparents.append(app_t)
+            p = _sanitize_nonneg(sample.get("precipitation_mm"), max_val=1000.0)
             if p is not None:
                 precips.append(p)
                 rain_reporting += 1
                 if p >= 0.1:
                     rainy_count += 1
-            if sample.get("precipitation_probability_pct") is not None:
-                precip_probs.append(sample["precipitation_probability_pct"])
-            if sample.get("cloud_cover_pct") is not None:
-                clouds.append(sample["cloud_cover_pct"])
-            if sample.get("humidity_pct") is not None:
-                humidities.append(sample["humidity_pct"])
-            if sample.get("wind_speed_ms") is not None:
-                winds.append(sample["wind_speed_ms"])
-            if sample.get("wind_direction_deg") is not None:
-                wind_dirs.append(sample["wind_direction_deg"])
-            if sample.get("wind_gust_ms") is not None:
-                gusts.append(sample["wind_gust_ms"])
-            if sample.get("pressure_hpa") is not None:
-                pressures.append(sample["pressure_hpa"])
-            if sample.get("uv_index") is not None:
-                uvs.append(sample["uv_index"])
+            pp = _sanitize_pct(sample.get("precipitation_probability_pct"))
+            if pp is not None:
+                precip_probs.append(pp)
+            cc = _sanitize_pct(sample.get("cloud_cover_pct"))
+            if cc is not None:
+                clouds.append(cc)
+            rh = _sanitize_pct(sample.get("humidity_pct"))
+            if rh is not None:
+                humidities.append(rh)
+            ws = _sanitize_nonneg(sample.get("wind_speed_ms"), max_val=150.0)
+            if ws is not None:
+                winds.append(ws)
+            wd = _safe_float(sample.get("wind_direction_deg"))
+            if wd is not None:
+                wind_dirs.append(wd)
+            wg = _sanitize_nonneg(sample.get("wind_gust_ms"), max_val=150.0)
+            if wg is not None:
+                gusts.append(wg)
+            pr = _sanitize_pressure(sample.get("pressure_hpa"))
+            if pr is not None:
+                pressures.append(pr)
+            uv = _sanitize_nonneg(sample.get("uv_index"), max_val=30.0)
+            if uv is not None:
+                uvs.append(uv)
             if sample.get("wmo_code") is not None:
                 wmos.append(sample["wmo_code"])
 
@@ -1136,13 +1174,9 @@ def compute_standalone_consensus(
                     "name": m["name"],
                     "short_name": m["short_name"],
                     "temperature_c": round(t, 1) if t is not None else None,
-                    "wind_speed_ms": round(sample["wind_speed_ms"], 1)
-                    if sample.get("wind_speed_ms") is not None
-                    else None,
+                    "wind_speed_ms": round(ws, 1) if ws is not None else None,
                     "precipitation_mm": round(p, 2) if p is not None else None,
-                    "cloud_cover_pct": round(sample["cloud_cover_pct"], 0)
-                    if sample.get("cloud_cover_pct") is not None
-                    else None,
+                    "cloud_cover_pct": round(cc, 0) if cc is not None else None,
                     "wmo_code": sample.get("wmo_code"),
                     "weight": None,
                 }
@@ -1205,10 +1239,10 @@ def compute_standalone_consensus(
     # Pressure 3h trend: prefer past 3h if models include it, else next 3h delta.
     pressure_trend_3h: float | None = None
     past_3h_pressures = [
-        m["samples"][base_hour - 3 * 3600]["pressure_hpa"]
+        p
         for m in active_series
         if (base_hour - 3 * 3600) in m["samples"]
-        and m["samples"][base_hour - 3 * 3600].get("pressure_hpa") is not None
+        and (p := _sanitize_pressure(m["samples"][base_hour - 3 * 3600].get("pressure_hpa"))) is not None
     ]
     if current_agg["pressure_hpa"] is not None:
         if past_3h_pressures:
@@ -1235,9 +1269,12 @@ def compute_standalone_consensus(
         first_hit: int | None = None
         for idx, ep in enumerate(next_12_epochs):
             sample = m["samples"].get(ep)
-            if sample and sample.get("precipitation_mm") is not None:
+            if not sample:
+                continue
+            precip_val = _sanitize_nonneg(sample.get("precipitation_mm"), max_val=1000.0)
+            if precip_val is not None:
                 has_any_precip_field = True
-                if sample["precipitation_mm"] >= 0.1 and first_hit is None:
+                if precip_val >= 0.1 and first_hit is None:
                     first_hit = idx
         if has_any_precip_field:
             total_rain_models += 1

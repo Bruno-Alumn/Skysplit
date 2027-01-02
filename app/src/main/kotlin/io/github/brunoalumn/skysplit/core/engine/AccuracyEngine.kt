@@ -882,17 +882,38 @@ object AccuracyEngine {
             )
         }
 
-        val pendingGroups = groupPending(history.pending)
+        val activePending = if (nowMillis != null) {
+            val oldestPending = if (nowMillis < Long.MIN_VALUE + MAX_PENDING_AGE_MILLIS) {
+                Long.MIN_VALUE
+            } else {
+                nowMillis - MAX_PENDING_AGE_MILLIS
+            }
+            val maxLeadWindow = (LEAD_HOURS.max() + 1L) * ForecastAligner.HOUR_MILLIS
+            val newestPending = if (nowMillis > Long.MAX_VALUE - maxLeadWindow) {
+                Long.MAX_VALUE
+            } else {
+                nowMillis + maxLeadWindow
+            }
+            deduplicatePending(
+                history.pending.mapNotNull { snap ->
+                    if (snap.targetEpochMillis !in oldestPending..newestPending) return@mapNotNull null
+                    sanitizeSnapshot(snap)
+                },
+            )
+        } else {
+            history.pending
+        }
+        val pendingGroups = groupPending(activePending)
         val nextVerification = pendingGroups.minOfOrNull { group -> group.maxOf { it.maturityEpochMillis } }
         val hasAnyRanked = scores.any { it.rank != null }
         val rankingReady = if (hasAnyRanked) null else computeRankingReadyMillis(entries.associate { it.model.wireId to it.metricSampleCount }, pendingGroups)
 
-        val trend = computeTrend(history.copy(buckets = cleanBuckets), metric, nowMillis = nowMillis)
+        val trend = computeTrend(history.copy(pending = activePending, buckets = cleanBuckets), metric, nowMillis = nowMillis)
         val tempSummary = AccuracySummary(
             cityName = cityName,
             windowDays = WINDOW_DAYS,
             scores = scores,
-            pendingCount = history.pending.size,
+            pendingCount = activePending.size,
             nextVerificationMillis = nextVerification,
             rankingReadyMillis = rankingReady,
             headline = "",

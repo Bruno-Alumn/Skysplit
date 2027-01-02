@@ -289,8 +289,8 @@ object ShareCardRenderer {
             dotPaint.color = colors.modelColor(model).toArgb()
             canvas.drawCircle(x + 11f, y - 9f, 8.5f, dotPaint)
 
-            val valText = current?.modelValues?.get(model)?.valueFor(metric)
-                ?.takeIf { it.isFinite() }
+            val valText = current?.modelValues?.get(model)
+                ?.let { ConsensusEngine.sanitizedMetricValue(it, metric) }
                 ?.let { formatMetricValue(it, metric, settings) } ?: "–"
             inkPaint.textSize = if (hasFourModelRows) 27f else 29f
             inkPaint.typeface = boldTypeface
@@ -589,7 +589,7 @@ object ShareCardRenderer {
             }
 
             comparison.models.forEachIndexed { mIdx, model ->
-                val raw = h.modelValues[model]?.valueFor(metric)
+                val raw = h.modelValues[model]?.let { ConsensusEngine.sanitizedMetricValue(it, metric) }
                 if (raw != null && raw.isFinite()) {
                     val c = convertMetric(raw, metric, settings)
                     if (c.isFinite()) {

@@ -5,6 +5,8 @@ import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.AccuracyTrend
 import io.github.brunoalumn.skysplit.core.model.AccuracyTrendPoint
+import io.github.brunoalumn.skysplit.core.model.AppSettings
+import io.github.brunoalumn.skysplit.core.model.ModelAccuracyScore
 import io.github.brunoalumn.skysplit.core.model.ModelAccuracyTrend
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -325,16 +327,61 @@ class AccuracyScrubAndAemetCtaTest {
     }
 
     @Test
-    fun `trend follows the order of the ranking, without the models it lacks`() {
-        fun series(model: WeatherModel, score: Double) =
-            ModelAccuracyTrend(model, listOf(AccuracyTrendPoint(utcDay = 1, score = score)), latestScore = score)
+    fun `trend follows the order of the ranking, without the models it lacks, and recomputes days`() {
+        fun series(model: WeatherModel, days: List<Int>, score: Double) =
+            ModelAccuracyTrend(model, days.map { AccuracyTrendPoint(utcDay = it, score = score) }, latestScore = score)
         val trend = AccuracyTrend(
-            days = listOf(1),
-            series = listOf(series(WeatherModel.GEM, 90.0), series(WeatherModel.GFS, 80.0), series(WeatherModel.ICON, 70.0)),
+            days = listOf(1, 2, 5),
+            series = listOf(
+                series(WeatherModel.GEM, listOf(5), 90.0),
+                series(WeatherModel.GFS, listOf(1, 2), 80.0),
+                series(WeatherModel.ICON, listOf(5), 70.0),
+            ),
         )
         val ordered = trend.orderedBy(listOf(WeatherModel.ICON, WeatherModel.ECMWF, WeatherModel.GEM, WeatherModel.ICON))
         assertEquals(listOf(WeatherModel.ICON, WeatherModel.GEM), ordered.series.map { it.model })
-        assertEquals(listOf(1), ordered.days)
+        assertEquals(listOf(5), ordered.days)
+    }
+
+    @Test
+    fun `findAccuracyLeaderHighlight honors SCORE_PRECISION and row a11y uses selected metric check count`() {
+        val leader = ModelAccuracyScore(
+            model = WeatherModel.ECMWF,
+            rank = 1,
+            overallScore = 85.0,
+            rainScore = 85.0,
+            sampleCount = 20,
+            rainSampleCount = 12,
+        )
+        val runnerUp = ModelAccuracyScore(
+            model = WeatherModel.GFS,
+            rank = 2,
+            overallScore = 80.0 + 1e-12,
+            rainScore = 80.0 + 1e-12,
+            sampleCount = 20,
+            rainSampleCount = 12,
+        )
+        val ranked = rankAccuracyScores(listOf(leader, runnerUp), AccuracyMetric.RAIN)
+        assertTrue(findAccuracyLeaderHighlight(ranked, AccuracyMetric.RAIN) != null)
+        val summary = buildAccuracyRowA11ySummary(
+            rank = 1,
+            score = leader,
+            selectedMetric = AccuracyMetric.RAIN,
+            settings = AppSettings(),
+        )
+        assertTrue(summary.contains("12 checks"), "Expected metric-specific rain check count in: $summary")
+        assertFalse(summary.contains("20 checks"), "Must not speak overall check count on Rain tab: $summary")
+        assertTrue(shouldUseAccuracyMetricGrid(availableWidthDp = 360f, fontScale = 2.0f))
+        assertFalse(shouldUseAccuracyMetricGrid(availableWidthDp = 360f, fontScale = 1.5f))
+        assertFalse(shouldUseAccuracyMetricGrid(availableWidthDp = 500f, fontScale = 2.0f))
+
+        // RTL vs LTR metric tab auto-scroll mirroring (content=500px, viewport=300px, maxScroll=200px).
+        // LTR: first tab at x=0..80 -> target=0; last tab at x=420..500 -> target=200.
+        assertEquals(0, io.github.brunoalumn.skysplit.ui.models.computeMetricTabScrollTargetPx(0, 80, 300, 200, isRtl = false))
+        assertEquals(200, io.github.brunoalumn.skysplit.ui.models.computeMetricTabScrollTargetPx(420, 80, 300, 200, isRtl = false))
+        // RTL: first tab lies on physical right (x=420..500) -> scroll=0; last tab lies on physical left (x=0..80) -> scroll=200.
+        assertEquals(0, io.github.brunoalumn.skysplit.ui.models.computeMetricTabScrollTargetPx(420, 80, 300, 200, isRtl = true))
+        assertEquals(200, io.github.brunoalumn.skysplit.ui.models.computeMetricTabScrollTargetPx(0, 80, 300, 200, isRtl = true))
     }
 
     @Test

@@ -9,6 +9,7 @@ import UIKit
 struct ModelsView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
+    var hasBottomTabBar: Bool = true
     var showDetailLocationHeader: Bool = false
     var demoScrollTarget: String? = nil
     var demoExpandAdvisories: Bool = false
@@ -130,6 +131,7 @@ struct ModelsView: View {
                                 formatter: store.formatter,
                                 labels: store.timeLabels,
                                 horizonLabel: chartHorizonLabel,
+                                chartHeight: useTwoColumns ? 264 : 222,
                                 scrubber: store.scrubber
                             )
                         }
@@ -184,7 +186,7 @@ struct ModelsView: View {
                 }
                 .padding(.horizontal, useTwoColumns ? 28 : (isRegularWidth ? 24 : IOSTheme.horizontalPadding))
                 .padding(.top, useTwoColumns ? 10 : 4)
-                .padding(.bottom, isRegularWidth ? 36 : 84)
+                .padding(.bottom, hasBottomTabBar ? 84 : 36)
             }
             .softBottomScrollEdge()
             .measureWidth($containerWidth)
@@ -269,17 +271,22 @@ struct ModelsView: View {
     @ViewBuilder
     private var metricHeaderRow: some View {
         let accent = IOSTheme.accent(scheme, contrast: contrast)
+        let metricBar = IOSSegmentedBar(items: Metric.allCases, selection: $store.metric) { $0.title }
+            .frame(maxWidth: useTwoColumns ? 460 : .infinity, alignment: .leading)
+
         if let dayIdx = store.selectedDayIndex, store.days.indices.contains(dayIdx) {
             let dayPill = Button {
                 store.toggleDaySelection(at: dayIdx)
             } label: {
                 HStack(spacing: 4) {
                     Text(store.timeLabels.weekday(store.days[dayIdx].start))
+                        .lineLimit(1)
                     Image(systemName: "xmark")
                         .font(.caption2.weight(.bold))
                         .accessibilityHidden(true)
                 }
                 .font(.caption.weight(.semibold))
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
                 .background(Capsule().fill(accent.opacity(contrast == .increased ? 0.18 : 0.14)))
@@ -294,19 +301,19 @@ struct ModelsView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Clear day filter \(store.timeLabels.weekday(store.days[dayIdx].start))")
 
-            if dynamicTypeSize.isAccessibilitySize || effectiveWidth < 360 {
+            if dynamicTypeSize.isAccessibilitySize || effectiveWidth < 520 {
                 VStack(alignment: .leading, spacing: 6) {
-                    IOSSegmentedBar(items: Metric.allCases, selection: $store.metric) { $0.title }
+                    metricBar
                     dayPill
                 }
             } else {
                 HStack(spacing: 10) {
-                    IOSSegmentedBar(items: Metric.allCases, selection: $store.metric) { $0.title }
+                    metricBar
                     dayPill
                 }
             }
         } else {
-            IOSSegmentedBar(items: Metric.allCases, selection: $store.metric) { $0.title }
+            metricBar
         }
     }
 
@@ -1134,7 +1141,9 @@ private struct ModelChipsBar: View {
                 let isEnabled = store.isModelEnabled(model.id)
                 let isFocused = isEnabled && scrubber.focusedModelID == model.id
                 let isDimmed = hasFocus && !isFocused
-                let currentValue = store.activeChartComparison?.sample(model.id, at: hour)?[store.metric]
+                let currentValue = store.activeChartComparison?.sample(model.id, at: hour).flatMap {
+                    ConsensusEngine.sanitizedMetricValue($0, metric: store.metric)
+                }
                 let status = store.statuses[model.id]
                 let needsKeyAction: Bool = {
                     if case .needsKey = status { return true }

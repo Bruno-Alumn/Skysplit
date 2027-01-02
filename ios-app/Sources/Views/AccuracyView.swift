@@ -6,6 +6,7 @@ import SwiftUI
 struct AccuracyView: View {
     @ObservedObject var store: IOSWeatherStore
     let isRegularWidth: Bool
+    var hasBottomTabBar: Bool = true
     var demoScrollTarget: String? = nil
 
     @Environment(\.colorScheme) private var scheme
@@ -90,7 +91,11 @@ struct AccuracyView: View {
                             }
                         } else {
                             leaderCallout
-                            trendSection(chartHeight: dynamicTypeSize.isAccessibilitySize ? 182 : 162)
+                            trendSection(
+                                chartHeight: dynamicTypeSize.isAccessibilitySize
+                                    ? 196
+                                    : (rankedTrend.series.count >= 6 ? 184 : 162)
+                            )
                                 .id("trend")
                             HairlineDivider()
                             leaderboardSection
@@ -105,7 +110,7 @@ struct AccuracyView: View {
                 }
                 .padding(.horizontal, useTwoColumns ? 28 : (isRegularWidth ? 24 : IOSTheme.horizontalPadding))
                 .padding(.top, 12)
-                .padding(.bottom, isRegularWidth ? 36 : 84)
+                .padding(.bottom, hasBottomTabBar ? 84 : 36)
             }
             .softBottomScrollEdge()
             .measureWidth($containerWidth)
@@ -223,6 +228,7 @@ struct AccuracyView: View {
             IOSSegmentedBar(items: AccuracyMetric.allCases, selection: $store.accuracyMetric) {
                 AccuracyLabels.title(of: $0)
             }
+            .frame(maxWidth: useTwoColumns ? 420 : .infinity, alignment: .leading)
         }
     }
 
@@ -712,6 +718,11 @@ struct AccuracyView: View {
 /// Fritsch–Carlson monotone cubic splines, vertical hairline scrub rule, haloed curve markers,
 /// clamped floating tabular tooltip, and crisp touch-to-scrub / tap-to-dismiss gestures.
 private struct AccuracyTrendChartView: View {
+    private enum ScrubAxis {
+        case horizontal
+        case vertical
+    }
+
     let trend: AccuracyTrend
     let metric: AccuracyMetric
     let cityID: Int?
@@ -722,6 +733,7 @@ private struct AccuracyTrendChartView: View {
     @State private var draggedDayIndex: Int?
     @State private var pinnedDayIndex: Int?
     @State private var dismissedDemoScrub = false
+    @State private var scrubAxis: ScrubAxis?
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
@@ -889,15 +901,23 @@ private struct AccuracyTrendChartView: View {
 
         let trendDateView = Group {
             if let activeDay {
+                let accent = IOSTheme.accent(scheme, contrast: contrast)
                 Button {
                     draggedDayIndex = nil
                     pinnedDayIndex = nil
                     dismissedDemoScrub = true
                 } label: {
-                    Text(Self.dayLabel(activeDay))
-                        .font(.caption.weight(.semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
+                    HStack(spacing: 4) {
+                        Text(Self.dayLabel(activeDay))
+                        Image(systemName: "xmark")
+                            .font(.caption2.weight(.bold))
+                            .accessibilityHidden(true)
+                    }
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(accent)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Scrubbed date \(Self.dayLabel(activeDay)), tap to clear")
@@ -1081,6 +1101,7 @@ private struct AccuracyTrendChartView: View {
                             AccuracyTrendTooltip(
                                 dateLabel: Self.dayLabel(activeDay),
                                 rows: rows,
+                                maxHeight: max(plot.height - 2, 88),
                                 reduceTransparency: reduceTransparency
                             )
                             .frame(width: clampedTooltipW)
@@ -1090,27 +1111,43 @@ private struct AccuracyTrendChartView: View {
                 }
                 .environment(\.layoutDirection, .leftToRight)
                 .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 10)
                         .onChanged { value in
-                            let next = nearestDayIndex(at: value.location.x, in: plot)
-                            if draggedDayIndex != next {
-                                draggedDayIndex = next
+                            let dx = abs(value.translation.width)
+                            let dy = abs(value.translation.height)
+                            if scrubAxis == nil, max(dx, dy) >= 8 {
+                                scrubAxis = dx > dy * 1.15 ? .horizontal : .vertical
+                            }
+                            if scrubAxis == .horizontal {
+                                let next = nearestDayIndex(at: value.location.x, in: plot)
+                                if draggedDayIndex != next {
+                                    draggedDayIndex = next
+                                }
                             }
                         }
                         .onEnded { value in
-                            let nearest = nearestDayIndex(at: value.location.x, in: plot)
-                            let isTap = hypot(value.translation.width, value.translation.height) <= 8
-                            if isTap, let nearest {
-                                let previousActive = pinnedDayIndex ?? resolvedDemoIndex
-                                pinnedDayIndex = previousActive == nearest ? nil : nearest
-                            } else if let nearest {
+                            if scrubAxis == .horizontal, let nearest = nearestDayIndex(at: value.location.x, in: plot) {
                                 pinnedDayIndex = nearest
+                                dismissedDemoScrub = true
                             }
-                            dismissedDemoScrub = true
                             draggedDayIndex = nil
+                            scrubAxis = nil
                         }
                 )
+                .simultaneousGesture(
+                    SpatialTapGesture(count: 1)
+                        .onEnded { value in
+                            if let nearest = nearestDayIndex(at: value.location.x, in: plot) {
+                                let previousActive = pinnedDayIndex ?? resolvedDemoIndex
+                                pinnedDayIndex = previousActive == nearest ? nil : nearest
+                                dismissedDemoScrub = true
+                            }
+                        }
+                )
+                .onDisappear {
+                    scrubAxis = nil
+                }
             }
             .frame(height: chartHeight)
             .accessibilityElement(children: .ignore)
@@ -1249,6 +1286,7 @@ private struct AccuracyTrendChartView: View {
     private struct AccuracyTrendTooltip: View {
         let dateLabel: String
         let rows: [ScrubRow]
+        let maxHeight: CGFloat
         let reduceTransparency: Bool
 
         @Environment(\.colorScheme) private var scheme
@@ -1256,40 +1294,46 @@ private struct AccuracyTrendChartView: View {
 
         var body: some View {
             let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
-            VStack(alignment: .leading, spacing: rows.count > 5 ? 1.5 : 2.5) {
+            let compact = rows.count >= 6 || maxHeight < 132
+            let rowFontSize: CGFloat = compact ? 9.5 : 10.5
+            let headerFontSize: CGFloat = compact ? 10 : 11
+            let dotSize: CGFloat = compact ? 5 : 6
+            VStack(alignment: .leading, spacing: compact ? 1.0 : (rows.count > 4 ? 1.5 : 2.5)) {
                 HStack(spacing: 4) {
                     Text(dateLabel)
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: headerFontSize, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     Text("pts")
-                        .font(.system(size: 9.5, weight: .medium))
+                        .font(.system(size: compact ? 8.5 : 9.5, weight: .medium))
                         .foregroundStyle(secondaryInk)
                 }
-                .padding(.bottom, 1)
+                .padding(.bottom, compact ? 0.5 : 1)
 
                 ForEach(rows) { row in
                     HStack(spacing: 5) {
                         Circle()
                             .fill(row.color)
-                            .frame(width: 6, height: 6)
+                            .frame(width: dotSize, height: dotSize)
                         Text(row.shortName)
-                            .font(.system(size: 10.5, weight: .medium))
+                            .font(.system(size: rowFontSize, weight: .medium))
                             .foregroundStyle(secondaryInk)
                             .lineLimit(1)
                             .minimumScaleFactor(0.85)
                         Spacer(minLength: 4)
                         Text("\(Int(row.score.rounded()))")
-                            .font(.system(size: 10.5, weight: .semibold))
+                            .font(.system(size: rowFontSize, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(.primary)
                     }
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.vertical, compact ? 4.5 : 6)
+            .frame(maxHeight: maxHeight, alignment: .top)
+            .clipped()
             .background(tooltipBackground)
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)

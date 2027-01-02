@@ -337,7 +337,7 @@ struct RootView: View {
         let effectiveDetailWidth = detailWidth > 0 ? detailWidth : 740
         let detailIsRegular = effectiveDetailWidth >= 560
         let pickerWidth = min(max(effectiveDetailWidth * 0.34, 236), 270)
-        let titleMaxWidth = max(min((effectiveDetailWidth - pickerWidth) * 0.5 - 24, 300), 148)
+        let titleMaxWidth = max(min((effectiveDetailWidth - pickerWidth) * 0.5 - 24, 300), 112)
         let useScaledDetailHeader = dynamicTypeSize.isAccessibilitySize && store.tab != .radar
 
         return NavigationSplitView(columnVisibility: $splitVisibility) {
@@ -350,6 +350,7 @@ struct RootView: View {
                         ModelsView(
                             store: store,
                             isRegularWidth: detailIsRegular,
+                            hasBottomTabBar: false,
                             showDetailLocationHeader: useScaledDetailHeader,
                             demoScrollTarget: initialDemoScrollTarget,
                             demoExpandAdvisories: initialDemoExpandAdvisories,
@@ -362,6 +363,7 @@ struct RootView: View {
                         AccuracyView(
                             store: store,
                             isRegularWidth: detailIsRegular,
+                            hasBottomTabBar: false,
                             demoScrollTarget: initialDemoScrollTarget
                         )
                     }

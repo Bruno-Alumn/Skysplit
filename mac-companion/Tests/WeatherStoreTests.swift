@@ -27,6 +27,7 @@ private final class FlakyTileServer: URLProtocol {
     nonisolated(unsafe) private static var asked: Set<String> = []
     nonisolated(unsafe) private static var hasRain = false
     nonisolated(unsafe) private static var isBusy = false
+    nonisolated(unsafe) private static var rainStatus: Int? = nil
     nonisolated(unsafe) private static var requests = 0
 
     static var requestCount: Int { lock.withLock { requests } }
@@ -40,8 +41,8 @@ private final class FlakyTileServer: URLProtocol {
         return Data(#"{"host":"https://tilecache.rainviewer.com","radar":{"past":[\#(past)],"nowcast":[]}}"#.utf8)
     }
 
-    static func reset(hasRain: Bool, isBusy: Bool = false) {
-        lock.withLock { (asked, requests, Self.hasRain, Self.isBusy) = ([], 0, hasRain, isBusy) }
+    static func reset(hasRain: Bool, isBusy: Bool = false, rainStatus: Int? = nil) {
+        lock.withLock { (asked, requests, Self.hasRain, Self.isBusy, Self.rainStatus) = ([], 0, hasRain, isBusy, rainStatus) }
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -49,12 +50,21 @@ private final class FlakyTileServer: URLProtocol {
     override func stopLoading() {}
     override func startLoading() {
         let address = request.url!.absoluteString
-        let (isFirst, hasRain, isBusy) = Self.lock.withLock {
+        let (isFirst, hasRain, isBusy, rainStatus) = Self.lock.withLock {
             Self.requests += MapTiles.isMap(address) ? 1 : 0
-            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy)
+            return (Self.asked.insert(address).inserted, Self.hasRain, Self.isBusy, Self.rainStatus)
         }
         let isList = request.url! == RainViewerParser.timelineURL
-        if hasRain, !isList, !MapTiles.isMap(address) { return }
+        if hasRain, !isList, !MapTiles.isMap(address) {
+            guard let rainStatus else { return }
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: rainStatus, httpVersion: nil, headerFields: ["Content-Type": "image/png"]
+            )!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data())
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let isRefused = isList ? !hasRain : isFirst || !MapTiles.isMap(address)
         let status = isRefused ? (isBusy ? 429 : 500) : 200
         let response = HTTPURLResponse(
@@ -207,6 +217,44 @@ struct WeatherStoreTests {
         expect(asked > 0 && FlakyTileServer.requestCount == asked, "a server that asks for time is left alone")
         expect(patient.hasFailed && patient.isServerBusy, "the radar says that its server is busy")
         waiting.cancel()
+
+        // Clock corrected while offline clears clock-induced staleness immediately without marking failed.
+        FlakyTileServer.reset(hasRain: true)
+        nonisolated(unsafe) var clockOffset: TimeInterval = 3600
+        let clockRadar = RadarStore(
+            loader: RadarTileLoader(disk: nil, protocolClasses: [FlakyTileServer.self]),
+            clock: { Date().addingTimeInterval(clockOffset) }
+        )
+        clockRadar.setViewport(CGSize(width: 400, height: 400), scale: 2)
+        let clockTask = Task { await clockRadar.run(latitude: madrid.latitude, longitude: madrid.longitude) }
+        await waitUntil { clockRadar.timeline != nil }
+        expect(clockRadar.isTimelineStale, "fast clock marks radar images stale")
+        FlakyTileServer.reset(hasRain: false)
+        clockOffset = 0
+        NotificationCenter.default.post(name: .NSSystemClockDidChange, object: nil)
+        await waitUntil { !clockRadar.isTimelineStale }
+        expect(!clockRadar.isTimelineStale && !clockRadar.hasFailed, "fixing the clock while offline clears stale banner")
+        clockTask.cancel()
+
+        // HTTP 404 expired-tile error stays flagged across offline retry() and popover stop()/reopen until a newer manifest loads.
+        FlakyTileServer.reset(hasRain: true, rainStatus: 404)
+        let expiredRadar = RadarStore(
+            loader: RadarTileLoader(disk: nil, protocolClasses: [FlakyTileServer.self])
+        )
+        expiredRadar.setViewport(CGSize(width: 400, height: 400), scale: 2)
+        let expiredTask1 = Task { await expiredRadar.run(latitude: madrid.latitude, longitude: madrid.longitude) }
+        await waitUntil { expiredRadar.timeline != nil && expiredRadar.isTimelineStale }
+        expect(expiredRadar.isTimelineStale, "404 tile marks macOS timeline stale")
+        FlakyTileServer.reset(hasRain: false)
+        expiredRadar.retry()
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        expect(expiredRadar.isTimelineStale, "offline retry preserves 404 staleness when no new manifest loads")
+        expiredTask1.cancel()
+        await expiredTask1.value
+        let expiredTask2 = Task { await expiredRadar.run(latitude: madrid.latitude, longitude: madrid.longitude) }
+        await waitUntil { expiredRadar.isTimelineStale }
+        expect(expiredRadar.isTimelineStale, "reopening popover after stop() still flags dead 404 timeline")
+        expiredTask2.cancel()
 
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
         try? FileManager.default.removeItem(at: folder)

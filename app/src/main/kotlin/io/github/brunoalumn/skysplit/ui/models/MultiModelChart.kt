@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
@@ -30,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -48,6 +50,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -69,6 +73,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import io.github.brunoalumn.skysplit.R
+import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
@@ -251,7 +256,7 @@ internal fun buildMultiModelChartA11ySummary(
     }
 
     if (validCount == 0) {
-        return "${metric.label} forecast chart, no data available"
+        return "${metric.spokenName} forecast chart, no data available"
     }
 
     if (metric == MetricKind.RAIN && maxVal < 0.05) {
@@ -262,7 +267,7 @@ internal fun buildMultiModelChartA11ySummary(
         val onlyIdx = maxIdx.coerceAtLeast(0)
         val timeText = formatDayAndTime(pts[onlyIdx].epochMillis, timeZoneId, use24Hour)
         val valText = formatMetricValue(maxVal, metric, settings)
-        return "${metric.label} forecast for $timeText: $valText across $modelCountText"
+        return "${metric.spokenName} forecast for $timeText: $valText across $modelCountText"
     }
 
     val loText = formatMetricValue(minVal, metric, settings)
@@ -308,7 +313,7 @@ internal fun buildMultiModelChartA11ySummary(
     } else {
         ""
     }
-    return "${metric.label} forecast for $horizon, $trendPhrase$gustPart$spreadPart across $modelCountText"
+    return "${metric.spokenName} forecast for $horizon, $trendPhrase$gustPart$spreadPart across $modelCountText"
 }
 
 internal fun buildMultiModelChartScrubState(
@@ -552,7 +557,7 @@ private fun buildPrecomputedChart(
         }
 
         models.forEachIndexed { mIdx, model ->
-            val raw = h.modelValues[model]?.valueFor(metric)
+            val raw = h.modelValues[model]?.let { ConsensusEngine.sanitizedMetricValue(it, metric) }
             if (raw != null && raw.isFinite()) {
                 val c = convertMetric(raw, metric, settings)
                 if (c.isFinite()) {
@@ -1540,6 +1545,23 @@ internal fun shouldUseModelsMetricGrid(
 }
 
 /**
+ * Computes the horizontal scroll offset to center a tab inside a Compose `horizontalScroll` Row.
+ * In RTL, `positionInParent().x` runs left-to-right while `scrollState.value == 0` anchors the
+ * physical right edge, so the target offset must be mirrored around `maxScrollPx`.
+ */
+internal fun computeMetricTabScrollTargetPx(
+    leftPx: Int,
+    widthPx: Int,
+    viewportWidthPx: Int,
+    maxScrollPx: Int,
+    isRtl: Boolean,
+): Int {
+    if (maxScrollPx <= 0 || viewportWidthPx <= 0) return 0
+    val ltrTarget = (leftPx + widthPx / 2 - viewportWidthPx / 2).coerceIn(0, maxScrollPx)
+    return if (isRtl) (maxScrollPx - ltrTarget).coerceIn(0, maxScrollPx) else ltrTarget
+}
+
+/**
  * Thumb-zone controls positioned directly beneath the chart:
  * - Minimalist underline word switcher (`Temp / Wind / Rain / Clouds / Humidity`), adapting to a
  *   balanced 2-column soft-wash grid on narrow `>= 1.8x` displays so every metric stays unclipped
@@ -1581,7 +1603,25 @@ fun ChartThumbControls(
             } else {
                 // Underline word switcher with smooth 4-stop horizontal overflow edge-fade cue
                 val metricScrollState = rememberScrollState()
+                val tabBoundsPx = remember { mutableStateMapOf<MetricKind, Pair<Int, Int>>() }
+                val tabPadX = if (maxWidth < 310.dp && density.fontScale < 1.25f) 6.dp else 8.dp
                 val fadeWidthDp = modelsMetricTabFadeWidthDp(density.fontScale).dp
+                val viewportWidthPx = with(density) { maxWidth.roundToPx() }
+                val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+                val selectedBounds = tabBoundsPx[selectedMetric]
+                LaunchedEffect(selectedMetric, selectedBounds, metricScrollState.maxValue, viewportWidthPx, isRtl) {
+                    if (metricScrollState.maxValue > 0 && selectedBounds != null) {
+                        val (leftPx, widthPx) = selectedBounds
+                        val target = computeMetricTabScrollTargetPx(
+                            leftPx = leftPx,
+                            widthPx = widthPx,
+                            viewportWidthPx = viewportWidthPx,
+                            maxScrollPx = metricScrollState.maxValue,
+                            isRtl = isRtl,
+                        )
+                        metricScrollState.animateScrollTo(target)
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1661,8 +1701,15 @@ fun ChartThumbControls(
                             val isSelected = metric == selectedMetric
                             Column(
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .semantics { selected = isSelected }
+                                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .onGloballyPositioned { coords ->
+                                        tabBoundsPx[metric] = coords.positionInParent().x.roundToInt() to coords.size.width
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .semantics {
+                                        selected = isSelected
+                                        contentDescription = metric.spokenName
+                                    }
                                     .clickable(
                                         role = Role.Tab,
                                         onClick = {
@@ -1672,11 +1719,10 @@ fun ChartThumbControls(
                                             }
                                         },
                                     )
-                                    .padding(horizontal = 8.dp),
+                                    .padding(horizontal = tabPadX, vertical = 10.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center,
                             ) {
-                                Spacer(modifier = Modifier.weight(1f))
                                 Text(
                                     text = metric.label,
                                     style = MaterialTheme.typography.labelLarge.copy(
@@ -1686,11 +1732,12 @@ fun ChartThumbControls(
                                     maxLines = 1,
                                     softWrap = false,
                                 )
-                                Spacer(modifier = Modifier.weight(1f))
+                                Spacer(modifier = Modifier.height(6.dp))
                                 Box(
                                     modifier = Modifier
                                         .width(24.dp)
                                         .height(2.dp)
+                                        .clip(CircleShape)
                                         .background(if (isSelected) colors.ink else Color.Transparent),
                                 )
                             }
@@ -1771,12 +1818,8 @@ private fun ModelsMetricAdaptiveGrid(
     val colors = LocalSkysplitColors.current
     val trackShape = RoundedCornerShape(12.dp)
     val tileShape = RoundedCornerShape(9.dp)
-    val activeTileBg = if (colors.isDark) Color(0xFF1F2328) else colors.paper
-    val activeTileBorder = if (colors.isDark) {
-        colors.strongLine.copy(alpha = 0.78f)
-    } else {
-        colors.strongLine.copy(alpha = 0.45f)
-    }
+    val activeTileBg = if (colors.isDark) colors.strongWash else colors.paper
+    val activeTileBorder = if (colors.isDark) Color.Transparent else colors.strongLine.copy(alpha = 0.45f)
     val rows = remember { MetricKind.entries.chunked(2) }
 
     Column(
@@ -1804,13 +1847,16 @@ private fun ModelsMetricAdaptiveGrid(
                             .clip(tileShape)
                             .background(if (isSelected) activeTileBg else Color.Transparent)
                             .then(
-                                if (isSelected) {
+                                if (isSelected && !colors.isDark) {
                                     Modifier.border(0.75.dp, activeTileBorder, tileShape)
                                 } else {
                                     Modifier
                                 },
                             )
-                            .semantics { selected = isSelected }
+                            .semantics {
+                                selected = isSelected
+                                contentDescription = metric.spokenName
+                            }
                             .clickable(
                                 role = Role.Tab,
                                 onClick = { onSelectMetric(metric) },

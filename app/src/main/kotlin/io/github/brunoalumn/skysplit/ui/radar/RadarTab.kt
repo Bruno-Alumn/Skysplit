@@ -118,6 +118,7 @@ import io.github.brunoalumn.skysplit.ui.models.RangeRingsGlyph
 import io.github.brunoalumn.skysplit.ui.models.RefreshGlyph
 import io.github.brunoalumn.skysplit.ui.models.StormDirectionGlyph
 import io.github.brunoalumn.skysplit.ui.models.TargetLocationGlyph
+import io.github.brunoalumn.skysplit.ui.shell.resolveBottomChromeClearanceDp
 import io.github.brunoalumn.skysplit.ui.models.WindFlowGlyph
 import io.github.brunoalumn.skysplit.ui.models.bindNonBreakingWeatherUnits
 import io.github.brunoalumn.skysplit.ui.models.formatWrappedMetadataLines
@@ -224,6 +225,7 @@ fun RadarTab(
                 Lifecycle.Event.ON_RESUME -> {
                     val now = System.currentTimeMillis()
                     clockTickMillis = now
+                    latestActions.syncRadarFreshness()
                     val currentRadar = latestRadarState
                     if (!currentRadar.isLoading &&
                         RadarMath.shouldAutoRefreshManifest(
@@ -234,7 +236,11 @@ fun RadarTab(
                         )
                     ) {
                         lastAutoRefreshMillis = now
-                        latestActions.refreshRadar()
+                        if (currentRadar.frames.isEmpty()) {
+                            latestActions.refreshRadar()
+                        } else {
+                            latestActions.refreshRadarQuietly()
+                        }
                     }
                     if (resumePlayingOnForeground) {
                         resumePlayingOnForeground = false
@@ -325,6 +331,7 @@ fun RadarTab(
             while (true) {
                 val now = System.currentTimeMillis()
                 clockTickMillis = now
+                latestActions.syncRadarFreshness()
                 val currentRadar = latestRadarState
                 if (!currentRadar.isLoading &&
                     RadarMath.shouldAutoRefreshManifest(
@@ -580,13 +587,17 @@ fun RadarTab(
             HorizontalDivider(thickness = 1.dp, color = colors.hairline)
 
             // Bottom half below hinge: playback controls, wind summary, precipitation legend
+            val tabletopBottomPadding = resolveBottomChromeClearanceDp(
+                usesSideRail = usesSideRail,
+                fontScale = LocalDensity.current.fontScale,
+            ).dp
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
-                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 92.dp),
+                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = tabletopBottomPadding),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 FlowRow(

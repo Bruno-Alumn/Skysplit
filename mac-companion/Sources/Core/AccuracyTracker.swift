@@ -142,7 +142,7 @@ actor AccuracyTracker {
         let oldest = AccuracyEngine.matured(pruned, now: now).map { min($0.targetTime, $0.rainStart) }.min()
         // The clock of the Mac may have been changed.
         let isRecent = places[key]?.lastFetch.map { (0..<Self.fetchInterval).contains(now.timeIntervalSince($0)) }
-        guard let oldest, isRecent != true else { return AccuracyEngine.report(pruned) }
+        guard let oldest, isRecent != true else { return AccuracyEngine.report(pruned, now: now) }
 
         let previousFetch = places[key]?.lastFetch
         places[key]?.lastFetch = now
@@ -152,22 +152,22 @@ actor AccuracyTracker {
             observations = try await fetch(latitude, longitude, pastHours)
         } catch is CancellationError {
             places[key]?.lastFetch = previousFetch
-            return AccuracyEngine.report(place(key).history)
+            return AccuracyEngine.report(place(key).history, now: now)
         } catch let error as URLError where error.code == .cancelled {
             places[key]?.lastFetch = previousFetch
-            return AccuracyEngine.report(place(key).history)
+            return AccuracyEngine.report(place(key).history, now: now)
         } catch {
             // When it fails, we will try again later: there are 3 days to do so.
             observations = []
         }
         if Task.isCancelled {
             places[key]?.lastFetch = previousFetch
-            return AccuracyEngine.report(place(key).history)
+            return AccuracyEngine.report(place(key).history, now: now)
         }
         // Other forecasts may have been captured in the meantime.
         let verified = AccuracyEngine.verify(place(key).history, observations: observations, now: now)
         save(verified, for: key)
-        return AccuracyEngine.report(verified)
+        return AccuracyEngine.report(verified, now: now)
     }
 
     private func place(_ key: String) -> Place {

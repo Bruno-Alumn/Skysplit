@@ -248,7 +248,7 @@ struct AtmosphereSolarSection: View {
         let subtitle: String = {
             var parts: [String] = []
             if let dewPoint { parts.append(UnitFormatter.dewPointComfort(dewPoint)) }
-            if let humidity { parts.append("\(Int(humidity.rounded()))% RH") }
+            if let humidity, humidity.isFinite { parts.append("\(Int(humidity.rounded()))% RH") }
             return parts.isEmpty ? "Moisture point" : parts.joined(separator: " · ")
         }()
         let level: Int = {

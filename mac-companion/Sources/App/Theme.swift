@@ -797,8 +797,10 @@ struct SegmentedBar<Item: Hashable>: View {
             Text(title(item))
                 .font(.system(size: compact ? 11 : 12, weight: isSelected ? .semibold : .medium))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .foregroundStyle(textColor)
-                .padding(.horizontal, compact ? 9 : 8)
+                .padding(.horizontal, compact ? 9 : 6)
                 .frame(maxWidth: compact ? nil : .infinity)
                 .frame(height: compact ? 22 : 26)
                 .background(

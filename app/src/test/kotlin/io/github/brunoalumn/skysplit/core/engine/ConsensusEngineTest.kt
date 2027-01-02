@@ -1196,6 +1196,83 @@ class ConsensusEngineTest {
         assertNull(weightedComp.hourly[5].temperatureC?.unweightedMedian)
     }
 
+    @Test
+    fun `biggestSplit, modelDelta, pressureHistory48h, and effectiveRainMm ignore out-of-range values identically to compute`() {
+        val forecasts = mapOf(
+            WeatherModel.ECMWF to makeForecast(WeatherModel.ECMWF, 2) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = -999.0,
+                    windSpeedMs = -5.0,
+                    precipitationMm = -2.0,
+                    cloudCoverPct = -20.0,
+                    humidityPct = -10.0,
+                    pressureHpa = 50.0,
+                )
+            },
+            WeatherModel.GFS to makeForecast(WeatherModel.GFS, 2) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 15.0,
+                    windSpeedMs = 10.0,
+                    precipitationMm = 1.0,
+                    cloudCoverPct = 40.0,
+                    humidityPct = 40.0,
+                    pressureHpa = 1010.0 + h * 2.0,
+                )
+            },
+            WeatherModel.ICON to makeForecast(WeatherModel.ICON, 2) { h ->
+                ForecastPoint(
+                    epochMillis = summerMorningUtc + h * hourMs,
+                    temperatureC = 20.0,
+                    windSpeedMs = 14.0,
+                    precipitationMm = 3.0,
+                    cloudCoverPct = 140.0,
+                    humidityPct = 135.0,
+                    pressureHpa = 1014.0 + h * 2.0,
+                )
+            },
+        )
+        val comp = ConsensusEngine.compute(lisbon, forecasts, forecasts.keys, nowMillis = summerMorningUtc)
+        val h0 = comp.hourly[0]
+
+        // Corrupt negative precipitation must NOT count as a dry reporting model.
+        assertEquals(2, h0.rainReportingModelCount)
+        assertNull(ForecastPoint(epochMillis = summerMorningUtc, precipitationMm = -5.0).effectiveRainMm)
+
+        for (metric in MetricKind.entries) {
+            val env = h0.envelopeFor(metric)
+            val split = ConsensusEngine.biggestSplit(comp, metric)
+            assertNotNull(env)
+            assertNotNull(split)
+            assertEquals(WeatherModel.GFS, split!!.lowestModel)
+            assertEquals(WeatherModel.ICON, split.highestModel)
+            assertEquals(env!!.min, split.lowestValue, 1e-6)
+            assertEquals(env.max, split.highestValue, 1e-6)
+            assertEquals(env.spread, split.spread, 1e-6)
+            assertNull(ConsensusEngine.modelDeltaAgainstConsensus(h0, WeatherModel.ECMWF, metric))
+        }
+        assertEquals(100.0, ConsensusEngine.biggestSplit(comp, MetricKind.HUMIDITY)!!.highestValue, 1e-6)
+        assertEquals(100.0, ConsensusEngine.biggestSplit(comp, MetricKind.CLOUDS)!!.highestValue, 1e-6)
+
+        val pressureHist = ConsensusEngine.pressureHistory48h(comp.hourly)
+        assertNotNull(pressureHist)
+        assertEquals(1010.0, pressureHist!!.minHpa, 1e-6)
+        assertEquals(1016.0, pressureHist.maxHpa, 1e-6)
+        assertEquals(2, pressureHist.points[0].modelCount)
+
+        // Pre-interpolation sanitization: sentinel 100°C at t=0 with 20°C at t=3h must NOT synthesize 46.7°C at t=2h.
+        val rawPts = listOf(
+            ForecastPoint(epochMillis = summerMorningUtc, temperatureC = 100.0, windSpeedMs = 5.0),
+            ForecastPoint(epochMillis = summerMorningUtc + 3 * hourMs, temperatureC = 20.0, windSpeedMs = 5.0),
+        )
+        val grid = LongArray(4) { h -> summerMorningUtc + h * hourMs }
+        val aligned = ForecastAligner.align(rawPts, grid)
+        assertNull(aligned[0]?.temperatureC)
+        assertNull(aligned[2]?.temperatureC)
+        assertEquals(20.0, aligned[3]?.temperatureC!!, 1e-6)
+    }
+
     private fun utcMidnight(year: Int, month: Int, day: Int): Long {
         return java.util.Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
             clear()

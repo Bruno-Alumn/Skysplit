@@ -523,16 +523,43 @@ enum ConsensusEngine {
     static let uvMinOutlierDelta = 3.0
     static let snowRatioMinOutlierDelta = 0.4
 
-    private static func sanitizedMetricValue(_ sample: HourlySample, metric: Metric) -> Double? {
+    static func sanitizedMetricValue(_ sample: HourlySample, metric: Metric) -> Double? {
         guard let raw = sample[metric], raw.isFinite else { return nil }
         switch metric {
         case .temperature:
-            return raw
-        case .wind, .rain:
-            return raw >= -epsilon ? max(raw, 0) : nil
+            return (-100.0...70.0).contains(raw) ? raw : nil
+        case .wind:
+            return raw >= -epsilon && raw <= 150.0 ? max(raw, 0) : nil
+        case .rain:
+            return raw >= -epsilon && raw <= 1000.0 ? max(raw, 0) : nil
         case .clouds, .humidity:
             return raw >= -epsilon ? min(max(raw, 0), 100) : nil
         }
+    }
+
+    static func sanitizedApparentTemperature(_ raw: Double?) -> Double? {
+        guard let raw, raw.isFinite, (-120.0...80.0).contains(raw) else { return nil }
+        return raw
+    }
+
+    static func sanitizedDewPoint(_ raw: Double?) -> Double? {
+        guard let raw, raw.isFinite, (-120.0...70.0).contains(raw) else { return nil }
+        return raw
+    }
+
+    static func sanitizedWindGust(_ raw: Double?) -> Double? {
+        guard let raw, raw.isFinite, raw >= -epsilon, raw <= 150.0 else { return nil }
+        return max(raw, 0)
+    }
+
+    static func sanitizedUVIndex(_ raw: Double?) -> Double? {
+        guard let raw, raw.isFinite, raw >= -epsilon, raw <= 30.0 else { return nil }
+        return max(raw, 0)
+    }
+
+    static func sanitizedPressure(_ raw: Double?) -> Double? {
+        guard let raw, raw.isFinite, (800.0...1100.0).contains(raw) else { return nil }
+        return raw
     }
 
     private static func minOutlierDelta(for metric: Metric) -> Double {
@@ -553,29 +580,27 @@ enum ConsensusEngine {
             envelopes[metric] = envelope(of: available.compactMap { sanitizedMetricValue($0, metric: metric) })
         }
         let humidityMedian = envelopes[.humidity]?.median
-        let dewPointMedian = median(available.compactMap(\.dewPoint)) ?? {
+        let dewPointMedian = median(available.compactMap { sanitizedDewPoint($0.dewPoint) }) ?? {
             if let temp = envelopes[.temperature]?.median, let humidityMedian {
                 return Solar.dewPoint(temperature: temp, humidity: humidityMedian)
             }
             return nil
         }()
         let rain = rainAgreement(of: available.compactMap(\.rainAmount))
-        let rawUV = median(available.compactMap { $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } })
+        let rawUV = median(available.compactMap { sanitizedUVIndex($0.uvIndex) })
         let resolvedUV: Double? = (rawUV != nil && isDaylight == false) ? 0.0 : rawUV
         return Consensus(
             envelopes: envelopes,
-            apparentTemperature: median(available.compactMap(\.apparentTemperature)),
+            apparentTemperature: median(available.compactMap { sanitizedApparentTemperature($0.apparentTemperature) }),
             dewPoint: dewPointMedian,
             humidity: humidityMedian,
-            surfacePressure: median(available.compactMap {
-                $0.surfacePressure.flatMap { ($0.isFinite && (800.0...1100.0).contains($0)) ? $0 : nil }
-            }),
+            surfacePressure: median(available.compactMap { sanitizedPressure($0.surfacePressure) }),
             uvIndex: resolvedUV,
-            windGusts: envelope(of: available.compactMap { $0.windGusts.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } }),
+            windGusts: envelope(of: available.compactMap { sanitizedWindGust($0.windGusts) }),
             windDirection: averageDirection(
                 available.compactMap { sample in
                     sample.windDirection.map { dir in
-                        let safeSpeed = (sample.windSpeed.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }) ?? 0
+                        let safeSpeed = sanitizedMetricValue(sample, metric: .wind) ?? 0
                         return (direction: dir, speed: safeSpeed)
                     }
                 }
@@ -639,7 +664,7 @@ enum ConsensusEngine {
             }
         }
         let humidityWeighted = envelopes[.humidity]?.median
-        let dewPointWeighted = scalarFor(\.dewPoint) ?? {
+        let dewPointWeighted = scalarFor { sanitizedDewPoint($0.dewPoint) } ?? {
             if let temp = envelopes[.temperature]?.median, let humidityWeighted {
                 return Solar.dewPoint(temperature: temp, humidity: humidityWeighted)
             }
@@ -647,24 +672,20 @@ enum ConsensusEngine {
         }()
         let rain = rainAgreement(of: paired.compactMap { $0.sample.rainAmount })
         let rankedWindCount = paired.filter { $0.isRanked && $0.sample.windDirection?.isFinite == true }.count
-        let rawUV = scalarFor(minOutlierDelta: uvMinOutlierDelta) {
-            $0.uvIndex.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil }
-        }
+        let rawUV = scalarFor(minOutlierDelta: uvMinOutlierDelta) { sanitizedUVIndex($0.uvIndex) }
         let resolvedUV: Double? = (rawUV != nil && isDaylight == false) ? 0.0 : rawUV
         return Consensus(
             envelopes: envelopes,
-            apparentTemperature: scalarFor(\.apparentTemperature),
+            apparentTemperature: scalarFor { sanitizedApparentTemperature($0.apparentTemperature) },
             dewPoint: dewPointWeighted,
             humidity: humidityWeighted,
-            surfacePressure: scalarFor {
-                $0.surfacePressure.flatMap { ($0.isFinite && (800.0...1100.0).contains($0)) ? $0 : nil }
-            },
+            surfacePressure: scalarFor { sanitizedPressure($0.surfacePressure) },
             uvIndex: resolvedUV,
-            windGusts: envFor { $0.windGusts.flatMap { $0.isFinite && $0 >= -epsilon ? max($0, 0) : nil } },
+            windGusts: envFor { sanitizedWindGust($0.windGusts) },
             windDirection: averageDirection(
                 paired.compactMap { item in
                     item.sample.windDirection.map { dir in
-                        let safeSpeed = (item.sample.windSpeed.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }) ?? 0
+                        let safeSpeed = sanitizedMetricValue(item.sample, metric: .wind) ?? 0
                         return (direction: dir, speed: safeSpeed * (rankedWindCount >= 2 ? item.weight : 1.0))
                     }
                 }
@@ -788,7 +809,8 @@ enum ConsensusEngine {
             var hi = median
             var count = 0
             for id in comparison.modelIDs {
-                guard let p = comparison.sample(id, at: i)?.surfacePressure, p.isFinite else { continue }
+                guard let p = comparison.sample(id, at: i)?.surfacePressure,
+                      p.isFinite, (800.0...1100.0).contains(p) else { continue }
                 count += 1
                 if p < lo { lo = p }
                 if p > hi { hi = p }
@@ -878,8 +900,10 @@ enum ConsensusEngine {
     /// Signed difference between `modelID`'s value and consensus median at `hour` (`modelValue - consensusMedian`).
     static func modelDelta(in comparison: Comparison, modelID: String, metric: Metric, at hour: Int) -> Double? {
         guard comparison.consensus.indices.contains(hour),
-              let modelValue = comparison.sample(modelID, at: hour)?[metric],
-              let medianValue = comparison.consensus[hour][metric]?.median
+              let sample = comparison.sample(modelID, at: hour),
+              let modelValue = sanitizedMetricValue(sample, metric: metric),
+              let medianValue = comparison.consensus[hour][metric]?.median,
+              medianValue.isFinite
         else { return nil }
         return modelValue - medianValue
     }
@@ -1069,12 +1093,16 @@ enum ConsensusEngine {
 
         var highest: (id: String, value: Double)?
         var lowest: (id: String, value: Double)?
+        var count = 0
         for id in comparison.modelIDs {
-            guard let value = comparison.sample(id, at: peak.index)?[metric], value.isFinite else { continue }
+            guard let sample = comparison.sample(id, at: peak.index),
+                  let value = sanitizedMetricValue(sample, metric: metric) else { continue }
+            count += 1
             if value > (highest?.value ?? -.infinity) { highest = (id, value) }
             if value < (lowest?.value ?? .infinity) { lowest = (id, value) }
         }
-        guard let highest, let lowest else { return nil }
+        guard count >= 2, let highest, let lowest,
+              highest.value - lowest.value >= minDivergence(for: metric) - epsilon else { return nil }
         return PeakDivergence(
             index: peak.index,
             time: comparison.grid.time(at: peak.index),
@@ -1145,7 +1173,7 @@ enum ConsensusEngine {
     /// without agreeing on when.
     static func rainOutlook(in comparison: Comparison, hours: Int) -> RainAgreement? {
         let peaks: [Double] = comparison.modelIDs.compactMap { id in
-            comparison.samples[id]?.prefix(hours).compactMap { $0?.rainAmount }.max()
+            comparison.samples[id]?.prefix(hours).compactMap { $0?.rainAmount }.filter(\.isFinite).max()
         }
         return rainAgreement(of: peaks)
     }

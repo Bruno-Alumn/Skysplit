@@ -125,7 +125,10 @@ struct ShareCardSnapshot: Equatable, Sendable {
         let series: [ShareCardSeries] = models.map { model in
             let samples = comparison.samples[model.id] ?? []
             let values: [Double?] = (0..<hourCount).map { i in
-                guard i < samples.count, let raw = samples[i]?[metric], raw.isFinite else { return nil }
+                guard i < samples.count,
+                      let sample = samples[i],
+                      let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: metric)
+                else { return nil }
                 let converted = formatter.convert(raw, metric: metric)
                 return converted.isFinite ? converted : nil
             }
@@ -155,7 +158,9 @@ struct ShareCardSnapshot: Equatable, Sendable {
         let axisTicks = buildAxisTicks(grid: comparison.grid, timeLabels: timeLabels, selectedDayTitle: selectedDayTitle)
 
         let modelRows: [ShareCardModelRow] = models.prefix(8).map { model in
-            let raw = comparison.samples[model.id]?.first??[metric]
+            let raw = comparison.samples[model.id]?.first?.flatMap { $0 }.flatMap {
+                ConsensusEngine.sanitizedMetricValue($0, metric: metric)
+            }
             let formatted = raw.map { formatter.detailed($0, metric: metric) } ?? "–"
             return ShareCardModelRow(model: model, valueText: formatted)
         }

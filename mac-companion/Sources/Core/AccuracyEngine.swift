@@ -99,10 +99,20 @@ enum AccuracyEngine {
     /// same question.
     static func capture(_ history: AccuracyHistory, forecasts: [ModelForecast], now: Date) -> AccuracyHistory {
         let start = closestHour(now)
+        var verifiedMasks: [BucketKey: Int] = [:]
+        for bucket in history.buckets {
+            let key = BucketKey(bucket)
+            let mask = AccuracyBucket.sanitizeHoursMask(bucket.verifiedHoursMask, sampleCount: bucket.sampleCount)
+            verifiedMasks[key] = (verifiedMasks[key] ?? 0) | mask
+        }
         var added: [ForecastSnapshot] = []
         for forecast in forecasts where abs(now.timeIntervalSince(forecast.fetchedAt)) <= maxForecastAge {
             for lead in leadHours {
                 let target = start.addingTimeInterval(Double(lead) * secondsPerHour)
+                let targetBucketKey = BucketKey(modelID: forecast.modelID, day: day(of: target), leadHours: lead)
+                if let mask = verifiedMasks[targetBucketKey], (mask & hourMask(for: target)) != 0 {
+                    continue
+                }
                 guard let sample = ForecastAligner.align(forecast, to: TimeGrid(start: target, size: 1))[0] else {
                     continue
                 }
@@ -773,11 +783,24 @@ enum AccuracyEngine {
             models[index].rank = index + 1
         }
 
-        let pending = groups(history.pending)
+        let activePending: [ForecastSnapshot]
+        if let now {
+            let oldest = now.addingTimeInterval(-maxPendingAge)
+            let newest = now.addingTimeInterval(Double((leadHours.max() ?? 0) + 1) * secondsPerHour)
+            var seenPending = Set<PendingKey>()
+            activePending = history.pending.compactMap { raw -> ForecastSnapshot? in
+                guard let snap = sanitizePendingSnapshot(raw, oldest: oldest, newest: newest) else { return nil }
+                let key = PendingKey(modelID: snap.modelID, leadHours: snap.leadHours, targetTime: snap.targetTime)
+                return seenPending.insert(key).inserted ? snap : nil
+            }
+        } else {
+            activePending = history.pending
+        }
+        let pending = groups(activePending)
         func maturity(of group: [ForecastSnapshot]) -> Date {
             group.map(\.maturityTime).max() ?? .distantFuture
         }
-        let mergedHistory = AccuracyHistory(pending: history.pending, buckets: validBuckets)
+        let mergedHistory = AccuracyHistory(pending: activePending, buckets: validBuckets)
         var trends: [AccuracyMetric: AccuracyTrend] = [:]
         for metric in AccuracyMetric.allCases {
             let trend = computeTrend(mergedHistory, metric: metric, now: now)
@@ -787,7 +810,7 @@ enum AccuracyEngine {
         }
         return AccuracyReport(
             models: models,
-            pendingCount: history.pending.count,
+            pendingCount: activePending.count,
             nextCheckTime: pending.map(maturity).min(),
             rankingTime: models.contains { $0.rank != nil }
                 ? nil

@@ -11,6 +11,7 @@ private struct IOSChartPlotModel: Equatable {
     let scheme: ColorScheme
     let contrast: ColorSchemeContrast
     let focusedModelID: String?
+    let axisFontSize: CGFloat
     let hourCount: Int
     let scale: ChartScale
     let leftAxisWidth: CGFloat
@@ -24,7 +25,8 @@ private struct IOSChartPlotModel: Equatable {
         labels: TimeLabels,
         scheme: ColorScheme,
         contrast: ColorSchemeContrast,
-        focusedModelID: String?
+        focusedModelID: String?,
+        axisFontSize: CGFloat = 10
     ) {
         self.comparison = comparison
         self.daylight = daylight
@@ -34,6 +36,7 @@ private struct IOSChartPlotModel: Equatable {
         self.scheme = scheme
         self.contrast = contrast
         self.focusedModelID = focusedModelID
+        self.axisFontSize = axisFontSize
 
         let count = min(comparison.grid.size, comparison.consensus.count)
         self.hourCount = count
@@ -58,7 +61,8 @@ private struct IOSChartPlotModel: Equatable {
                 if conv.isFinite { values.append(conv) }
             }
             for id in comparison.modelIDs {
-                if let raw = comparison.sample(id, at: h)?[metric], raw.isFinite {
+                if let sample = comparison.sample(id, at: h),
+                   let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: metric) {
                     let conv = formatter.convert(raw, metric: metric)
                     if conv.isFinite { values.append(conv) }
                 }
@@ -77,16 +81,19 @@ private struct IOSChartPlotModel: Equatable {
                 .map { UnitFormatter.fixed($0, computedScale.decimals).count }
                 .max() ?? 2
         )
-        self.leftAxisWidth = max(40, ceil(CGFloat(maxChars) * 6.8 + 14))
+        let charWidth = max(6.8, axisFontSize * 0.68)
+        self.leftAxisWidth = max(40, ceil(CGFloat(maxChars) * charWidth + 14))
     }
 
     func plotRect(for size: CGSize) -> CGRect {
-        let clampedLeft = min(leftAxisWidth, max(size.width * 0.30, 34))
+        let clampedLeft = min(leftAxisWidth, max(size.width * 0.32, 34))
+        let topInset = max(24, ceil(axisFontSize * 2.1 + 3))
+        let bottomInset = max(22, ceil(axisFontSize * 1.9 + 4))
         return CGRect(
             x: clampedLeft,
-            y: 18,
+            y: topInset,
             width: max(size.width - clampedLeft - 8, 1),
-            height: max(size.height - 18 - 22, 1)
+            height: max(size.height - topInset - bottomInset, 1)
         )
     }
 }
@@ -106,12 +113,14 @@ struct MultiModelChartView: View {
     let formatter: UnitFormatter
     let labels: TimeLabels
     let horizonLabel: String
+    var chartHeight: CGFloat = 222
     @ObservedObject var scrubber: IOSScrubber
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    @ScaledMetric(relativeTo: .caption2) private var rawAxisFontSize: CGFloat = 10
     @ScaledMetric(relativeTo: .caption) private var rawFocusedDotSize: CGFloat = 7
     @ScaledMetric(relativeTo: .caption) private var rawFocusedDotGap: CGFloat = 5
     @ScaledMetric(relativeTo: .caption2) private var rawLegendSwatchGap: CGFloat = 4.5
@@ -139,6 +148,7 @@ struct MultiModelChartView: View {
     }
 
     var body: some View {
+        let axisFontSize = min(max(rawAxisFontSize, 10), 13.5)
         let model = IOSChartPlotModel(
             comparison: comparison,
             daylight: daylight,
@@ -147,7 +157,8 @@ struct MultiModelChartView: View {
             labels: labels,
             scheme: scheme,
             contrast: contrast,
-            focusedModelID: scrubber.focusedModelID
+            focusedModelID: scrubber.focusedModelID,
+            axisFontSize: axisFontSize
         )
         if let hour = activeHour {
             VStack(alignment: .leading, spacing: 4) {
@@ -161,7 +172,7 @@ struct MultiModelChartView: View {
                     )
                 }
                 .environment(\.layoutDirection, .leftToRight)
-                .frame(height: 222)
+                .frame(height: chartHeight)
                 .contentShape(Rectangle())
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 10)
@@ -620,12 +631,13 @@ private struct MultiModelStaticCanvas: View, Equatable {
             }
 
             // 2. Y-axis unit label & horizontal gridlines
+            let unitFontSize = max(9.5, model.axisFontSize - 0.5)
             let unitResolved = context.resolve(
                 Text(formatter.unitLabel(for: metric))
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: unitFontSize, weight: .semibold))
                     .foregroundStyle(secondaryInk)
             )
-            context.draw(unitResolved, at: CGPoint(x: plotRect.minX - 6, y: 7), anchor: .trailing)
+            context.draw(unitResolved, at: CGPoint(x: plotRect.minX - 6, y: max(8, plotRect.minY * 0.34)), anchor: .trailing)
 
             for tick in currentScale.ticks where tick.isFinite {
                 let y = yPos(tick)
@@ -637,7 +649,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 let labelText = UnitFormatter.fixed(tick, currentScale.decimals)
                 let resolved = context.resolve(
                     Text(labelText)
-                        .font(.system(size: 10, weight: .regular).monospacedDigit())
+                        .font(.system(size: model.axisFontSize, weight: .regular).monospacedDigit())
                         .foregroundStyle(secondaryInk)
                 )
                 context.draw(resolved, at: CGPoint(x: plotRect.minX - 6, y: y), anchor: .trailing)
@@ -744,9 +756,10 @@ private struct MultiModelStaticCanvas: View, Equatable {
                     context.fill(p, with: .color(deltaFill))
                 }
                 for h in 0..<hourCount {
-                    if let mRaw = comparison.sample(focusedID, at: h)?[metric],
+                    if let sample = comparison.sample(focusedID, at: h),
+                       let mRaw = ConsensusEngine.sanitizedMetricValue(sample, metric: metric),
                        let cRaw = comparison.consensus[h].envelopes[metric]?.median,
-                       mRaw.isFinite, cRaw.isFinite {
+                       cRaw.isFinite {
                         let mVal = formatter.convert(mRaw, metric: metric)
                         let cVal = formatter.convert(cRaw, metric: metric)
                         if mVal.isFinite && cVal.isFinite {
@@ -769,7 +782,8 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 let lineWidth: CGFloat = isFocused ? 2.2 : 1.25
 
                 let segments = Self.buildSegments(count: hourCount, xPos: xPos, yPos: yPos) { h in
-                    guard let raw = comparison.sample(id, at: h)?[metric], raw.isFinite else { return nil }
+                    guard let sample = comparison.sample(id, at: h),
+                          let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: metric) else { return nil }
                     let conv = formatter.convert(raw, metric: metric)
                     return conv.isFinite ? conv : nil
                 }
@@ -834,11 +848,11 @@ private struct MultiModelStaticCanvas: View, Equatable {
             }
 
             // 10. X-axis labels: midnight weekday dividers first, then Now, then evenly spaced hours
-            let labelY = plotRect.maxY + 12
+            let labelY = plotRect.maxY + max(12, model.axisFontSize * 1.1)
             if hourCount == 1 {
                 let resolved = context.resolve(
                     Text("Now")
-                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                        .font(.system(size: model.axisFontSize, weight: .semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
                 )
                 context.draw(resolved, at: CGPoint(x: plotRect.midX, y: labelY), anchor: .center)
@@ -847,7 +861,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 func drawTimeLabel(_ str: String, at centerX: CGFloat, primary: Bool) {
                     let resolved = context.resolve(
                         Text(str)
-                            .font(.system(size: 10, weight: primary ? .semibold : .regular).monospacedDigit())
+                            .font(.system(size: model.axisFontSize, weight: primary ? .semibold : .regular).monospacedDigit())
                             .foregroundStyle(primary ? Color.primary : secondaryInk)
                     )
                     let width = resolved.measure(in: CGSize(width: 120, height: 24)).width
@@ -874,7 +888,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
                 drawTimeLabel(startStr, at: xPos(0), primary: true)
 
                 // Intermediate hour ticks
-                let step = hourCount <= 25 ? 6 : 6
+                let step = hourCount <= 26 ? 3 : 6
                 for h in 1..<hourCount where labels.hourOfDay(comparison.grid.time(at: h)) % step == 0 {
                     if labels.hourOfDay(comparison.grid.time(at: h)) == 0 { continue }
                     drawTimeLabel(labels.hour(comparison.grid.time(at: h)), at: xPos(h), primary: false)
@@ -958,8 +972,8 @@ private struct MultiModelScrubCanvas: View {
 
             if let focusedID = model.focusedModelID,
                let focusedModel = WeatherModel.named(focusedID),
-               let raw = model.comparison.sample(focusedID, at: scrub)?[model.metric],
-               raw.isFinite {
+               let sample = model.comparison.sample(focusedID, at: scrub),
+               let raw = ConsensusEngine.sanitizedMetricValue(sample, metric: model.metric) {
                 let display = model.formatter.convert(raw, metric: model.metric)
                 if display.isFinite {
                     let norm = min(max((display - model.scale.lower) / range, 0), 1)

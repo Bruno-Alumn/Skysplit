@@ -318,6 +318,8 @@ final class RadarStore: ObservableObject {
     private(set) var tileSize: Double = 256
 
     private let loader: RadarTileLoader
+    private let clock: () -> Date
+    private var clockObserver: NSObjectProtocol?
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.radar.net", qos: .utility)
     private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.0, cooldown: 10.0)
@@ -329,6 +331,7 @@ final class RadarStore: ObservableObject {
     private var queue: [String] = []
     private var timelineFetchedAt: Date?
     private var lastExpiredRefreshAt: Date?
+    private var hasExpiredFrameError = false
     private var isActive = false
     private var settleTask: Task<Void, Never>?
     private var playTask: Task<Void, Never>?
@@ -341,12 +344,29 @@ final class RadarStore: ObservableObject {
     private var lastNowcastKey: String?
     private var demoFailureActive = false
 
-    init(loader: RadarTileLoader, tileRetryDelay: TimeInterval = 30) {
+    init(
+        loader: RadarTileLoader,
+        tileRetryDelay: TimeInterval = 30,
+        clock: @escaping () -> Date = { Date() }
+    ) {
         self.loader = loader
         self.tileRetryDelay = tileRetryDelay
+        self.clock = clock
+        self.clockObserver = NotificationCenter.default.addObserver(
+            forName: .NSSystemClockDidChange,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.handleSystemClockDidChange()
+            }
+        }
     }
 
     deinit {
+        if let observer = clockObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         pathMonitor?.pathUpdateHandler = nil
         pathMonitor?.cancel()
         networkRecoveryTask?.cancel()
@@ -432,13 +452,16 @@ final class RadarStore: ObservableObject {
                         }
                         guard let self, !Task.isCancelled, self.isActive else { return }
                         self.networkRecoveryTask = nil
-                        let needsRecovery = self.timeline == nil || self.hasFailed || self.hasMissingTiles
+                        let now = self.clock()
+                        self.syncTimelineStaleness(now: now)
+                        let expired = self.timeline?.isExpired(now: now) ?? true
+                        let needsRecovery = self.timeline == nil || self.hasFailed || self.isTimelineStale || expired || self.hasMissingTiles
                         if self.networkRecovery.consumeScheduledRecovery(
                             needsRecovery: needsRecovery,
                             isAlreadyRefreshing: self.isLoadingTimeline
                         ) {
                             self.failures.removeAll()
-                            if self.timeline == nil || self.hasFailed {
+                            if self.timeline == nil || self.hasFailed || self.isTimelineStale || expired {
                                 self.retry()
                             } else {
                                 self.scheduleLoading()
@@ -496,9 +519,32 @@ final class RadarStore: ObservableObject {
     func retry() {
         guard isActive else { return }
         failures.removeAll()
+        syncTimelineStaleness(now: clock())
         retryTask?.cancel()
         retryTask = Task { [weak self] in
             await self?.refreshTimeline(force: true)
+        }
+    }
+
+    private func syncTimelineStaleness(now: Date) {
+        isTimelineStale = timeline.map { hasExpiredFrameError || $0.areImagesOld(now: now) } ?? false
+    }
+
+    private func handleSystemClockDidChange() {
+        let now = clock()
+        syncTimelineStaleness(now: now)
+        guard isActive, !demoFailureActive, let current = timeline else { return }
+        if !hasExpiredFrameError && !current.isExpired(now: now) {
+            hasFailed = false
+            isServerBusy = false
+            isCaptivePortal = false
+            return
+        }
+        if current.isExpired(now: now) {
+            retryTask?.cancel()
+            retryTask = Task { [weak self] in
+                await self?.refreshTimeline(force: false)
+            }
         }
     }
 
@@ -525,10 +571,10 @@ final class RadarStore: ObservableObject {
             isLoadingTimeline = false
             return
         }
-        let now = Date()
-        if !force, let current = timeline, !current.isExpired(now: now), let fetchedAt = timelineFetchedAt,
+        let now = clock()
+        syncTimelineStaleness(now: now)
+        if !force, !hasExpiredFrameError, let current = timeline, !current.isExpired(now: now), let fetchedAt = timelineFetchedAt,
            (0..<Self.refreshInterval).contains(now.timeIntervalSince(fetchedAt)) {
-            isTimelineStale = false
             scheduleLoading()
             return
         }
@@ -537,13 +583,13 @@ final class RadarStore: ObservableObject {
         do {
             let fresh = try await loader.timeline()
             guard !Task.isCancelled, isActive else { return }
-            let refreshedAt = Date()
+            let refreshedAt = clock()
             timelineFetchedAt = refreshedAt
             hasFailed = false
             isCaptivePortal = false
             isServerBusy = false
-            isTimelineStale = fresh.areImagesOld(now: refreshedAt)
             if fresh != timeline {
+                hasExpiredFrameError = false
                 // Goes on to the latest observed ("Now") image if it was the one shown and nothing plays. Stays on the
                 // same time otherwise.
                 let nextIndex = RadarTimeline.resolvedFrameIndex(
@@ -561,21 +607,22 @@ final class RadarStore: ObservableObject {
                 setRadarNowcast(start: nil, peakMmH: nil)
                 failures.removeAll { !MapTiles.isMap($0) }
             }
+            syncTimelineStaleness(now: refreshedAt)
         } catch {
             if Task.isCancelled { return }
             isCaptivePortal = (error as? RadarTileError) == .captivePortal
             isServerBusy = error is ServerBusy
             hasFailed = timeline == nil
-            if let current = timeline, current.areImagesOld(now: Date()) {
-                isTimelineStale = true
-            }
+            syncTimelineStaleness(now: clock())
         }
         scheduleLoading()
     }
 
     /// Triggers a debounced RainViewer manifest refresh when displayed frames expire or return HTTP 404/410.
-    private func handleExpiredManifest(now: Date = Date()) {
+    private func handleExpiredManifest(now: Date? = nil) {
+        let now = now ?? clock()
         guard isActive else { return }
+        syncTimelineStaleness(now: now)
         if !isTimelineStale { isTimelineStale = true }
         if isLoadingTimeline { return }
         if let last = lastExpiredRefreshAt {
@@ -814,8 +861,10 @@ final class RadarStore: ObservableObject {
         let next = timeline.clampedIndex(frame)
         let changed = next != frameIndex
         frameIndex = next
-        if timeline.areImagesOld(now: Date()) {
-            handleExpiredManifest()
+        let now = clock()
+        syncTimelineStaleness(now: now)
+        if timeline.areImagesOld(now: now) {
+            handleExpiredManifest(now: now)
         }
         if changed {
             // Cancel obsolete in-flight radar tile fetches from previously scrubbed frames immediately
@@ -864,8 +913,10 @@ final class RadarStore: ObservableObject {
             var loopStart = self.frameIndex
             while !Task.isCancelled {
                 guard self.isActive, let timeline = self.timeline, timeline.frames.count > 1 else { break }
-                if timeline.areImagesOld(now: Date()) {
-                    self.handleExpiredManifest()
+                let now = self.clock()
+                self.syncTimelineStaleness(now: now)
+                if timeline.areImagesOld(now: now) {
+                    self.handleExpiredManifest(now: now)
                 }
                 let isLatest = self.frameIndex >= timeline.latestIndex
                 let duration = (isLatest ? Self.lastFrameDuration : Self.frameDuration) / Double(self.speed)
@@ -986,7 +1037,8 @@ final class RadarStore: ObservableObject {
                     if case RadarTileError.expiredFrame = error {
                         // Long 300s backoff on dead 404/410 URL and debounced manifest refresh instead of looping.
                         self.failures.record(address, now: now, cooldown: Self.expiredTileBackoff)
-                        self.handleExpiredManifest(now: now)
+                        self.hasExpiredFrameError = true
+                        self.handleExpiredManifest(now: self.clock())
                     } else {
                         let wait = retryWait(after: error, delay: self.tileRetryDelay)
                         self.failures.record(address, now: now, cooldown: wait, isTemporary: isTemporaryFailure(error))

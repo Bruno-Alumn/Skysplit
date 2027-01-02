@@ -165,16 +165,59 @@ object ForecastAligner {
             val prev = if (cursor >= 0) ordered[cursor] else null
             val next = if (cursor + 1 < pointCount) ordered[cursor + 1] else null
 
-            val temp = interpolateScalar(time, prev, next, prev?.temperatureC, next?.temperatureC)
-            val apparent = interpolateScalar(time, prev, next, prev?.apparentTemperatureC, next?.apparentTemperatureC)
-            val dewPoint = interpolateScalar(time, prev, next, prev?.dewPointC, next?.dewPointC)
-            val wind = interpolateScalar(time, prev, next, prev?.windSpeedMs, next?.windSpeedMs)
-            val gusts = interpolateScalar(time, prev, next, prev?.windGustsMs, next?.windGustsMs)
+            fun Double?.sanitizedIn(min: Double, max: Double): Double? =
+                this?.takeIf { it.isFinite() && it in min..max }
+            fun Double?.sanitizedNonNeg(max: Double): Double? =
+                this?.takeIf { it.isFinite() && it >= -1e-6 && it <= max }?.coerceAtLeast(0.0)
+            fun Double?.sanitizedPct(): Double? =
+                this?.takeIf { it.isFinite() && it >= -1e-6 }?.coerceIn(0.0, 100.0)
+
+            val temp = interpolateScalar(
+                time, prev, next,
+                prev?.temperatureC.sanitizedIn(-100.0, 70.0),
+                next?.temperatureC.sanitizedIn(-100.0, 70.0),
+            )
+            val apparent = interpolateScalar(
+                time, prev, next,
+                prev?.apparentTemperatureC.sanitizedIn(-120.0, 80.0),
+                next?.apparentTemperatureC.sanitizedIn(-120.0, 80.0),
+            )
+            val dewPoint = interpolateScalar(
+                time, prev, next,
+                prev?.dewPointC.sanitizedIn(-120.0, 70.0),
+                next?.dewPointC.sanitizedIn(-120.0, 70.0),
+            )
+            val wind = interpolateScalar(
+                time, prev, next,
+                prev?.windSpeedMs.sanitizedNonNeg(150.0),
+                next?.windSpeedMs.sanitizedNonNeg(150.0),
+            )?.coerceAtLeast(0.0)
+            val gusts = interpolateScalar(
+                time, prev, next,
+                prev?.windGustsMs.sanitizedNonNeg(150.0),
+                next?.windGustsMs.sanitizedNonNeg(150.0),
+            )?.coerceAtLeast(0.0)
             val windDir = interpolateDirection(time, prev, next)
-            val clouds = interpolateScalar(time, prev, next, prev?.cloudCoverPct, next?.cloudCoverPct)
-            val humidity = interpolateScalar(time, prev, next, prev?.humidityPct, next?.humidityPct)
-            val pressure = interpolateScalar(time, prev, next, prev?.pressureHpa, next?.pressureHpa)
-            val uv = interpolateScalar(time, prev, next, prev?.uvIndex, next?.uvIndex)
+            val clouds = interpolateScalar(
+                time, prev, next,
+                prev?.cloudCoverPct.sanitizedPct(),
+                next?.cloudCoverPct.sanitizedPct(),
+            )?.coerceIn(0.0, 100.0)
+            val humidity = interpolateScalar(
+                time, prev, next,
+                prev?.humidityPct.sanitizedPct(),
+                next?.humidityPct.sanitizedPct(),
+            )?.coerceIn(0.0, 100.0)
+            val pressure = interpolateScalar(
+                time, prev, next,
+                prev?.pressureHpa.sanitizedIn(800.0, 1100.0),
+                next?.pressureHpa.sanitizedIn(800.0, 1100.0),
+            )
+            val uv = interpolateScalar(
+                time, prev, next,
+                prev?.uvIndex.sanitizedNonNeg(30.0),
+                next?.uvIndex.sanitizedNonNeg(30.0),
+            )?.coerceAtLeast(0.0)
 
             val hourEnd = time + HOUR_MILLIS
             var precipAccum = 0.0

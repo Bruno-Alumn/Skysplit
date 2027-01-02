@@ -121,7 +121,7 @@ struct AccuracySection: View {
                 }
                 let filteredTrend = report.trend(of: metric)
                     .ordered(by: ranking.filter { $0.rank != nil }.map(\.modelID))
-                if filteredTrend.days.count >= 2, !filteredTrend.series.isEmpty {
+                if filteredTrend.days.count >= 2, filteredTrend.series.contains(where: { $0.points.count >= 2 }) {
                     AccuracyTrendCard(
                         trend: filteredTrend,
                         metric: metric,

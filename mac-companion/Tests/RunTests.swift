@@ -873,6 +873,177 @@ enum RunTests {
             expectEqual(ConsensusEngine.biggestSplit(in: comparison, metric: .rain), nil)
             expectEqual(ConsensusEngine.biggestSplit(in: comparison, metric: .temperature), nil)
         }
+
+        test("biggest split and modelDelta ignore out-of-range values and clamp percentages like consensus") {
+            let comparison = compare([
+                [
+                    sample(-999, wind: -5, rain: -2, clouds: -20, humidity: -10),
+                    sample(15, wind: 10, rain: 1.0, clouds: 40, humidity: 40),
+                    sample(20, wind: 14, rain: 3.0, clouds: 140, humidity: 135),
+                ],
+            ])
+            for metric in Metric.allCases {
+                let env = comparison.consensus[0][metric]
+                let split = ConsensusEngine.biggestSplit(in: comparison, metric: metric)
+                expect(env != nil && split != nil, "expected split for \(metric)")
+                expectEqual(split?.lowestModelID, "b")
+                expectEqual(split?.highestModelID, "c")
+                expectEqual(split?.lowestValue, env?.min)
+                expectEqual(split?.highestValue, env?.max)
+                expectEqual(split?.spread, env?.spread)
+                expectEqual(ConsensusEngine.modelDelta(in: comparison, modelID: "a", metric: metric, at: 0), nil)
+            }
+            expectEqual(ConsensusEngine.biggestSplit(in: comparison, metric: .humidity)?.highestValue, 100)
+            expectEqual(ConsensusEngine.biggestSplit(in: comparison, metric: .clouds)?.highestValue, 100)
+
+            // Fewer than 2 valid models remain -> nil
+            let singleValid = compare([[sample(humidity: -20), sample(humidity: 80)]])
+            expectEqual(ConsensusEngine.biggestSplit(in: singleValid, metric: .humidity), nil)
+        }
+
+        test("pressureHistory48h ignores out-of-range readings and rainOutlook survives leading NaN") {
+            let pComp = compare([
+                [
+                    HourlySample(temperature: 15, surfacePressure: 50),
+                    HourlySample(temperature: 15, surfacePressure: 1010),
+                    HourlySample(temperature: 15, surfacePressure: 1014),
+                ],
+                [
+                    HourlySample(temperature: 15, surfacePressure: 9999),
+                    HourlySample(temperature: 15, surfacePressure: 1012),
+                    HourlySample(temperature: 15, surfacePressure: 1016),
+                ],
+            ])
+            let hist = ConsensusEngine.pressureHistory48h(in: pComp)
+            expectEqual(hist?.minHpa, 1010)
+            expectEqual(hist?.maxHpa, 1016)
+            expectEqual(hist?.points.first?.modelCount, 2)
+
+            let nanRain = compare([
+                [sample(15, rain: .nan), sample(15, rain: 0)],
+                [sample(15, rain: 5.0), sample(15, rain: 0)],
+            ])
+            let outlook = ConsensusEngine.rainOutlook(in: nanRain, hours: 2)
+            expectEqual(outlook?.rainyModels, 1)
+            expectEqual(outlook?.totalModels, 2)
+        }
+
+        test("AccuracyTrend.ordered recomputes days from kept models and report ignores expired pending") {
+            let trend = AccuracyTrend(
+                days: [1, 2, 5],
+                series: [
+                    ModelAccuracyTrend(
+                        modelID: "unranked",
+                        points: [AccuracyTrendPoint(day: 1, score: 80), AccuracyTrendPoint(day: 2, score: 82)],
+                        latestScore: 82,
+                        deltaPoints: 2
+                    ),
+                    ModelAccuracyTrend(
+                        modelID: "ranked",
+                        points: [AccuracyTrendPoint(day: 5, score: 90)],
+                        latestScore: 90,
+                        deltaPoints: nil
+                    ),
+                ]
+            )
+            let filtered = trend.ordered(by: ["ranked"])
+            expectEqual(filtered.days, [5])
+            expectEqual(filtered.series.count, 1)
+
+            let now = hour(100)
+            let expiredPending = ForecastSnapshot(
+                modelID: "a",
+                leadHours: 6,
+                targetTime: now.addingTimeInterval(-80 * 3600),
+                temperature: 18,
+                windSpeed: 3,
+                precipitation: 0,
+                rainStart: nil,
+                rainHours: 1
+            )
+            let report = AccuracyEngine.report(AccuracyHistory(pending: [expiredPending], buckets: []), now: now)
+            expectEqual(report.pendingCount, 0)
+            expectEqual(report.nextCheckTime, nil)
+        }
+
+        test("ConsensusEngine and ForecastAligner reject sentinel auxiliary values and pre-interpolation outliers") {
+            let sentinel = HourlySample(
+                temperature: 18,
+                apparentTemperature: -999,
+                dewPoint: 999,
+                humidity: 50,
+                surfacePressure: 1012,
+                uvIndex: 99,
+                windSpeed: 5,
+                windGusts: 250,
+                windDirection: 90,
+                precipitation: 0,
+                cloudCover: 20
+            )
+            let valid = HourlySample(
+                temperature: 20,
+                apparentTemperature: 19,
+                dewPoint: 10,
+                humidity: 60,
+                surfacePressure: 1014,
+                uvIndex: 4,
+                windSpeed: 6,
+                windGusts: 12,
+                windDirection: 90,
+                precipitation: 0,
+                cloudCover: 30
+            )
+            let plain = ConsensusEngine.consensus(of: [sentinel, valid])
+            expectEqual(plain.apparentTemperature, 19)
+            expectEqual(plain.dewPoint, 10)
+            expectEqual(plain.uvIndex, 4)
+            expectEqual(plain.windGusts?.max, 12)
+            let weighted = ConsensusEngine.consensus(of: [sentinel, valid], weights: [1.5, 1.0], rankedFlags: [true, true])
+            expectEqual(weighted.apparentTemperature, 19)
+            expectEqual(weighted.dewPoint, 10)
+            expectEqual(weighted.uvIndex, 4)
+            expectEqual(weighted.windGusts?.max, 12)
+
+            // Pre-interpolation sanitization: sentinel 100°C at t=0 interpolated with 20°C at t=3h must NOT produce 46.7°C.
+            let modelForecast = ModelForecast(
+                modelID: "a",
+                fetchedAt: hour(0),
+                points: [
+                    ForecastPoint(time: hour(0), temperature: 100.0, windSpeed: 5, precipitation: 0, cloudCover: 10),
+                    ForecastPoint(time: hour(3), temperature: 20.0, windSpeed: 5, precipitation: 0, cloudCover: 10),
+                ]
+            )
+            let aligned = ForecastAligner.align(modelForecast, to: TimeGrid(start: hour(0), size: 4))
+            expectEqual(aligned[0]?.temperature, nil)
+            expectEqual(aligned[2]?.temperature, nil)
+            expectEqual(aligned[3]?.temperature, 20.0)
+
+            // AccuracyEngine.capture skips already-verified (model, lead, targetHour) after backward clock skew.
+            let captureNow = hour(0)
+            let target6h = hour(6)
+            let verifiedDay = Int(floor(target6h.timeIntervalSince1970 / 86_400.0))
+            let verifiedHour = Int(floor(target6h.timeIntervalSince1970 / 3600.0)) - verifiedDay * 24
+            let verifiedBucket = AccuracyBucket(
+                modelID: "a",
+                day: verifiedDay,
+                leadHours: 6,
+                sampleCount: 1,
+                temperatureCount: 1,
+                temperatureErrorSum: 0.5,
+                verifiedHoursMask: 1 << verifiedHour
+            )
+            let forecastForCapture = ModelForecast(
+                modelID: "a",
+                fetchedAt: captureNow,
+                points: [ForecastPoint(time: target6h, temperature: 18.0, windSpeed: 3.0, precipitation: 0.0, cloudCover: 10.0)]
+            )
+            let afterCapture = AccuracyEngine.capture(
+                AccuracyHistory(pending: [], buckets: [verifiedBucket]),
+                forecasts: [forecastForCapture],
+                now: captureNow
+            )
+            expectEqual(afterCapture.pending.count, 0)
+        }
     }
 
     // MARK: Best outdoor window
@@ -3188,8 +3359,8 @@ enum RunTests {
 
             // It survives the app being quit, and other places have their own history.
             let reopened = AccuracyTracker(store: AccuracyStore(directory: directory)) { _, _, _ in [] }
-            expectEqual(await reopened.report(latitude: lisbon.latitude, longitude: lisbon.longitude), later)
-            expectEqual(await reopened.report(latitude: 59.9, longitude: 10.7), AccuracyReport())
+            expectEqual(await reopened.report(latitude: lisbon.latitude, longitude: lisbon.longitude, now: hour(7)), later)
+            expectEqual(await reopened.report(latitude: 59.9, longitude: 10.7, now: hour(7)), AccuracyReport())
             try? FileManager.default.removeItem(at: directory)
         }
 

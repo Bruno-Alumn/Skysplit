@@ -73,7 +73,15 @@ struct HourlySample: Equatable, Sendable {
     /// Amount telling whether rain is forecast, whatever the step of the model is.
     /// Never add these values up: use `precipitation` for that.
     var rainAmount: Double? {
-        precipitation.map { max($0, precipitationStep?.total ?? $0) }
+        guard let precipitation, precipitation.isFinite, precipitation >= -1e-6, precipitation <= 1000.0 else {
+            return nil
+        }
+        let base = max(precipitation, 0)
+        if let stepTotal = precipitationStep?.total,
+           stepTotal.isFinite, stepTotal >= -1e-6, stepTotal <= 1000.0 {
+            return max(base, max(stepTotal, 0))
+        }
+        return base
     }
 
     subscript(metric: Metric) -> Double? {

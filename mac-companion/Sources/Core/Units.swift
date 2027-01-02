@@ -232,8 +232,12 @@ struct UnitFormatter: Equatable, Sendable {
     func compact(_ value: Double, metric: Metric) -> String {
         guard value.isFinite else { return "–" }
         switch metric {
-        case .temperature, .wind, .clouds, .humidity:
-            return Self.fixed(convert(value, metric: metric), 0)
+        case .temperature:
+            return Self.fixed(convert(value, metric: .temperature), 0)
+        case .wind:
+            return Self.fixed(wind.convert(max(value, 0)), 0)
+        case .clouds, .humidity:
+            return Self.fixed(min(max(value, 0), 100), 0)
         case .rain:
             let converted = precipitation.convert(max(value, 0))
             switch precipitation {

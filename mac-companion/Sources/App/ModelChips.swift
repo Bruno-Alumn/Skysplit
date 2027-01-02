@@ -137,17 +137,20 @@ struct ModelChips: View {
     }
 
     private func value(of model: WeatherModel) -> String? {
-        guard let value = store.comparison?.sample(model.id, at: 0)?[store.metric] else { return nil }
+        guard let sample = store.activeComparison?.sample(model.id, at: 0),
+              let value = ConsensusEngine.sanitizedMetricValue(sample, metric: store.metric) else { return nil }
         let formatter = store.formatter
         switch store.metric {
         case .temperature: return formatter.temperature(value, decimals: 1)
         case .clouds, .humidity: return formatter.compact(value, metric: store.metric) + "%"
-        case .wind, .rain: return formatter.compact(value, metric: store.metric)
+        case .wind: return "\(formatter.compact(value, metric: .wind)) \(formatter.wind.symbol)"
+        case .rain: return "\(formatter.compact(value, metric: .rain)) \(formatter.precipitation.symbol)"
         }
     }
 
     private func spokenValue(of model: WeatherModel) -> String? {
-        guard let value = store.comparison?.sample(model.id, at: 0)?[store.metric] else { return nil }
+        guard let sample = store.activeComparison?.sample(model.id, at: 0),
+              let value = ConsensusEngine.sanitizedMetricValue(sample, metric: store.metric) else { return nil }
         let formatter = store.formatter
         switch store.metric {
         case .temperature:

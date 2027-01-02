@@ -137,4 +137,15 @@ class RadarListStateTest {
         advanceTimeBy(60_000L)
         assertEquals(3, asked)
     }
+
+    @Test
+    fun `syncFreshness clears a stale offline error once the clock is corrected while offline`() {
+        val staleError = RadarListState.failed(withImages, IOException(), isQuiet = true, nowMillis = after(60))
+        assertEquals("Offline · showing last loaded radar", staleError.errorMessage)
+        // Clock corrected back to image time while still offline -> error clears.
+        val synced = RadarListState.syncFreshness(staleError, nowMillis = after(0))
+        assertEquals(null, synced.errorMessage)
+        // Still old -> error stays.
+        assertEquals(staleError.errorMessage, RadarListState.syncFreshness(staleError, nowMillis = after(60)).errorMessage)
+    }
 }

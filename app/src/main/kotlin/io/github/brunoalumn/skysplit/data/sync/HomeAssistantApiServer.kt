@@ -15,6 +15,7 @@ import io.github.brunoalumn.skysplit.core.model.AqiScale
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.HourlyConsensus
+import io.github.brunoalumn.skysplit.core.model.MetricKind
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisory
 import io.github.brunoalumn.skysplit.core.model.WeatherAdvisorySeverity
 import io.github.brunoalumn.skysplit.core.model.WeatherModel
@@ -499,10 +500,10 @@ object HomeAssistantApiRouter {
                     id = model.wireId,
                     name = model.displayName,
                     shortName = model.shortName,
-                    temperatureC = pt.temperatureC?.let(::roundOneDecimal),
-                    windSpeedMs = pt.windSpeedMs?.let(::roundOneDecimal),
+                    temperatureC = ConsensusEngine.sanitizedMetricValue(pt, MetricKind.TEMP)?.let(::roundOneDecimal),
+                    windSpeedMs = ConsensusEngine.sanitizedMetricValue(pt, MetricKind.WIND)?.let(::roundOneDecimal),
                     precipitationMm = pt.effectiveRainMm?.let(::roundTwoDecimals),
-                    cloudCoverPct = pt.cloudCoverPct?.let(::roundOneDecimal),
+                    cloudCoverPct = ConsensusEngine.sanitizedMetricValue(pt, MetricKind.CLOUDS)?.let(::roundOneDecimal),
                     wmoCode = pt.weatherCode,
                     weight = modelWeights[model]?.let(::roundTwoDecimals),
                 )

@@ -3,6 +3,7 @@
 Living roadmap guiding Skysplit's iterative releases across **Android** (`app/`, API 24–37) and **macOS** (`mac-companion/`, macOS 13–26). Each release should deliver one cohesive, high-value improvement while preserving Skysplit's minimalist ink-on-paper / true OLED `#000000` design language, fast startup, low battery footprint, and zero bloat.
 
 ## Shipped
+- **v2.16.12** — Cleaner Metric Controls, Offline Radar Clock Recovery & Out-of-Range Guardrails (Android, macOS, iOS/iPadOS, Home Assistant).
 - **v2.16.11** — Humidity Chart, Accuracy Scores in Order (Android, macOS, iOS/iPadOS).
 - **v2.16.10** — A Radar That Survives a Clock Change (Android, macOS, iOS/iPadOS).
 - **v2.16.9** — New Radar Images Without a Jump, Empty Radar Lists Named as Such (Android, macOS, iOS/iPadOS).

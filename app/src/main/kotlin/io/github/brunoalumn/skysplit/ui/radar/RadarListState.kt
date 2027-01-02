@@ -42,6 +42,14 @@ internal object RadarListState {
     fun started(radar: RadarState, isQuiet: Boolean): RadarState =
         if (isQuiet) radar else radar.copy(isLoading = true, errorMessage = null)
 
+    /** Clears an obsolete soft error once loaded frames are fresh again (e.g. after correcting a fast clock offline). */
+    fun syncFreshness(radar: RadarState, nowMillis: Long): RadarState =
+        if (radar.errorMessage != null && hasGoodImages(radar, nowMillis)) {
+            radar.copy(errorMessage = null)
+        } else {
+            radar
+        }
+
     fun failed(radar: RadarState, error: Exception, isQuiet: Boolean, nowMillis: Long): RadarState {
         val isEmpty = radar.frames.isEmpty()
         if (isQuiet && hasGoodImages(radar, nowMillis)) return radar

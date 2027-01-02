@@ -4,6 +4,16 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.12
+
+**Android, Mac, iOS/iPadOS & Home Assistant — Cleaner Metric Controls, Offline Radar Clock Recovery & Out-of-Range Guardrails**
+- **iPhone & iPad:** all five chart metrics (`Temp`, `Wind`, `Rain`, `Clouds`, `Humidity`) stay visible and balanced on compact iPhones, Slide Over, and larger text sizes (stepping cleanly into two balanced rows instead of hiding `Humidity` off-screen), with a properly proportioned metric bar, chart height, and bottom padding on iPad
+- **iPhone & iPad:** the chart unit label no longer crowds the top tick, single-day charts use 3-hour ticks, the hourly table scrolls to match the chart scrubber, and scrubbing the accuracy trend no longer fights vertical scrolling
+- **Android, Mac & iPhone/iPad:** correcting a fast clock while offline clears the stale radar notice immediately instead of waiting for a connection, while genuine expired-tile errors still stay flagged until newer radar frames load
+- **Android, Mac, iPhone/iPad & Home Assistant:** **Biggest split**, model deltas, pressure history, charts, hourly tables, share cards, and standalone Home Assistant consensus all ignore out-of-range values consistently with the consensus band
+- **Android & Mac:** crisper metric selector spacing, full 48 dp touch targets and auto-scroll on narrow panes on Android, spoken full metric names and metric-specific check counts for TalkBack, and synced focused-day model chips with units on Mac
+
+
 # Skysplit 2.16.11
 
 **Android, Mac & iOS/iPadOS — Humidity Chart, Accuracy Scores in Order**

@@ -439,7 +439,11 @@ internal class ConnectivityRecoveryGate(
                     )
             val refreshRadar = state.activeTab == SkysplitTab.RADAR &&
                 !state.radarState.isLoading &&
-                (state.radarState.errorMessage != null || state.radarState.frames.isEmpty())
+                (
+                    state.radarState.errorMessage != null ||
+                        state.radarState.frames.isEmpty() ||
+                        RadarMath.isManifestExpired(state.radarState.frames, nowMillis)
+                    )
             val retryCitySearch = state.activeSheet == ActiveSheet.CITY &&
                 !state.isSearchingCities &&
                 state.citySearchError != null &&
@@ -1249,10 +1253,16 @@ class SkysplitViewModel(
         persistNavState()
         if (tab == SkysplitTab.RADAR) {
             refreshCityGlancesFromCache()
+            val now = System.currentTimeMillis()
+            syncRadarFreshness()
             val radar = _uiState.value.radarState
-            val stale = RadarListState.isListOld(radarManifestFetchedAtMillis, System.currentTimeMillis())
-            if ((radar.frames.isEmpty() || stale) && !radar.isLoading) {
-                refreshRadar()
+            val stale = RadarListState.isListOld(radarManifestFetchedAtMillis, now)
+            if (!radar.isLoading) {
+                if (radar.frames.isEmpty()) {
+                    refreshRadar()
+                } else if (stale) {
+                    refreshRadarQuietly()
+                }
             }
         }
     }
@@ -2407,6 +2417,14 @@ class SkysplitViewModel(
     override fun refreshRadarQuietly() {
         if (radarRefreshJob?.isActive == true) return
         loadRadarList(isQuiet = true)
+    }
+
+    override fun syncRadarFreshness() {
+        val now = System.currentTimeMillis()
+        _uiState.update { state ->
+            val synced = RadarListState.syncFreshness(state.radarState, now)
+            if (synced === state.radarState) state else state.copy(radarState = synced)
+        }
     }
 
     private fun loadRadarList(isQuiet: Boolean) {

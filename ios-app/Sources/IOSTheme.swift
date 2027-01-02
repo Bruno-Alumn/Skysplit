@@ -483,11 +483,10 @@ private struct ContrastBorderedCapsuleModifier: ViewModifier {
 
 /// Crisp minimalist segmented control styled to match Skysplit's monochrome typography
 /// while guaranteeing >= 44pt HIG touch targets without marshmallow pill bloat.
-/// On narrow compact widths (`horizontalSizeClass == .compact`) at `AX3–AX5`, metric selectors
-/// of 4 or 5 items adapt into a grid of 2 columns, with a fifth item across both, inside one unified soft-wash container so every
-/// option stays immediately visible and tappable with zero clipping or horizontal scrolling.
-/// On iPad (including `AX5`) and standard iPhone sizes (`large`–`AX2`), stays a crisp single-row
-/// segmented bar, with a calm scroll-aware edge-fade mask if an unusually long bar ever overflows.
+/// Metric selectors of 4–5 items stay on a single balanced row whenever natural widths fit
+/// (`BalancedSegmentedRowLayout`), step cleanly into a balanced `3 + 2` two-row layout when
+/// single-row overflows at larger text sizes, and adapt to a uniform 2-column grid (half-width
+/// trailing slot for 5 items) at `AX3–AX5` so every option stays immediately visible and tappable.
 struct IOSSegmentedBar<Item: Hashable>: View {
     let items: [Item]
     @Binding var selection: Item
@@ -506,6 +505,10 @@ struct IOSSegmentedBar<Item: Hashable>: View {
             && (4...5).contains(items.count)
             && horizontalSizeClass == .compact
             && dynamicTypeSize >= .accessibility3
+    }
+
+    private var supportsWrappedGrid: Bool {
+        !compact && (4...5).contains(items.count)
     }
 
     private var thumbFill: Color {
@@ -543,11 +546,50 @@ struct IOSSegmentedBar<Item: Hashable>: View {
 
         if useAdaptiveGrid {
             adaptiveGrid(
+                rows: twoColumnRows,
                 tileHeight: max(44, visualSegmentHeight),
+                strictNoShrink: false,
+                balanceTrailingOddSlot: true,
                 trackFill: trackFill,
                 trackBorder: trackBorder,
                 trackBorderWidth: trackBorderWidth
             )
+        } else if supportsWrappedGrid {
+            ViewThatFits(in: .horizontal) {
+                segmentsRow(
+                    radius: radius,
+                    trackRadius: trackRadius,
+                    visualSegmentHeight: visualSegmentHeight,
+                    scrolling: false,
+                    strictNoShrink: true,
+                    includeTrackBackground: true,
+                    trackFill: trackFill,
+                    trackBorder: trackBorder,
+                    trackBorderWidth: trackBorderWidth
+                )
+
+                if items.count == 5 {
+                    adaptiveGrid(
+                        rows: [Array(items.prefix(3)), Array(items.dropFirst(3))],
+                        tileHeight: max(44, visualSegmentHeight),
+                        strictNoShrink: true,
+                        balanceTrailingOddSlot: false,
+                        trackFill: trackFill,
+                        trackBorder: trackBorder,
+                        trackBorderWidth: trackBorderWidth
+                    )
+                }
+
+                adaptiveGrid(
+                    rows: twoColumnRows,
+                    tileHeight: max(44, visualSegmentHeight),
+                    strictNoShrink: false,
+                    balanceTrailingOddSlot: true,
+                    trackFill: trackFill,
+                    trackBorder: trackBorder,
+                    trackBorderWidth: trackBorderWidth
+                )
+            }
         } else if adaptiveScroll {
             ViewThatFits(in: .horizontal) {
                 segmentsRow(
@@ -599,8 +641,15 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         }
     }
 
+    private var twoColumnRows: [[Item]] {
+        stride(from: 0, to: items.count, by: 2).map { Array(items[$0..<min($0 + 2, items.count)]) }
+    }
+
     private func adaptiveGrid(
+        rows: [[Item]],
         tileHeight: CGFloat,
+        strictNoShrink: Bool,
+        balanceTrailingOddSlot: Bool,
         trackFill: Color,
         trackBorder: Color,
         trackBorderWidth: CGFloat
@@ -609,13 +658,12 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         let containerPadding: CGFloat = 4
         let containerRadius: CGFloat = tileRadius + containerPadding
         let gridSpacing: CGFloat = 4
-        // A fifth item gets a row of its own.
-        let rows: [[Item]] = stride(from: 0, to: items.count, by: 2).map { Array(items[$0..<min($0 + 2, items.count)]) }
 
         return VStack(spacing: gridSpacing) {
             ForEach(rows.indices, id: \.self) { rowIndex in
+                let row = rows[rowIndex]
                 HStack(spacing: gridSpacing) {
-                    ForEach(rows[rowIndex], id: \.self) { item in
+                    ForEach(row, id: \.self) { item in
                         let isSelected = selection == item
                         Button {
                             withAnimation(.easeOut(duration: 0.16)) {
@@ -626,7 +674,8 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                                 .font(Font.footnote.weight(isSelected ? .semibold : .medium))
                                 .monospacedDigit()
                                 .lineLimit(1)
-                                .minimumScaleFactor(0.78)
+                                .minimumScaleFactor(strictNoShrink ? 1.0 : 0.78)
+                                .fixedSize(horizontal: strictNoShrink, vertical: false)
                                 .foregroundStyle(isSelected ? Color.primary : inactiveInk)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 4)
@@ -652,6 +701,11 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                         .buttonStyle(.plain)
                         .id(item)
                         .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                    if balanceTrailingOddSlot && row.count == 1 {
+                        Color.clear
+                            .frame(maxWidth: .infinity, minHeight: tileHeight)
+                            .accessibilityHidden(true)
                     }
                 }
             }
@@ -679,49 +733,59 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         trackBorder: Color,
         trackBorderWidth: CGFloat
     ) -> some View {
-        HStack(spacing: 2) {
-            ForEach(items, id: \.self) { item in
-                let isSelected = selection == item
-                Button {
-                    withAnimation(.easeOut(duration: 0.16)) {
-                        selection = item
-                    }
-                } label: {
-                    Text(title(item))
-                        .font((compact ? Font.caption : Font.footnote).weight(isSelected ? .semibold : .medium))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(strictNoShrink ? 1.0 : 0.78)
-                        .fixedSize(horizontal: strictNoShrink, vertical: false)
-                        .foregroundStyle(isSelected ? Color.primary : inactiveInk)
-                        .padding(.horizontal, scrolling ? 12 : (compact ? 11 : 8))
-                        .frame(
-                            minWidth: 44,
-                            maxWidth: (compact || scrolling) ? nil : .infinity,
-                            minHeight: visualSegmentHeight
-                        )
-                        .background(
-                            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .fill(isSelected ? thumbFill : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                                .strokeBorder(
-                                    isSelected ? thumbBorder : Color.clear,
-                                    lineWidth: thumbBorderWidth
-                                )
-                        )
-                        .shadow(
-                            color: isSelected && scheme == .light ? Color.black.opacity(0.06) : .clear,
-                            radius: 1.5,
-                            y: 0.5
-                        )
-                        .frame(minHeight: max(44, visualSegmentHeight))
-                        .contentShape(Rectangle())
+        let rowContent = ForEach(items, id: \.self) { item in
+            let isSelected = selection == item
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    selection = item
                 }
-                .buttonStyle(.plain)
-                .id(item)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            } label: {
+                Text(title(item))
+                    .font((compact ? Font.caption : Font.footnote).weight(isSelected ? .semibold : .medium))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(strictNoShrink ? 1.0 : 0.78)
+                    .fixedSize(horizontal: strictNoShrink, vertical: false)
+                    .foregroundStyle(isSelected ? Color.primary : inactiveInk)
+                    .padding(.horizontal, scrolling ? 12 : (compact ? 11 : (items.count >= 5 ? 6 : 8)))
+                    .frame(
+                        minWidth: 44,
+                        maxWidth: (compact || scrolling) ? nil : .infinity,
+                        minHeight: visualSegmentHeight
+                    )
+                    .background(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .fill(isSelected ? thumbFill : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? thumbBorder : Color.clear,
+                                lineWidth: thumbBorderWidth
+                            )
+                    )
+                    .shadow(
+                        color: isSelected && scheme == .light ? Color.black.opacity(0.06) : .clear,
+                        radius: 1.5,
+                        y: 0.5
+                    )
+                    .frame(minHeight: max(44, visualSegmentHeight))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .id(item)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+
+        return Group {
+            if !compact && !scrolling && strictNoShrink {
+                BalancedSegmentedRowLayout(spacing: 2) {
+                    rowContent
+                }
+            } else {
+                HStack(spacing: 2) {
+                    rowContent
+                }
             }
         }
         .padding(.horizontal, scrolling ? 4 : 3)
@@ -736,6 +800,53 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                     )
                     .frame(height: visualSegmentHeight + 6)
             }
+        }
+    }
+}
+
+/// Horizontal segmented row that uses exact equal segment widths when room permits, gracefully
+/// allocates each segment's natural minimum width + equal slack on compact widths so no label
+/// ("Humidity") can ever touch its rounded pill border, and lets `ViewThatFits` step to 2 rows
+/// cleanly as soon as the sum of natural widths exceeds the container.
+private struct BalancedSegmentedRowLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let idealSizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let minWidths = idealSizes.map { max(44, ceil($0.width)) }
+        let maxHeight = idealSizes.map(\.height).max() ?? 44
+        let totalSpacing = spacing * CGFloat(max(subviews.count - 1, 0))
+        let requiredWidth = minWidths.reduce(0, +) + totalSpacing
+        let resolvedWidth: CGFloat
+        if let proposed = proposal.width, proposed.isFinite {
+            resolvedWidth = max(proposed, requiredWidth)
+        } else {
+            resolvedWidth = requiredWidth
+        }
+        return CGSize(width: resolvedWidth, height: maxHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let minWidths = subviews.map { max(44, ceil($0.sizeThatFits(.unspecified).width)) }
+        let totalSpacing = spacing * CGFloat(max(subviews.count - 1, 0))
+        let availableForItems = max(bounds.width - totalSpacing, CGFloat(subviews.count))
+        let equalSlot = availableForItems / CGFloat(subviews.count)
+        let maxMinWidth = minWidths.max() ?? 44
+        let useEqual = equalSlot >= maxMinWidth
+        let requiredItemsWidth = minWidths.reduce(0, +)
+        let bonusPerItem = max(availableForItems - requiredItemsWidth, 0) / CGFloat(subviews.count)
+
+        var x = bounds.minX
+        for (index, subview) in subviews.enumerated() {
+            let width = useEqual ? equalSlot : (minWidths[index] + bonusPerItem)
+            subview.place(
+                at: CGPoint(x: x, y: bounds.midY),
+                anchor: .leading,
+                proposal: ProposedViewSize(width: width, height: bounds.height)
+            )
+            x += width + spacing
         }
     }
 }
@@ -796,17 +907,17 @@ private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
                     }
                 }
         }
-        .frame(height: trackHeight)
-        .background(
+        .frame(minHeight: max(44, trackHeight))
+        .background {
             trackShape
                 .fill(trackFill)
-        )
-        .clipShape(trackShape)
-        .overlay(
-            trackShape
-                .strokeBorder(trackBorder, lineWidth: trackBorderWidth)
-                .allowsHitTesting(false)
-        )
+                .overlay(
+                    trackShape
+                        .strokeBorder(trackBorder, lineWidth: trackBorderWidth)
+                        .allowsHitTesting(false)
+                )
+                .frame(height: trackHeight)
+        }
     }
 
     /// Builds a smooth 4-stop ease-out alpha ramp on each overflowing edge so glyphs fade completely

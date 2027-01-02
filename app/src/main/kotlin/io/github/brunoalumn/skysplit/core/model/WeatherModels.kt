@@ -372,8 +372,11 @@ data class ForecastPoint(
     /** Rain amount used for wet/dry detection, preserving 3-hour totals spread across hourly slots. */
     val effectiveRainMm: Double?
         get() {
-            val precip = precipitationMm?.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: return null
-            val total = precipitationStepTotalMm?.takeIf { it.isFinite() }?.coerceAtLeast(0.0)
+            val rawPrecip = precipitationMm?.takeIf { it.isFinite() && it >= -1e-6 && it <= 1000.0 } ?: return null
+            val precip = rawPrecip.coerceAtLeast(0.0)
+            val total = precipitationStepTotalMm
+                ?.takeIf { it.isFinite() && it >= -1e-6 && it <= 1000.0 }
+                ?.coerceAtLeast(0.0)
             return if (total != null) maxOf(precip, total) else precip
         }
 
@@ -949,12 +952,12 @@ data class AccuracySummary(
 )
 
 @Immutable
-enum class MetricKind(val label: String) {
-    TEMP("Temp"),
-    WIND("Wind"),
-    RAIN("Rain"),
-    CLOUDS("Clouds"),
-    HUMIDITY("Humidity"),
+enum class MetricKind(val label: String, val spokenName: String) {
+    TEMP("Temp", "Temperature"),
+    WIND("Wind", "Wind speed"),
+    RAIN("Rain", "Rain"),
+    CLOUDS("Clouds", "Cloud cover"),
+    HUMIDITY("Humidity", "Humidity"),
 }
 
 @Immutable

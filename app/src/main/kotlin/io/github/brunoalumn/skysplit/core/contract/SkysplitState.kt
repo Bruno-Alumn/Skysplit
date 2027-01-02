@@ -112,6 +112,7 @@ interface SkysplitActions {
 
     /** Asks for the list of images without saying so on screen, unless it has been asked for already. */
     fun refreshRadarQuietly()
+    fun syncRadarFreshness() = Unit
     fun setRadarPlaying(playing: Boolean)
     fun seekRadarFrame(index: Int)
     fun cycleRadarSpeed()

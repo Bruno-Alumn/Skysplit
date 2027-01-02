@@ -489,6 +489,47 @@ struct ShareCardRendererTestRunner {
             }
         }
 
+        test("ShareCardSnapshot humidity sanitizes negative, >100%, and NaN readings and compact clamps consistently") {
+            let start = Date(timeIntervalSince1970: 1_767_225_600)
+            let grid = TimeGrid(start: start, size: 3)
+            let models = [WeatherModel.ecmwf, WeatherModel.gfs, WeatherModel.icon]
+            var samples: [String: [HourlySample?]] = [:]
+            samples[WeatherModel.ecmwf.id] = [
+                HourlySample(temperature: 15, humidity: -25, windSpeed: 3, precipitation: 0, cloudCover: 20),
+                HourlySample(temperature: 16, humidity: .nan, windSpeed: 3, precipitation: 0, cloudCover: 20),
+                HourlySample(temperature: 17, humidity: 50, windSpeed: 3, precipitation: 0, cloudCover: 20),
+            ]
+            samples[WeatherModel.gfs.id] = [
+                HourlySample(temperature: 15, humidity: 140, windSpeed: 3, precipitation: 0, cloudCover: 20),
+                HourlySample(temperature: 16, humidity: 65, windSpeed: 3, precipitation: 0, cloudCover: 20),
+                HourlySample(temperature: 17, humidity: 70, windSpeed: 3, precipitation: 0, cloudCover: 20),
+            ]
+            samples[WeatherModel.icon.id] = [
+                HourlySample(temperature: 15, humidity: 60, windSpeed: 3, precipitation: 0, cloudCover: 20),
+                HourlySample(temperature: 16, humidity: 55, windSpeed: 3, precipitation: 0, cloudCover: 20),
+                HourlySample(temperature: 17, humidity: 60, windSpeed: 3, precipitation: 0, cloudCover: 20),
+            ]
+            let comparison = Comparison(grid: grid, modelIDs: models.map(\.id), samples: samples)
+            let snap = ShareCardSnapshot.build(
+                city: City(id: 3117735, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", latitude: 40.4165, longitude: -3.7026, timeZoneID: "Europe/Madrid"),
+                comparison: comparison,
+                summary: nil,
+                metric: .humidity,
+                formatter: UnitFormatter(),
+                timeLabels: TimeLabels(timeZone: TimeZone(identifier: "Europe/Madrid")!),
+                biggestSplit: ConsensusEngine.biggestSplit(in: comparison, metric: .humidity),
+                updatedAt: start
+            )
+            expectEqual(snap.modelRows[0].valueText, "–")
+            expectEqual(snap.modelRows[1].valueText, "100%")
+            expectEqual(snap.modelRows[2].valueText, "60%")
+            expectEqual(snap.modelSeries[0].values[0], nil)
+            expectEqual(snap.modelSeries[1].values[0], 100.0)
+            expectEqual(UnitFormatter().compact(-20, metric: .humidity), "0")
+            expectEqual(UnitFormatter().compact(140, metric: .humidity), "100")
+            expectEqual(UnitFormatter().compact(-5, metric: .wind), "0")
+        }
+
         print("")
         if failures.isEmpty {
             print("All \(testCount) ShareCardRenderer tests passed (\(assertionCount) assertions).")
