@@ -368,6 +368,7 @@ data class ForecastPoint(
     val weatherCode: Int? = null,
     val precipitationStepHours: Int = 1,
     val precipitationStepTotalMm: Double? = null,
+    val precipitationStepStartMillis: Long? = null,
 ) {
     /** Rain amount used for wet/dry detection, preserving 3-hour totals spread across hourly slots. */
     val effectiveRainMm: Double?

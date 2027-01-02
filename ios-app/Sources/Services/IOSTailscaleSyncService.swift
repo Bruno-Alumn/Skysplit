@@ -120,8 +120,11 @@ final class IOSTailscaleSyncService: ObservableObject {
     private var services: [(name: String, domain: String)] = []
     private var observation: AnyCancellable?
     private var isApplyingRemoteSync = false
+    private var lastObservedSyncSettings: SyncLocalSettings?
     private var inFlightPeerIDs: Set<String> = []
     private var syncAllTask: Task<Void, Never>?
+    private var syncAllToken: UInt64 = 0
+    private var isSyncQueued = false
     private var hasStarted = false
     private var isBackgrounded = false
     private var lifecycleGeneration: UInt64 = 0
@@ -165,6 +168,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         }
         loadSecrets()
         localAddress = TailscaleNetwork.localTailscaleIP()
+        lastObservedSyncSettings = store.syncSettings
         rebuildPeerList()
         observation = store.objectWillChange
             .debounce(for: .seconds(1.5), scheduler: RunLoop.main)
@@ -234,9 +238,11 @@ final class IOSTailscaleSyncService: ObservableObject {
         guard isLive else { return }
         isBackgrounded = true
         lifecycleGeneration &+= 1
+        syncAllToken &+= 1
         syncAllTask?.cancel()
         syncAllTask = nil
         isSyncingAll = false
+        isSyncQueued = false
         stopBrowser()
         listener = .off
         homeAssistantListener = .off
@@ -354,15 +360,34 @@ final class IOSTailscaleSyncService: ObservableObject {
             }
             return
         }
+        if isSyncingAll {
+            isSyncQueued = true
+            return
+        }
+        syncAllToken &+= 1
+        let token = syncAllToken
         syncAllTask?.cancel()
         isSyncingAll = true
         syncAllTask = Task { [weak self] in
             guard let self else { return }
-            for peer in self.peers {
-                guard !Task.isCancelled else { break }
-                await self.sync(peer)
+            defer {
+                if self.syncAllToken == token {
+                    self.isSyncingAll = false
+                    self.isSyncQueued = false
+                    self.syncAllTask = nil
+                }
             }
-            self.isSyncingAll = false
+            var passes = 0
+            repeat {
+                guard !Task.isCancelled, self.isEnabled else { break }
+                self.isSyncQueued = false
+                passes += 1
+                let targets = self.peers
+                for peer in targets {
+                    guard !Task.isCancelled, self.isEnabled else { break }
+                    await self.sync(peer)
+                }
+            } while self.isSyncQueued && passes < 3 && self.isEnabled && !Task.isCancelled
         }
     }
 
@@ -377,6 +402,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         guard !inFlightPeerIDs.contains(peer.id), let session else { return }
         inFlightPeerIDs.insert(peer.id)
         defer { inFlightPeerIDs.remove(peer.id) }
+        let previousActivity = activity[peer.id]
         activity[peer.id] = .syncing
 
         let endpoint = endpointFor(peer)
@@ -425,6 +451,12 @@ final class IOSTailscaleSyncService: ObservableObject {
             if case .bonjour = peer.route, isLocalNetworkDenied {
                 isLocalNetworkDenied = false
             }
+        } catch is CancellationError {
+            if let previousActivity {
+                activity[peer.id] = previousActivity
+            } else {
+                activity.removeValue(forKey: peer.id)
+            }
         } catch let err as SyncTransportError {
             if case let .unreachable(detail) = err, Self.isLocalNetworkPermissionMessage(detail) {
                 isLocalNetworkDenied = true
@@ -464,9 +496,11 @@ final class IOSTailscaleSyncService: ObservableObject {
 
     private func deactivate() {
         lifecycleGeneration &+= 1
+        syncAllToken &+= 1
         syncAllTask?.cancel()
         syncAllTask = nil
         isSyncingAll = false
+        isSyncQueued = false
         stopBrowser()
         syncListener.stop()
         homeAssistantServer.stop()
@@ -663,6 +697,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         )
         isApplyingRemoteSync = true
         store.applySyncedSettings(outcome.settings)
+        lastObservedSyncSettings = store.syncSettings
         isApplyingRemoteSync = false
         SyncReconciler.adopt(store.syncSettings, in: &record)
         preferences.syncRecord = record
@@ -699,7 +734,10 @@ final class IOSTailscaleSyncService: ObservableObject {
 
     private func handleStoreChange() {
         guard isLive, isEnabled, !isApplyingRemoteSync else { return }
-        if SyncReconciler.hasLocalChanges(store.syncSettings, since: record) {
+        let currentSettings = store.syncSettings
+        guard currentSettings != lastObservedSyncSettings else { return }
+        lastObservedSyncSettings = currentSettings
+        if SyncReconciler.hasLocalChanges(currentSettings, since: record) {
             syncAll()
         }
     }

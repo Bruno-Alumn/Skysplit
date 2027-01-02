@@ -140,6 +140,7 @@ final class TailscaleSyncService: ObservableObject {
     private var startTask: Task<Void, Never>?
     private var windowOpenTask: Task<Void, Never>?
     private var syncAllTask: Task<Void, Never>?
+    private var syncAllToken: UInt64 = 0
     private var quickSyncTask: Task<Void, Never>?
     private var isWindowOpen = false
     private var tailnet: [TailscalePeer] = []
@@ -258,16 +259,17 @@ final class TailscaleSyncService: ObservableObject {
         guard isLive, isEnabled, session != nil else { return }
         let currentLocal = TailscaleNetwork.localTailscaleIP()
         let interfaceChanged = currentLocal != localAddress
+        let needsInterfaceRebind = interfaceChanged && currentLocal != nil && currentLocal != lastListenerLocalAddress
         localAddress = currentLocal
         if case .failed = listener {
             startListener(forceRestart: true)
-        } else if interfaceChanged && currentLocal != nil && currentLocal != lastListenerLocalAddress {
+        } else if needsInterfaceRebind {
             // Tailscale came online or rotated IP: rebind cleanly so incoming connections succeed immediately.
             startListener(forceRestart: true)
         }
         if case .failed = homeAssistantListener {
             startHomeAssistantServer(forceRestart: true)
-        } else if interfaceChanged && currentLocal != nil && currentLocal != lastListenerLocalAddress {
+        } else if needsInterfaceRebind {
             startHomeAssistantServer(forceRestart: true)
         }
         let autoSyncDue = lastAutoSync.map { last in
@@ -312,6 +314,10 @@ final class TailscaleSyncService: ObservableObject {
     }
 
     private func scheduleSyncAll() {
+        if isSyncingAll {
+            isSyncQueued = true
+            return
+        }
         syncAllTask?.cancel()
         syncAllTask = Task { [weak self] in
             await self?.syncAllPeers()
@@ -342,8 +348,11 @@ final class TailscaleSyncService: ObservableObject {
     private func deactivate() {
         launchBrowseTask?.cancel()
         launchBrowseTask = nil
+        syncAllToken &+= 1
         syncAllTask?.cancel()
         syncAllTask = nil
+        isSyncingAll = false
+        isSyncQueued = false
         syncListener.stop()
         listener = .off
         homeAssistantServer.stop()
@@ -850,6 +859,7 @@ final class TailscaleSyncService: ObservableObject {
         guard !inFlightPeerIDs.contains(peer.id) else { return (false, false) }
         inFlightPeerIDs.insert(peer.id)
         defer { inFlightPeerIDs.remove(peer.id) }
+        let previousActivity = activity[peer.id]
         activity[peer.id] = .syncing
         do {
             let now = SyncCrypto.milliseconds()
@@ -894,8 +904,19 @@ final class TailscaleSyncService: ObservableObject {
             noteSynced(peer, at: date)
             activity[peer.id] = .synced(date)
             return (true, outcome.accuracyChanged)
+        } catch is CancellationError {
+            if isEnabled {
+                if let previousActivity {
+                    activity[peer.id] = previousActivity
+                } else {
+                    activity.removeValue(forKey: peer.id)
+                }
+            }
+            return (false, false)
         } catch {
-            activity[peer.id] = .failed(Self.describe(error))
+            if isEnabled {
+                activity[peer.id] = .failed(Self.describe(error))
+            }
             return (false, false)
         }
     }
@@ -908,23 +929,32 @@ final class TailscaleSyncService: ObservableObject {
             isSyncQueued = true
             return
         }
+        syncAllToken &+= 1
+        let token = syncAllToken
         isSyncingAll = true
-        defer { isSyncingAll = false }
+        defer {
+            if syncAllToken == token {
+                isSyncingAll = false
+                isSyncQueued = false
+            }
+        }
 
         var pass = 0
         repeat {
+            guard !Task.isCancelled else { break }
             isSyncQueued = false
             pass += 1
             lastAutoSync = Date()
             await refreshPeers()
+            guard !Task.isCancelled else { break }
 
             let before = record
             let result = await syncAll(peers.filter { $0.isOnline != false })
+            guard !Task.isCancelled else { break }
             if (record != before || result.anyAccuracyChanged), result.reached.count > 1 {
                 _ = await syncAll(result.reached)
             }
-        } while isSyncQueued && pass < Self.maxQueuedSyncPasses && isEnabled
-        isSyncQueued = false
+        } while isSyncQueued && pass < Self.maxQueuedSyncPasses && isEnabled && !Task.isCancelled
     }
 
     /// - Returns: the peers that answered and whether any peer contributed new accuracy history.

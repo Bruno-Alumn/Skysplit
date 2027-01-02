@@ -653,6 +653,24 @@ final class IOSWeatherStoreTests: XCTestCase {
         XCTAssertEqual(store.localeRevision, beforeRev &+ 2)
     }
 
+    func testColdLaunchPrefersLocatedCityWhenFollowingLocation() {
+        let suiteName = "io.github.brunoalumn.skysplit.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let prefs = Preferences(defaults: defaults)
+        let saved = City(id: 2643743, name: "London", region: "England", country: "UK", countryCode: "GB", latitude: 51.5072, longitude: -0.1276, timeZoneID: "Europe/London")
+        let located = City.located(latitude: 40.4165, longitude: -3.7026, name: "Madrid", region: "Madrid", country: "Spain", countryCode: "ES", timeZoneID: "Europe/Madrid")
+        prefs.cities = [saved]
+        prefs.selectedCityID = saved.id
+        prefs.locatedCity = located
+        prefs.followsLocation = true
+
+        let store = IOSWeatherStore(preferences: prefs, isDemo: true)
+        XCTAssertEqual(store.city?.id, located.id)
+        XCTAssertEqual(store.city?.name, "Madrid")
+        XCTAssertTrue(store.followsLocation)
+    }
+
     private func fillHoles(hasRain: Bool) async {
         FlakyTileServer.reset(hasRain: hasRain)
         let radar = IOSRadarStore(diskCache: nil, tileRetryDelay: 0.5, protocolClasses: [FlakyTileServer.self])

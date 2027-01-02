@@ -1920,11 +1920,19 @@ final class WeatherStore: ObservableObject {
             if tab == .radar {
                 radar.step(delta)
             } else if let comparison = activeComparison {
-                // The arrows lead: the hour under the pointer comes back when it moves.
-                let hour = PopoverShortcuts.step(from: scrubber.hour, by: delta, count: comparison.grid.size)
-                scrubber.isHoveringMatrix = false
-                scrubber.hovered = nil
-                scrubber.pinned = hour
+                // The arrows lead: step by the active table column stride (`1 h` or `3 h`) so 3 h columns advance cleanly.
+                let stepSize = max(stepHours, 1)
+                let nextHour: Int?
+                if let current = scrubber.hour, stepSize > 1, comparison.grid.size > 0 {
+                    nextHour = min(max(current + delta * stepSize, 0), comparison.grid.size - 1)
+                } else {
+                    nextHour = PopoverShortcuts.step(from: scrubber.hour, by: delta, count: comparison.grid.size)
+                }
+                if let hour = nextHour {
+                    scrubber.isHoveringMatrix = false
+                    scrubber.hovered = nil
+                    scrubber.pinned = hour
+                }
             }
         case .togglePlayback:
             radar.togglePlayback()

@@ -900,8 +900,11 @@ struct StormTrack: Equatable, Sendable {
         var prevActive = 0
         var currActive = 0
         for i in 0..<total {
-            if prevGrid[i].isFinite, prevGrid[i] > 0.05 { prevActive += 1 }
-            if currGrid[i].isFinite, currGrid[i] > 0.05 { currActive += 1 }
+            let a = prevGrid[i]
+            let b = currGrid[i]
+            guard a.isFinite, b.isFinite else { return nil }
+            if a > 0.05 { prevActive += 1 }
+            if b > 0.05 { currActive += 1 }
         }
         let prevFrac = Double(prevActive) / Double(total)
         let currFrac = Double(currActive) / Double(total)

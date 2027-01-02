@@ -577,7 +577,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
 
         let halo = IOSTheme.canvasHalo(scheme)
         let ruleColor = IOSTheme.hairline(scheme, contrast: contrast)
-        let rainColor = IOSTheme.rain(scheme)
+        let rainColor = IOSTheme.rain(scheme, contrast: contrast)
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
 
         Canvas { context, size in
@@ -812,7 +812,7 @@ private struct MultiModelStaticCanvas: View, Equatable {
                     let conv = formatter.convert(g, metric: .wind)
                     return conv.isFinite ? conv : nil
                 }
-                let gustColor = Color.secondary.opacity(contrast == .increased ? 0.78 : 0.58)
+                let gustColor = secondaryInk.opacity(contrast == .increased ? 0.90 : 0.65)
                 for seg in gustSegments {
                     if seg.count == 1, let pt = seg.first {
                         context.fill(

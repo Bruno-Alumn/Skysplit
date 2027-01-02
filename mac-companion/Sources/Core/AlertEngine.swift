@@ -690,7 +690,8 @@ enum AlertEngine {
                 var sum = 0.0
                 var complete = true
                 for h in start..<(start + rainWindowHours) {
-                    guard let amt = comparison.sample(id, at: h)?.precipitation, amt.isFinite, amt >= 0 else {
+                    guard let sample = comparison.sample(id, at: h),
+                          let amt = ConsensusEngine.sanitizedMetricValue(sample, metric: .rain) else {
                         complete = false
                         break
                     }

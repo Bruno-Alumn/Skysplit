@@ -8,7 +8,7 @@ import Foundation
 /// Skysplit for Android and `home-assistant/custom_components/skysplit`.
 enum HomeAssistantAPI {
     /// For builds without an `Info.plist`. Apps have their own version.
-    static let fallbackVersion = "2.16.13"
+    static let fallbackVersion = "2.16.14"
     static let defaultPort: UInt16 = 47836
     static let schemaVersion = 1
     static let serviceName = "skysplit"
@@ -919,7 +919,7 @@ struct HomeAssistantSnapshot: Sendable {
                 windSpeedMs: currentConsensus[.wind]?.median,
                 cloudCoverPct: currentConsensus[.clouds]?.median
             ),
-            temperatureSpreadC: HomeAssistantAPI.finite(currentConsensus[.temperature]?.spread, decimals: 2),
+            temperatureSpreadC: currentConsensus[.temperature].flatMap { $0.count >= 2 ? HomeAssistantAPI.finite($0.spread, decimals: 2) : nil },
             agreement: (currentConsensus.confidence ?? .medium).rawValueString,
             activeModelCount: comparison.modelIDs.count,
             models: modelSnapshots

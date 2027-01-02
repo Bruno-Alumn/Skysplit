@@ -103,8 +103,8 @@ struct SyncBundle: Codable, Equatable, Sendable {
             hasNothingToLose: { !$0.hasAnyRecognizedField }
         )
         let mergedPreferences = newest(
-            local.preferences,
-            remote.preferences,
+            local.preferences?.sanitized(),
+            remote.preferences?.sanitized(),
             updatedAt: \.updatedAt,
             withUpdatedAt: { var copy = $0; copy.updatedAt = $1; return copy },
             now: now,
@@ -465,6 +465,23 @@ struct SyncPreferences: Codable, Equatable, Sendable {
     var resolvedOutdoorPreset: OutdoorPreset { OutdoorPreset.fromWireId(outdoorPreset) }
     var resolvedOutdoorPresetStrict: OutdoorPreset? { OutdoorPreset.fromWireIdStrict(outdoorPreset) }
     var effectiveRadarCityPins: Bool { radarCityPins ?? true }
+
+    func sanitized() -> SyncPreferences {
+        var copy = self
+        copy.radarSpeed = min(max(radarSpeed, 0), 2)
+        copy.alertRainThresholdMm = alertRainThresholdMm.flatMap { $0.isFinite ? min(max($0, 0.5), 50.0) : nil }
+        copy.alertTempSpreadC = alertTempSpreadC.flatMap { $0.isFinite ? min(max($0, 1.0), 25.0) : nil }
+        copy.quietHoursStartHour = quietHoursStartHour.map { (($0 % 24) + 24) % 24 }
+        copy.quietHoursEndHour = quietHoursEndHour.map { (($0 % 24) + 24) % 24 }
+        copy.customOutdoorMaxWindKmh = customOutdoorMaxWindKmh.flatMap { $0.isFinite ? min(max($0, 5.0), 120.0) : nil }
+        copy.customOutdoorMaxCloudPct = customOutdoorMaxCloudPct.flatMap { $0.isFinite ? min(max($0, 0.0), 100.0) : nil }
+        copy.customOutdoorMinTempC = customOutdoorMinTempC.flatMap { $0.isFinite ? min(max($0, -40.0), 50.0) : nil }
+        copy.customOutdoorMaxTempC = customOutdoorMaxTempC.flatMap { $0.isFinite ? min(max($0, -40.0), 55.0) : nil }
+        if let lo = copy.customOutdoorMinTempC, let hi = copy.customOutdoorMaxTempC, lo > hi {
+            copy.customOutdoorMaxTempC = lo
+        }
+        return copy
+    }
 
     func resolvedCustomOutdoorThresholds(fallback: CustomOutdoorThresholds = CustomOutdoorThresholds()) -> CustomOutdoorThresholds {
         let safeWind = customOutdoorMaxWindKmh.flatMap { $0.isFinite ? $0 : nil }

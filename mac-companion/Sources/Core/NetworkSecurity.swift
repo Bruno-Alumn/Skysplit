@@ -30,6 +30,15 @@ enum NetworkSecurity {
         "cookie",
     ]
 
+    private static let githubPresignedQueryKeyNames: Set<String> = [
+        "sig",
+        "signature",
+        "x-amz-signature",
+        "x-amz-credential",
+        "x-amz-security-token",
+        "token",
+    ]
+
     private static let sensitiveQueryKeyNames: Set<String> = [
         "api_key",
         "apikey",
@@ -140,7 +149,7 @@ enum NetworkSecurity {
         }
         if let origURL = originalRequest?.url,
            origURL.host?.lowercased() != targetURL.host?.lowercased(),
-           urlContainsSensitiveQueryParam(targetURL) {
+           crossHostRedirectLeaksSensitiveQuery(from: origURL, to: targetURL, policy: policy) {
             return nil
         }
         var sanitized = proposedRequest
@@ -152,12 +161,31 @@ enum NetworkSecurity {
         return sanitized
     }
 
-    private static func urlContainsSensitiveQueryParam(_ url: URL) -> Bool {
-        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+    private static func crossHostRedirectLeaksSensitiveQuery(
+        from origURL: URL,
+        to targetURL: URL,
+        policy: NetworkRedirectPolicy
+    ) -> Bool {
+        guard let targetItems = URLComponents(url: targetURL, resolvingAgainstBaseURL: false)?.queryItems else {
             return false
         }
-        return items.contains { item in
-            sensitiveQueryKeyNames.contains(item.name.lowercased()) && !(item.value ?? "").isEmpty
+        let origKeys = Set(
+            (URLComponents(url: origURL, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .compactMap { item -> String? in
+                    guard !(item.value ?? "").isEmpty else { return nil }
+                    return item.name.lowercased()
+                }
+        )
+        return targetItems.contains { item in
+            guard !(item.value ?? "").isEmpty else { return false }
+            let key = item.name.lowercased()
+            guard sensitiveQueryKeyNames.contains(key) else { return false }
+            // Allow server-issued presigned CDN URLs (Azure SAS `sig` / AWS S3 `X-Amz-*` / `token`)
+            // on allowlisted GitHub update hosts unless the key was already present in the original request.
+            if policy == .githubUpdates, githubPresignedQueryKeyNames.contains(key) {
+                return origKeys.contains(key)
+            }
+            return true
         }
     }
 

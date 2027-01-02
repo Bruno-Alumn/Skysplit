@@ -24,6 +24,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     private(set) var lastRequest: Date?
     /// macOS also tells about the permission when the app starts, which nobody asked for.
     private var isWaiting = false
+    private var isRequestingLocation = false
     private var requestGeneration: UInt64 = 0
     private var geocodeTask: Task<Void, Never>?
 
@@ -50,6 +51,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     func cancelPending() {
         requestGeneration &+= 1
         isWaiting = false
+        isRequestingLocation = false
         geocodeTask?.cancel()
         geocodeTask = nil
         manager.stopUpdatingLocation()
@@ -78,9 +80,11 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             manager.requestWhenInUseAuthorization()
         case .denied, .restricted:
             isWaiting = false
+            isRequestingLocation = false
             onEvent?(.denied)
         default:
             isWaiting = false
+            isRequestingLocation = true
             lastRequest = Date()
             onEvent?(.locating)
             manager.requestLocation()
@@ -116,11 +120,15 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
             if let request = MKReverseGeocodingRequest(location: location),
                let item = try? await request.mapItems.first {
                 let representations = item.addressRepresentations
+                let code = representations?.region?.identifier
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .uppercased()
+                let isoCountryCode = (code?.count == 2) ? code : nil
                 return ResolvedPlace(
                     name: representations?.cityName ?? item.name,
                     region: nil,
                     country: representations?.regionName,
-                    countryCode: nil,
+                    countryCode: isoCountryCode,
                     timeZone: item.timeZone
                 )
             }
@@ -162,7 +170,8 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
                 )
         }
         Task { @MainActor [weak self] in
-            guard let self else { return }
+            guard let self, self.isRequestingLocation else { return }
+            self.isRequestingLocation = false
             guard let location = validLocation else {
                 self.onEvent?(.failed)
                 return
@@ -178,7 +187,9 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         let isDenied = (error as? CLError)?.code == .denied
         Task { @MainActor [weak self] in
-            self?.onEvent?(isDenied ? .denied : .failed)
+            guard let self, self.isRequestingLocation else { return }
+            self.isRequestingLocation = false
+            self.onEvent?(isDenied ? .denied : .failed)
         }
     }
 }

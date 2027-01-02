@@ -79,6 +79,7 @@ private struct HourlyMatrixGridView: View {
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.layoutDirection) private var layoutDirection
     @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat = 86
     @ScaledMetric(relativeTo: .caption) private var scaledCellWidth: CGFloat = 45
     @ScaledMetric(relativeTo: .caption) private var scaledHeaderHeight: CGFloat = 22
@@ -238,6 +239,7 @@ private struct HourlyMatrixGridView: View {
             }
             .overlay(alignment: .trailing) {
                 let canvas = IOSTheme.background(scheme)
+                let isRTL = layoutDirection == .rightToLeft
                 LinearGradient(
                     stops: [
                         .init(color: canvas.opacity(0.0), location: 0.0),
@@ -245,8 +247,8 @@ private struct HourlyMatrixGridView: View {
                         .init(color: canvas.opacity(0.92), location: 0.85),
                         .init(color: canvas, location: 1.0),
                     ],
-                    startPoint: .leading,
-                    endPoint: .trailing
+                    startPoint: isRTL ? .trailing : .leading,
+                    endPoint: isRTL ? .leading : .trailing
                 )
                 .frame(width: 24)
                 .allowsHitTesting(false)

@@ -741,7 +741,7 @@ object AemetParsers {
                 day.temperatura?.forEach { entry ->
                     if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, tempSeen) ?: return@forEach
-                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
+                    val value = parseLocalizedDouble(entry.value)?.takeIf { it in -100.0..70.0 } ?: return@forEach
                     tempMap[ts] = value
                     allTimes.add(ts)
                 }
@@ -750,7 +750,7 @@ object AemetParsers {
                 day.sensTermica?.forEach { entry ->
                     if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, feelsSeen) ?: return@forEach
-                    val value = parseLocalizedDouble(entry.value) ?: return@forEach
+                    val value = parseLocalizedDouble(entry.value)?.takeIf { it in -120.0..80.0 } ?: return@forEach
                     feelsMap[ts] = value
                     allTimes.add(ts)
                 }
@@ -759,7 +759,7 @@ object AemetParsers {
                 day.precipitacion?.forEach { entry ->
                     if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, precipSeen) ?: return@forEach
-                    val value = parsePrecipitationMm(jsonElementText(entry.value)) ?: return@forEach
+                    val value = parsePrecipitationMm(jsonElementText(entry.value))?.takeIf { it <= 1000.0 } ?: return@forEach
                     precipMap[ts] = value
                     allTimes.add(ts)
                 }
@@ -768,7 +768,7 @@ object AemetParsers {
                 day.nieve?.forEach { entry ->
                     if (entry == null) return@forEach
                     val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, snowSeen) ?: return@forEach
-                    val value = parsePrecipitationMm(jsonElementText(entry.value)) ?: return@forEach
+                    val value = parsePrecipitationMm(jsonElementText(entry.value))?.takeIf { it <= 1000.0 } ?: return@forEach
                     val existing = precipMap[ts]
                     if (existing == null || value > existing) {
                         precipMap[ts] = value
@@ -819,8 +819,11 @@ object AemetParsers {
                             }
                             if (speedText != null) {
                                 parseLocalizedDouble(speedText)?.takeIf { it >= -1e-6 }?.coerceAtLeast(0.0)?.let { speedKmh ->
-                                    windSpeedMap[ts] = speedKmh * KMH_TO_MS
-                                    touched = true
+                                    val speedMs = speedKmh * KMH_TO_MS
+                                    if (speedMs <= 150.0) {
+                                        windSpeedMap[ts] = speedMs
+                                        touched = true
+                                    }
                                 }
                             }
                             if (touched) allTimes.add(ts)
@@ -828,8 +831,9 @@ object AemetParsers {
                     }
                     if (gustKmh != null) {
                         val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, gustSeen)
-                        if (ts != null) {
-                            windGustMap[ts] = gustKmh * KMH_TO_MS
+                        val gustMs = gustKmh * KMH_TO_MS
+                        if (ts != null && gustMs <= 150.0) {
+                            windGustMap[ts] = gustMs
                             allTimes.add(ts)
                         }
                     }

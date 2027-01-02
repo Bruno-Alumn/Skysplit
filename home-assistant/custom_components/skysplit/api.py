@@ -889,6 +889,13 @@ def _extract_open_meteo_hourly(
     payload: dict[str, Any],
 ) -> dict[str, Any]:
     """Extract aligned epoch -> sample map from an Open-Meteo JSON response."""
+    if payload.get("error") is True:
+        return {
+            "id": model_id,
+            "name": model_name,
+            "short_name": short_name,
+            "samples": {},
+        }
     hourly = payload.get("hourly") if isinstance(payload.get("hourly"), dict) else {}
     times = hourly.get("time") if isinstance(hourly.get("time"), list) else []
 
@@ -905,6 +912,8 @@ def _extract_open_meteo_hourly(
             continue
         # Snap to UTC hour boundary.
         hour_epoch = (t_int // 3600) * 3600
+        raw_wmo = _safe_int(_at("weather_code", idx))
+        wmo_code = raw_wmo if raw_wmo is not None and 0 <= raw_wmo <= 99 else None
         samples[hour_epoch] = {
             "temperature_c": _safe_float(_at("temperature_2m", idx)),
             "apparent_temperature_c": _safe_float(_at("apparent_temperature", idx)),
@@ -917,7 +926,7 @@ def _extract_open_meteo_hourly(
             "wind_gust_ms": _safe_float(_at("wind_gusts_10m", idx)),
             "pressure_hpa": _safe_float(_at("pressure_msl", idx)),
             "uv_index": _safe_float(_at("uv_index", idx)),
-            "wmo_code": _safe_int(_at("weather_code", idx)),
+            "wmo_code": wmo_code,
         }
     return {
         "id": model_id,
@@ -980,24 +989,30 @@ def _extract_met_norway_hourly(payload: dict[str, Any]) -> dict[str, Any]:
         )
         next_1h = data.get("next_1_hours") if isinstance(data.get("next_1_hours"), dict) else {}
         next_6h = data.get("next_6_hours") if isinstance(data.get("next_6_hours"), dict) else {}
+        next_12h = data.get("next_12_hours") if isinstance(data.get("next_12_hours"), dict) else {}
         precip = None
+        precip_prob = None
         if isinstance(next_1h.get("details"), dict):
             precip = _safe_float(next_1h["details"].get("precipitation_amount"))
+            precip_prob = _safe_float(next_1h["details"].get("probability_of_precipitation"))
         elif isinstance(next_6h.get("details"), dict):
             p6 = _safe_float(next_6h["details"].get("precipitation_amount"))
             precip = round(p6 / 6.0, 2) if p6 is not None else None
+            precip_prob = _safe_float(next_6h["details"].get("probability_of_precipitation"))
 
         symbol_code = None
         if isinstance(next_1h.get("summary"), dict):
             symbol_code = _safe_str(next_1h["summary"].get("symbol_code"))
         elif isinstance(next_6h.get("summary"), dict):
             symbol_code = _safe_str(next_6h["summary"].get("symbol_code"))
+        elif isinstance(next_12h.get("summary"), dict):
+            symbol_code = _safe_str(next_12h["summary"].get("symbol_code"))
 
         samples[hour_epoch] = {
             "temperature_c": _safe_float(instant.get("air_temperature")),
             "apparent_temperature_c": None,
             "precipitation_mm": precip,
-            "precipitation_probability_pct": None,
+            "precipitation_probability_pct": precip_prob,
             "cloud_cover_pct": _safe_float(instant.get("cloud_area_fraction")),
             "humidity_pct": _safe_float(instant.get("relative_humidity")),
             "wind_speed_ms": _safe_float(instant.get("wind_speed")),

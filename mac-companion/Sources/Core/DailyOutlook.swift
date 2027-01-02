@@ -171,7 +171,7 @@ struct DailyOutlook: Equatable, Sendable {
             var precipSum = 0.0
             var snowSum = 0.0
             for item in hourSamples {
-                guard let precip = item.sample.precipitation, precip.isFinite, precip > 0 else { continue }
+                guard let precip = ConsensusEngine.sanitizedMetricValue(item.sample, metric: .rain), precip > 0 else { continue }
                 precipSum += precip
                 let temp = item.sample.temperature ?? comparison.consensus[item.hour][.temperature]?.median
                 snowSum += precip * RainTimeline.snowFraction(weatherCode: item.sample.weatherCode, temperatureC: temp)

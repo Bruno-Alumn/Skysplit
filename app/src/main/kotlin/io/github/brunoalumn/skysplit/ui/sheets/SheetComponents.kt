@@ -66,6 +66,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -569,6 +570,7 @@ internal fun MinimalTextField(
     onValueChange: (String) -> Unit,
     placeholder: String,
     modifier: Modifier = Modifier,
+    accessibilityLabel: String = placeholder,
     singleLine: Boolean = true,
     isSecret: Boolean = false,
     revealSecret: Boolean = false,
@@ -663,6 +665,7 @@ internal fun MinimalTextField(
                     color = colors.softInk,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clearAndSetSemantics {},
                 )
             }
             if (isSecret) {
@@ -678,7 +681,9 @@ internal fun MinimalTextField(
                     keyboardOptions = keyboardOptions,
                     onKeyboardAction = onKeyboardAction,
                     interactionSource = interactionSource,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = accessibilityLabel },
                 )
             } else {
                 BasicTextField(
@@ -693,7 +698,9 @@ internal fun MinimalTextField(
                     keyboardOptions = keyboardOptions,
                     onKeyboardAction = onKeyboardAction,
                     interactionSource = interactionSource,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = accessibilityLabel },
                 )
             }
         }

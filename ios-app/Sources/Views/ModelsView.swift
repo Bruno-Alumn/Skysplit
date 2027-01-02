@@ -629,7 +629,7 @@ struct ModelsView: View {
                             .frame(minHeight: 36)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(IOSTheme.accent(scheme))
+                    .tint(IOSTheme.accent(scheme, contrast: contrast))
                 } else {
                     Button {
                         store.refresh(force: true)
@@ -1250,14 +1250,23 @@ private struct ModelChipsBar: View {
         if !isEnabled {
             parts.append("hidden")
         } else {
+            var isKeyAction = false
             if let value, value.isFinite {
                 parts.append(store.formatter.detailed(value, metric: store.metric))
             } else if case .needsKey = status {
                 parts.append("needs API key")
+                isKeyAction = true
+            } else if case .failed(.invalidKey) = status {
+                parts.append("API key rejected")
+                isKeyAction = true
+            } else if case .failed = status {
+                parts.append("unavailable")
             } else if case .loading = status {
                 parts.append("loading")
             }
-            parts.append(isFocused ? "focused" : "enabled")
+            if !isKeyAction {
+                parts.append(isFocused ? "focused" : "enabled")
+            }
         }
         return parts.joined(separator: ", ")
     }
@@ -1276,6 +1285,7 @@ private struct SevereAdvisoryBanner: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isExpanded: Bool
     @State private var bannerWidth: CGFloat = 0
 
@@ -1448,8 +1458,12 @@ private struct SevereAdvisoryBanner: View {
             VStack(alignment: .leading, spacing: 0) {
                 Button {
                     guard canExpand else { return }
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    if reduceMotion {
                         isExpanded.toggle()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            isExpanded.toggle()
+                        }
                     }
                 } label: {
                     Group {

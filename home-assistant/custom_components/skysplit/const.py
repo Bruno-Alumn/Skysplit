@@ -245,13 +245,19 @@ def metno_symbol_to_wmo(symbol_code: str | None) -> int | None:
     if "thunder" in base:
         return 95
     if "sleet" in base:
-        return 66
+        return 68
     if "snow" in base:
         if "heavy" in base:
             return 75
         if "light" in base:
             return 71
         return 73
+    if "rainshowers" in base:
+        if "heavy" in base:
+            return 82
+        if "light" in base:
+            return 80
+        return 81
     if "rain" in base:
         if "heavy" in base:
             return 65
@@ -274,14 +280,14 @@ def eaqi_category(eaqi: int | float | None) -> str | None:
     val = _finite_number(eaqi)
     if val is None or val < 0:
         return None
-    if val <= 20:
+    if val < 20:
         return "Good"
-    if val <= 40:
+    if val < 40:
         return "Fair"
-    if val <= 60:
+    if val < 60:
         return "Moderate"
-    if val <= 80:
+    if val < 80:
         return "Poor"
-    if val <= 100:
+    if val < 100:
         return "Very poor"
     return "Extremely poor"

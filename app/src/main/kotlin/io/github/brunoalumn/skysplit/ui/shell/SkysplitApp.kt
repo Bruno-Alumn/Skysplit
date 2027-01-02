@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -532,7 +533,7 @@ private fun SkysplitTopBar(
                                 customActions = a11yActions
                             }
                         }
-                        .offset { IntOffset(dragOffsetPx.roundToInt(), 0) }
+                        .absoluteOffset { IntOffset(dragOffsetPx.roundToInt(), 0) }
                         .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.Start,

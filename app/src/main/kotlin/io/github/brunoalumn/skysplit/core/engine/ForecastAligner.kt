@@ -225,6 +225,7 @@ object ForecastAligner {
             var maxProb: Double? = null
             var bestStepHours = 1
             var bestStepTotal: Double? = null
+            var bestStepStart: Long? = null
 
             fun accumulateIndex(idx: Int) {
                 if (idx < 0 || idx >= pointCount) return
@@ -240,7 +241,7 @@ object ForecastAligner {
                     maxProb = prob
                 }
 
-                val amount = pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
+                val amount = pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 && it <= 1000.0 }
                 if (amount != null) {
                     val overlapStart = if (pt.epochMillis > time) pt.epochMillis else time
                     val overlapEnd = if (periodEnd < hourEnd) periodEnd else hourEnd
@@ -255,12 +256,13 @@ object ForecastAligner {
                     }
 
                     val stepHours = pt.precipitationStepHours.coerceIn(1, MAX_PRECIP_STEP_HOURS)
-                    val stepTotal = pt.precipitationStepTotalMm?.takeIf { it.isFinite() && it >= 0.0 }
+                    val stepTotal = pt.precipitationStepTotalMm?.takeIf { it.isFinite() && it >= 0.0 && it <= 1000.0 }
                         ?: if (stepHours > 1) amount else null
                     if (stepHours > 1 && stepTotal != null) {
                         if (bestStepTotal == null || stepTotal > bestStepTotal!!) {
                             bestStepHours = stepHours
                             bestStepTotal = stepTotal
+                            bestStepStart = pt.precipitationStepStartMillis
                         }
                     }
                 }
@@ -313,6 +315,7 @@ object ForecastAligner {
                     weatherCode = weatherCode,
                     precipitationStepHours = if (precip != null) bestStepHours else 1,
                     precipitationStepTotalMm = if (precip != null) bestStepTotal else null,
+                    precipitationStepStartMillis = if (precip != null) bestStepStart else null,
                 )
             }
         }
@@ -391,7 +394,8 @@ object ForecastAligner {
                     uvIndex = pt.uvIndex ?: prev.uvIndex,
                     weatherCode = pt.weatherCode ?: prev.weatherCode,
                     precipitationStepHours = if (pt.precipitationMm != null) pt.precipitationStepHours else prev.precipitationStepHours,
-                    precipitationStepTotalMm = pt.precipitationStepTotalMm ?: prev.precipitationStepTotalMm,
+                    precipitationStepTotalMm = if (pt.precipitationMm != null) pt.precipitationStepTotalMm else prev.precipitationStepTotalMm,
+                    precipitationStepStartMillis = if (pt.precipitationMm != null) pt.precipitationStepStartMillis else prev.precipitationStepStartMillis,
                 )
             } else {
                 merged.add(pt)
@@ -436,6 +440,16 @@ object ForecastAligner {
     }
 
     private fun effectivePrecipitationEnd(point: ForecastPoint, nextPoint: ForecastPoint?): Long {
+        // Pre-spread Open-Meteo slots carry step metadata (precipitationStepStartMillis) while each point's
+        // precipitationMm is already a 1-hour slice; never stretch them across 3h or fabricate tail hours.
+        if (point.precipitationStepStartMillis != null) {
+            val oneHourEnd = point.epochMillis + HOUR_MILLIS
+            return if (nextPoint != null && nextPoint.epochMillis > point.epochMillis && nextPoint.epochMillis < oneHourEnd) {
+                nextPoint.epochMillis
+            } else {
+                oneHourEnd
+            }
+        }
         val stepHours = point.precipitationStepHours.coerceIn(1, MAX_PRECIP_STEP_HOURS)
         val naturalEnd = point.epochMillis + stepHours * HOUR_MILLIS
         // If points are already pre-spread onto hourly timestamps while carrying stepTotal metadata,
@@ -452,18 +466,26 @@ object ForecastAligner {
     }
 
     private fun resolveWeatherCode(time: Long, prev: ForecastPoint?, next: ForecastPoint?): Int? {
-        if (prev != null && prev.epochMillis == time) return prev.weatherCode
-        if (prev?.weatherCode != null && next != null) {
+        fun validCode(code: Int?): Int? = code?.takeIf { it in 0..99 }
+        if (prev != null && prev.epochMillis == time) return validCode(prev.weatherCode)
+        val prevCode = validCode(prev?.weatherCode)
+        if (prev != null && prevCode != null && next != null) {
             val gap = next.epochMillis - prev.epochMillis
             if (gap in 1L..MAX_INTERPOLATION_GAP_MILLIS) {
                 val distPrev = time - prev.epochMillis
                 val distNext = next.epochMillis - time
-                return if (distNext < distPrev && next.weatherCode != null) next.weatherCode else prev.weatherCode
+                val nextCode = validCode(next.weatherCode)
+                return if (distNext < distPrev && nextCode != null) nextCode else prevCode
             }
         }
-        if (prev?.weatherCode != null) {
-            val stepEnd = prev.epochMillis + prev.precipitationStepHours.coerceIn(1, MAX_PRECIP_STEP_HOURS) * HOUR_MILLIS
-            if (time < stepEnd) return prev.weatherCode
+        if (prev != null && prevCode != null) {
+            val durationHours = if (prev.precipitationStepStartMillis != null) {
+                1
+            } else {
+                prev.precipitationStepHours.coerceIn(1, MAX_PRECIP_STEP_HOURS)
+            }
+            val stepEnd = prev.epochMillis + durationHours * HOUR_MILLIS
+            if (time < stepEnd) return prevCode
         }
         return null
     }

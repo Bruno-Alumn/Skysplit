@@ -700,7 +700,7 @@ object ConsensusEngine {
         // Already raining now -> hero badge already says "rain now"; don't show "Rain approaching".
         val current = hourly.firstOrNull {
             nowMillis >= it.epochMillis && nowMillis < it.epochMillis + ForecastAligner.HOUR_MILLIS
-        } ?: hourly.firstOrNull()
+        }
         val rainingNow = current != null &&
             current.rainReportingModelCount > 0 &&
             current.rainyModelCount * 2 >= current.rainReportingModelCount
@@ -1168,7 +1168,7 @@ object ConsensusEngine {
                         rainCount++
                         if (r > rainPeak) rainPeak = r
                     }
-                    pt.precipitationMm?.takeIf { it.isFinite() && it > 0.0 }?.let { p ->
+                    sanitizedMetricValue(pt, MetricKind.RAIN)?.takeIf { it > 0.0 }?.let { p ->
                         precipSum += p
                         val sf = snowFraction(pt.weatherCode, pt.temperatureC ?: hour.temperatureC?.median)
                         snowSum += p * sf
@@ -1429,7 +1429,7 @@ object ConsensusEngine {
             var snowMm = 0.0
             for (h in 0 until count) {
                 val pt = hourly[h].modelValues[model] ?: continue
-                val precip = pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
+                val precip = sanitizedMetricValue(pt, MetricKind.RAIN) ?: continue
                 covered++
                 if (precip > 0.0) {
                     totalMm += precip
@@ -1708,7 +1708,7 @@ object ConsensusEngine {
                 var sum = 0.0
                 var complete = true
                 for (h in start until start + DIVERGENCE_RAIN_WINDOW_HOURS) {
-                    val amt = comparison.hourly[h].modelValues[model]?.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 }
+                    val amt = comparison.hourly[h].modelValues[model]?.let { sanitizedMetricValue(it, MetricKind.RAIN) }
                     if (amt == null) {
                         complete = false
                         break

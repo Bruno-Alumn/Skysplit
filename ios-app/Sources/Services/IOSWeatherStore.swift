@@ -342,10 +342,10 @@ final class IOSWeatherStore: ObservableObject {
 
         self.radar.showCityPins = preferences.radarCityPins
 
-        if let savedID = preferences.selectedCityID, let found = cities.first(where: { $0.id == savedID }) {
-            self.city = found
-        } else if followsLocation, let located = preferences.locatedCity {
+        if followsLocation, let located = preferences.locatedCity {
             self.city = located
+        } else if let savedID = preferences.selectedCityID, let found = cities.first(where: { $0.id == savedID }) {
+            self.city = found
         } else {
             self.city = cities.first
         }
@@ -692,6 +692,10 @@ final class IOSWeatherStore: ObservableObject {
             if tab == .radar {
                 radar.activate(for: city, isDemo: false)
             }
+            if followsLocation, !locationService.isUndecided,
+               LocationRules.isDue(lastRequest: locationService.lastRequest, now: Date(), isOpening: true) {
+                locationService.request()
+            }
         } else if followsLocation {
             requestCurrentLocation()
         } else {
@@ -719,16 +723,24 @@ final class IOSWeatherStore: ObservableObject {
             }
             return
         }
-        guard let city else { return }
+        let now = Date()
         TimeLabels.invalidateLocaleCache()
         localeRevision &+= 1
-        dropPassedTime()
+        if followsLocation, !locationService.isUndecided,
+           (city == nil || LocationRules.isDue(lastRequest: locationService.lastRequest, now: now, isOpening: true)) {
+            locationService.request()
+        }
+        guard let city else { return }
+        dropPassedTime(now: now)
         startHourTicks()
         // Going to the background may have cancelled a refresh.
         let isWaiting = forecasts.isEmpty || isWaitingForModels
         let stale = isWaiting
             || isStaleDataDue
-            || (lastUpdated.map { Date().timeIntervalSince($0) >= Self.refreshInterval } ?? true)
+            || (lastUpdated.map {
+                let elapsed = now.timeIntervalSince($0)
+                return elapsed < 0 || elapsed >= Self.refreshInterval
+            } ?? true)
         if stale && !isRefreshing && (!isOffline || isWaiting) {
             refresh(force: false)
         } else if returningFromBackground && tab == .radar {
@@ -779,6 +791,10 @@ final class IOSWeatherStore: ObservableObject {
         rebuild()
         if !isInBackground {
             startHourTicks()
+            if followsLocation, !locationService.isUndecided,
+               LocationRules.isDue(lastRequest: locationService.lastRequest, now: now, isOpening: true) {
+                locationService.request()
+            }
         }
     }
 

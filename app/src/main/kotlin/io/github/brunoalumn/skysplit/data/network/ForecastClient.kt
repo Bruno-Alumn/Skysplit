@@ -873,14 +873,14 @@ object ForecastParsers {
             val epochMillis = epochSeconds * 1000L
             // Open-Meteo reports precipitation for the preceding hour; timestamp t + 3600s is rain falling during [t, t + 1h).
             val nextIdx = indexByEpochSec[epochSeconds + 3_600L]
-            val precip = if (nextIdx != null) hourly.precipitation.atNonNegative(nextIdx) else null
+            val precip = if (nextIdx != null) hourly.precipitation.atNonNegative(nextIdx)?.takeIf { it <= 1000.0 } else null
             val prob = if (nextIdx != null) hourly.precipitationProbability.atPct(nextIdx) else null
-            val tempC = hourly.temperature2m.atFinite(i)
+            val tempC = hourly.temperature2m.atFinite(i)?.takeIf { it in -100.0..70.0 }
             val humidityPct = hourly.relativeHumidity2m.atPct(i)
-            val dewPointC = hourly.dewPoint2m.atFinite(i)
+            val dewPointC = hourly.dewPoint2m.atFinite(i)?.takeIf { it in -120.0..70.0 }
                 ?: if (tempC != null && humidityPct != null) {
                     io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
-                        ?.takeIf { it.isFinite() }
+                        ?.takeIf { it.isFinite() && it in -120.0..70.0 }
                 } else {
                     null
                 }
@@ -888,10 +888,10 @@ object ForecastParsers {
                 ForecastPoint(
                     epochMillis = epochMillis,
                     temperatureC = tempC,
-                    apparentTemperatureC = hourly.apparentTemperature.atFinite(i),
+                    apparentTemperatureC = hourly.apparentTemperature.atFinite(i)?.takeIf { it in -120.0..80.0 },
                     dewPointC = dewPointC,
-                    windSpeedMs = hourly.windSpeed10m.atNonNegative(i),
-                    windGustsMs = hourly.windGusts10m.atNonNegative(i),
+                    windSpeedMs = hourly.windSpeed10m.atNonNegative(i)?.takeIf { it <= 150.0 },
+                    windGustsMs = hourly.windGusts10m.atNonNegative(i)?.takeIf { it <= 150.0 },
                     windDirectionDeg = hourly.windDirection10m.atBearing(i),
                     precipitationMm = precip,
                     precipitationProbabilityPct = prob,
@@ -899,8 +899,8 @@ object ForecastParsers {
                     humidityPct = humidityPct,
                     pressureHpa = (hourly.pressureMsl.atFinite(i) ?: hourly.surfacePressure.atFinite(i))
                         ?.takeIf { it in 800.0..1100.0 },
-                    uvIndex = hourly.uvIndex.atNonNegative(i),
-                    weatherCode = hourly.weatherCode.atInt(i),
+                    uvIndex = hourly.uvIndex.atNonNegative(i)?.takeIf { it <= 30.0 },
+                    weatherCode = hourly.weatherCode.atInt(i)?.takeIf { it in 0..99 },
                 ),
             )
         }
@@ -1018,7 +1018,11 @@ object ForecastParsers {
             val block = pt.epochMillis.floorDiv(blockMillis)
             val total = blockTotals[block]
             if (total != null) {
-                pt.copy(precipitationStepHours = spread, precipitationStepTotalMm = total)
+                pt.copy(
+                    precipitationStepHours = spread,
+                    precipitationStepTotalMm = total,
+                    precipitationStepStartMillis = block * blockMillis,
+                )
             } else {
                 pt
             }
@@ -1115,21 +1119,21 @@ object ForecastParsers {
             val next1 = step.data?.next1Hours
             val next6 = step.data?.next6Hours
             val next12 = step.data?.next12Hours
-            val period = next1 ?: next6
+            val precipDetails = next1?.details ?: next6?.details
             val stepHours = when {
-                next1 != null -> 1
-                next6 != null -> 6
+                next1?.details != null -> 1
+                next6?.details != null -> 6
                 else -> 1
             }
-            val precip = parseJsonDouble(period?.details?.precipitationAmount)?.finiteNonNegative()
-            val symbolCode = period?.summary?.symbolCode ?: next12?.summary?.symbolCode
+            val precip = parseJsonDouble(precipDetails?.precipitationAmount)?.finiteNonNegative()?.takeIf { it <= 1000.0 }
+            val symbolCode = next1?.summary?.symbolCode ?: next6?.summary?.symbolCode ?: next12?.summary?.symbolCode
 
-            val tempC = parseJsonDouble(instant?.airTemperature)
+            val tempC = parseJsonDouble(instant?.airTemperature)?.takeIf { it in -100.0..70.0 }
             val humidityPct = parseJsonDouble(instant?.relativeHumidity)?.finitePct()
-            val dewPointC = parseJsonDouble(instant?.dewPointTemperature)
+            val dewPointC = parseJsonDouble(instant?.dewPointTemperature)?.takeIf { it in -120.0..70.0 }
                 ?: if (tempC != null && humidityPct != null) {
                     io.github.brunoalumn.skysplit.core.engine.SolarCalculator.dewPointFromHumidity(tempC, humidityPct)
-                        ?.takeIf { it.isFinite() }
+                        ?.takeIf { it.isFinite() && it in -120.0..70.0 }
                 } else {
                     null
                 }
@@ -1138,20 +1142,44 @@ object ForecastParsers {
                 epochMillis = epochMillis,
                 temperatureC = tempC,
                 dewPointC = dewPointC,
-                windSpeedMs = parseJsonDouble(instant?.windSpeed)?.finiteNonNegative(),
-                windGustsMs = parseJsonDouble(instant?.windSpeedOfGust)?.finiteNonNegative(),
+                windSpeedMs = parseJsonDouble(instant?.windSpeed)?.finiteNonNegative()?.takeIf { it <= 150.0 },
+                windGustsMs = parseJsonDouble(instant?.windSpeedOfGust)?.finiteNonNegative()?.takeIf { it <= 150.0 },
                 windDirectionDeg = parseJsonDouble(instant?.windFromDirection)?.finiteBearing(),
                 precipitationMm = precip,
-                precipitationProbabilityPct = parseJsonDouble(period?.details?.probabilityOfPrecipitation)?.finitePct(),
+                precipitationProbabilityPct = parseJsonDouble(precipDetails?.probabilityOfPrecipitation)?.finitePct(),
                 cloudCoverPct = parseJsonDouble(instant?.cloudAreaFraction)?.finitePct(),
                 humidityPct = humidityPct,
                 pressureHpa = parseJsonDouble(instant?.airPressureAtSeaLevel)?.takeIf { it in 800.0..1100.0 },
-                uvIndex = parseJsonDouble(instant?.uvIndexClearSky)?.finiteNonNegative(),
+                uvIndex = parseJsonDouble(instant?.uvIndexClearSky)?.finiteNonNegative()?.takeIf { it <= 30.0 },
                 weatherCode = mapMetNorwaySymbolToWmo(symbolCode),
                 precipitationStepHours = stepHours,
                 precipitationStepTotalMm = if (stepHours > 1) precip else null,
             )
-            byEpoch[epochMillis] = point
+            val existing = byEpoch[epochMillis]
+            byEpoch[epochMillis] = if (existing == null) {
+                point
+            } else {
+                val useIncomingPrecip = point.precipitationMm != null
+                ForecastPoint(
+                    epochMillis = epochMillis,
+                    temperatureC = point.temperatureC ?: existing.temperatureC,
+                    apparentTemperatureC = point.apparentTemperatureC ?: existing.apparentTemperatureC,
+                    dewPointC = point.dewPointC ?: existing.dewPointC,
+                    windSpeedMs = point.windSpeedMs ?: existing.windSpeedMs,
+                    windGustsMs = point.windGustsMs ?: existing.windGustsMs,
+                    windDirectionDeg = point.windDirectionDeg ?: existing.windDirectionDeg,
+                    precipitationMm = point.precipitationMm ?: existing.precipitationMm,
+                    precipitationProbabilityPct = point.precipitationProbabilityPct ?: existing.precipitationProbabilityPct,
+                    cloudCoverPct = point.cloudCoverPct ?: existing.cloudCoverPct,
+                    humidityPct = point.humidityPct ?: existing.humidityPct,
+                    pressureHpa = point.pressureHpa ?: existing.pressureHpa,
+                    uvIndex = point.uvIndex ?: existing.uvIndex,
+                    weatherCode = point.weatherCode ?: existing.weatherCode,
+                    precipitationStepHours = if (useIncomingPrecip) point.precipitationStepHours else existing.precipitationStepHours,
+                    precipitationStepTotalMm = if (useIncomingPrecip) point.precipitationStepTotalMm else existing.precipitationStepTotalMm,
+                    precipitationStepStartMillis = if (useIncomingPrecip) point.precipitationStepStartMillis else existing.precipitationStepStartMillis,
+                )
+            }
         }
 
         val points = byEpoch.values.sortedBy { it.epochMillis }
@@ -1391,17 +1419,17 @@ object ForecastParsers {
         val points = ArrayList<AirQualityPoint>(sortedEpochs.size)
         for (epochSeconds in sortedEpochs) {
             val i = indexByEpochSec.getValue(epochSeconds)
-            val eu = hourly.europeanAqi.atNonNegative(i)?.let { round(it).toInt() }
-            val us = hourly.usAqi.atNonNegative(i)?.let { round(it).toInt() }
-            val pm25 = hourly.pm25.atNonNegative(i)
-            val pm10 = hourly.pm10.atNonNegative(i)
-            val ozone = hourly.ozone.atNonNegative(i)
-            val alder = hourly.alderPollen.atNonNegative(i)
-            val birch = hourly.birchPollen.atNonNegative(i)
-            val grass = hourly.grassPollen.atNonNegative(i)
-            val mugwort = hourly.mugwortPollen.atNonNegative(i)
-            val olive = hourly.olivePollen.atNonNegative(i)
-            val ragweed = hourly.ragweedPollen.atNonNegative(i)
+            val eu = hourly.europeanAqi.atNonNegative(i)?.takeIf { it <= 1000.0 }?.let { round(it).toInt() }
+            val us = hourly.usAqi.atNonNegative(i)?.takeIf { it <= 1000.0 }?.let { round(it).toInt() }
+            val pm25 = hourly.pm25.atNonNegative(i)?.takeIf { it <= 10_000.0 }
+            val pm10 = hourly.pm10.atNonNegative(i)?.takeIf { it <= 10_000.0 }
+            val ozone = hourly.ozone.atNonNegative(i)?.takeIf { it <= 10_000.0 }
+            val alder = hourly.alderPollen.atNonNegative(i)?.takeIf { it <= 100_000.0 }
+            val birch = hourly.birchPollen.atNonNegative(i)?.takeIf { it <= 100_000.0 }
+            val grass = hourly.grassPollen.atNonNegative(i)?.takeIf { it <= 100_000.0 }
+            val mugwort = hourly.mugwortPollen.atNonNegative(i)?.takeIf { it <= 100_000.0 }
+            val olive = hourly.olivePollen.atNonNegative(i)?.takeIf { it <= 100_000.0 }
+            val ragweed = hourly.ragweedPollen.atNonNegative(i)?.takeIf { it <= 100_000.0 }
             if (eu != null || us != null || pm25 != null || pm10 != null || ozone != null ||
                 alder != null || birch != null || grass != null || mugwort != null || olive != null || ragweed != null
             ) {
@@ -1450,6 +1478,7 @@ object ForecastParsers {
         val status: String? = null,
         val event: String? = null,
         val eventAwarenessName: String? = null,
+        @SerialName("event_awareness_name") val eventAwarenessNameSnake: String? = null,
         val headline: String? = null,
         val description: String? = null,
         val instruction: String? = null,
@@ -1462,6 +1491,7 @@ object ForecastParsers {
         val expires: String? = null,
         val ends: String? = null,
         @SerialName("eventEndingTime") val eventEndingTime: String? = null,
+        @SerialName("event_ending_time") val eventEndingTimeSnake: String? = null,
     )
 
     @Serializable
@@ -1550,10 +1580,10 @@ object ForecastParsers {
             val severity = mapCapSeverity(p.severity)
                 ?: mapAwarenessLevel(p.awarenessLevel ?: p.awarenessLevelSnake)
                 ?: return@mapNotNull null
-            val title = p.eventAwarenessName?.trim()?.takeIf { it.isNotEmpty() }
+            val title = (p.eventAwarenessName ?: p.eventAwarenessNameSnake)?.trim()?.takeIf { it.isNotEmpty() }
                 ?: p.event?.trim()?.takeIf { it.isNotEmpty() }
                 ?: return@mapNotNull null
-            val expires = (p.eventEndingTime ?: p.expires)?.let(::parseIso8601UtcMillis)
+            val expires = (p.eventEndingTime ?: p.eventEndingTimeSnake ?: p.expires)?.let(::parseIso8601UtcMillis)
             if (expires != null && expires <= nowMillis) return@mapNotNull null
             val onset = p.onset?.let(::parseIso8601UtcMillis)
             if (onset != null && expires != null && expires <= onset) return@mapNotNull null

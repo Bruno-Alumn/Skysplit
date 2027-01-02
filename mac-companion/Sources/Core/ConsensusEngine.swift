@@ -921,7 +921,7 @@ enum ConsensusEngine {
         let currentIndex = (0..<comparison.consensus.count).first { index in
             let start = comparison.grid.time(at: index)
             return now >= start && now < start.addingTimeInterval(secondsPerHour)
-        } ?? (comparison.consensus.isEmpty ? nil : 0)
+        }
 
         if let currentIndex,
            let currentRain = comparison.consensus[currentIndex].rainAgreement,
@@ -935,8 +935,8 @@ enum ConsensusEngine {
         var modelTotal = 0
         var modelPeak: Double?
 
-        if comparison.consensus.count > 1 {
-            let scanStart = (currentIndex ?? 0) + 1
+        if !comparison.consensus.isEmpty {
+            let scanStart = currentIndex.map { $0 + 1 } ?? 0
             for index in scanStart..<comparison.consensus.count {
                 let time = comparison.grid.time(at: index)
                 let delta = time.timeIntervalSince(now)

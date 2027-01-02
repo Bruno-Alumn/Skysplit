@@ -1297,4 +1297,29 @@ class ConsensusEngineTest {
         rainReportingModelCount = 3,
         agreement = AgreementLevel.HIGH,
     )
+
+    @Test
+    fun `rainApproachingNowcast handles stale cache with live radar and future grid start`() {
+        val rainyHourly = listOf(
+            makeDayHour(offset = 0, rainMm = 4.0, rainyCount = 3),
+            makeDayHour(offset = 1, rainMm = 0.0, rainyCount = 0),
+        )
+        // Stale cache (now is 6h after grid start) + live radar arriving in 20 min
+        val staleNow = summerMorningUtc + 6 * hourMs
+        val radarOnly = ConsensusEngine.rainApproachingNowcast(
+            hourly = rainyHourly,
+            nowMillis = staleNow,
+            radarStartMillis = staleNow + 20 * 60_000L,
+            radarPeakRateMmH = 3.0,
+        )
+        assertNotNull(radarOnly, "stale rainy hour[0] must not suppress live radar nowcast")
+
+        // Future grid start (now is 30 min before rainy hour[0])
+        val futureNow = summerMorningUtc - 30 * 60_000L
+        val futureModel = ConsensusEngine.rainApproachingNowcast(
+            hourly = rainyHourly,
+            nowMillis = futureNow,
+        )
+        assertNotNull(futureModel, "future rainy hour[0] 30m ahead must emit model nowcast")
+    }
 }

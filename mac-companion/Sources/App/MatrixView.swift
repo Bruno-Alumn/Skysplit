@@ -196,6 +196,13 @@ struct MatrixView: View {
                         .onExitCommand {
                             scrubber.pinned = nil
                         }
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Hourly \(data.metric.name.lowercased()) table in \(data.formatter.unitLabel(for: data.metric)) across \(UnitFormatter.plural(data.models.count, "model"))")
+                        .accessibilityValue(selectedColumnSummary)
+                        .accessibilityHint("Use Left and Right arrows to step through hours")
+                        .accessibilityAdjustableAction { direction in
+                            stepColumn(by: direction == .increment ? 1 : -1)
+                        }
                 }
                 .onValueChange(of: data.width) { newWidth in
                     let maxScroll = max(newWidth - viewportWidth, 0)
@@ -205,13 +212,6 @@ struct MatrixView: View {
                 }
             }
             .frame(height: data.height)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Hourly \(data.metric.name.lowercased()) table in \(data.formatter.unitLabel(for: data.metric)) across \(UnitFormatter.plural(data.models.count, "model"))")
-        .accessibilityValue(selectedColumnSummary)
-        .accessibilityHint("Use Left and Right arrows to step through hours")
-        .accessibilityAdjustableAction { direction in
-            stepColumn(by: direction == .increment ? 1 : -1)
         }
     }
 

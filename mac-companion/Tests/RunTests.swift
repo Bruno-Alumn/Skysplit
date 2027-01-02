@@ -13234,5 +13234,114 @@ enum RunTests {
                 expect(replyFrame.utf8.count <= SyncCrypto.maxFrameBytes, "answer frame must fit within wire limit")
             }
         }
+
+        test("v2.16.14: GitHub presigned CDN redirect allowed while cross-host caller credentials blocked") {
+            let ghReq = URLRequest(url: URL(string: "https://github.com/Bruno-Alumn/Skysplit/releases/download/v2.16.13/SkysplitBar-macos-v2.16.13.zip")!)
+            let presignedCDN = URLRequest(url: URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/123?se=2027-01-02&sig=abc123&X-Amz-Signature=deadbeef&X-Amz-Credential=cred&X-Amz-Security-Token=tok")!)
+            expect(
+                NetworkSecurity.validatedRedirectRequest(from: ghReq, to: presignedCDN, hopCount: 0, policy: .githubUpdates) != nil,
+                "presigned GitHub release CDN redirect must be allowed"
+            )
+            let leakedKeyCDN = URLRequest(url: URL(string: "https://release-assets.githubusercontent.com/file.zip?api_key=secret")!)
+            expect(
+                NetworkSecurity.validatedRedirectRequest(from: ghReq, to: leakedKeyCDN, hopCount: 0, policy: .githubUpdates) == nil,
+                "caller credential api_key must remain blocked cross-host"
+            )
+            let leakedSecretCDN = URLRequest(url: URL(string: "https://release-assets.githubusercontent.com/file.zip?secret=topsecret")!)
+            expect(
+                NetworkSecurity.validatedRedirectRequest(from: ghReq, to: leakedSecretCDN, hopCount: 0, policy: .githubUpdates) == nil,
+                "non-presigned sensitive param secret must remain blocked cross-host even on GitHub updates"
+            )
+            let nonGhReq = URLRequest(url: URL(string: "https://api.open-meteo.com/v1/forecast")!)
+            let nonGhSig = URLRequest(url: URL(string: "https://api.met.no/weatherapi?sig=abc")!)
+            expect(
+                NetworkSecurity.validatedRedirectRequest(from: nonGhReq, to: nonGhSig, hopCount: 0, policy: .forecastProviders) == nil,
+                "non-GitHub cross-host sig remains blocked"
+            )
+        }
+
+        test("v2.16.14: StormTrack rejects single-NaN grid, CRDT dedup/tie-break & SyncPreferences NaN sanitization") {
+            // Single NaN corner on stationary grid must return nil (no phantom motion)
+            let n = 16
+            var prev = Array(repeating: 0.0, count: n * n)
+            var curr = Array(repeating: 0.0, count: n * n)
+            for y in 4..<12 {
+                for x in 4..<12 {
+                    prev[y * n + x] = 0.8
+                    curr[y * n + x] = 0.8
+                }
+            }
+            prev[0] = .nan
+            expect(StormTrack.estimate(prevGrid: prev, currGrid: curr, gridSize: n, metersPerCell: 2000, deltaSeconds: 600) == nil, "single NaN cell must not fabricate storm track")
+
+            // Duplicate overlapping-hm buckets do not double-count in prune/mergeValidBuckets, and sub-5e-8 diffs stay commutative
+            let dupA = AccuracyBucket(
+                modelID: "ecmwf", day: 20_500, leadHours: 6,
+                sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 1.00000001,
+                windCount: 0, windErrorSum: 0, rainCount: 0, rainHits: 0,
+                relativeCount: 0, relativeScoreSum: 0, verifiedHoursMask: 0b1000
+            )
+            let dupB = AccuracyBucket(
+                modelID: "ecmwf", day: 20_500, leadHours: 6,
+                sampleCount: 1, temperatureCount: 1, temperatureErrorSum: 1.00000002,
+                windCount: 0, windErrorSum: 0, rainCount: 0, rainHits: 0,
+                relativeCount: 0, relativeScoreSum: 0, verifiedHoursMask: 0b1000
+            )
+            let mergedValid = AccuracyEngine.mergeValidBuckets([dupA, dupA])
+            expectEqual(mergedValid.count, 1)
+            expectEqual(mergedValid[0].sampleCount, 1)
+            expectEqual(AccuracyEngine.mergeBucketPair(dupA, dupB), AccuracyEngine.mergeBucketPair(dupB, dupA))
+
+            // rainApproachingNowcast stale cache + live radarStart, and future grid start
+            let t0 = Date(timeIntervalSince1970: 1_750_000_000)
+            let rainyComp = Comparison(
+                grid: TimeGrid(start: t0, size: 2),
+                modelIDs: [WeatherModel.ecmwf.id],
+                samples: [WeatherModel.ecmwf.id: [
+                    HourlySample(temperature: 15, windSpeed: 3, precipitation: 4.0, cloudCover: 90),
+                    HourlySample(temperature: 15, windSpeed: 3, precipitation: 0.0, cloudCover: 50),
+                ]]
+            )
+            let staleNow = t0.addingTimeInterval(6 * 3600)
+            let radarNowcast = ConsensusEngine.rainApproachingNowcast(
+                in: rainyComp,
+                now: staleNow,
+                radarStart: staleNow.addingTimeInterval(20 * 60),
+                radarPeakMmH: 2.5
+            )
+            expect(radarNowcast != nil, "stale rainy grid[0] must not suppress live radar nowcast")
+            let futureNow = t0.addingTimeInterval(-30 * 60)
+            let futureNowcast = ConsensusEngine.rainApproachingNowcast(in: rainyComp, now: futureNow)
+            expect(futureNowcast != nil, "future rainy grid[0] 30m ahead must emit model nowcast")
+
+            // Unbounded 9999 mm precipitation & invalid WMO 999 rejected in ForecastAligner, DailyOutlook & RainTimeline
+            let corruptPoint = ForecastPoint(time: t0, temperature: 15, windSpeed: 3, precipitation: 9999.0, cloudCover: 50, weatherCode: 999)
+            let aligned = ForecastAligner.align(ModelForecast(modelID: WeatherModel.ecmwf.id, fetchedAt: t0, points: [corruptPoint]), to: TimeGrid(start: t0, size: 1))
+            expectEqual(aligned[0]?.precipitation, nil)
+            expectEqual(aligned[0]?.weatherCode, nil)
+
+            // SyncBundle.merge sanitizes NaN in SyncPreferences so SyncSession.seal succeeds
+            let dirtyPrefs = SyncPreferences(
+                updatedAt: 1_750_000_000_000,
+                outdoorPreset: "GENERAL",
+                radarWindOverlay: true,
+                radarSpeed: 99,
+                divergenceAlerts: true,
+                divergenceStrict: false,
+                alertRainThresholdMm: .nan,
+                customOutdoorMaxWindKmh: .infinity
+            )
+            let mergedBundle = SyncBundle.merge(
+                local: SyncBundle(preferences: dirtyPrefs),
+                remote: SyncBundle(),
+                now: 1_750_000_000_000
+            )
+            expectEqual(mergedBundle.preferences?.radarSpeed, 2)
+            expectEqual(mergedBundle.preferences?.alertRainThresholdMm, nil)
+            expectEqual(mergedBundle.preferences?.customOutdoorMaxWindKmh, nil)
+            let session = try SyncSession(passphrase: "nan-test", deviceName: "Mac")
+            let sealed = try session.request(type: SyncEnvelope.exchange, bundle: mergedBundle, now: 1_750_000_000_000)
+            expect(!sealed.frame.isEmpty)
+        }
     }
 }

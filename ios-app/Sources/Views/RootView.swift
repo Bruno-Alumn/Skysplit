@@ -191,7 +191,7 @@ struct RootView: View {
             }
             .tag(PopoverTab.accuracy)
         }
-        .tint(IOSTheme.accent(scheme))
+        .tint(IOSTheme.accent(scheme, contrast: contrast))
     }
 
     private func compactTabContainer<Content: View>(
@@ -449,7 +449,7 @@ struct RootView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .tint(IOSTheme.accent(scheme))
+        .tint(IOSTheme.accent(scheme, contrast: contrast))
     }
 
     private func iPadDetailLeadingHeader(maxWidth: CGFloat) -> some View {

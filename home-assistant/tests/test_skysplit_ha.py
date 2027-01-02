@@ -2413,6 +2413,56 @@ class TestAdversarialHardening(unittest.IsolatedAsyncioTestCase):
         # Must use base + 3h (1015 - 1012 = +3.0), not aggregated[3] (+6h -> +8.0).
         self.assertEqual(data.current.pressure_trend_3h_hpa, 3.0)
 
+    def test_v21614_metno_wmo_eaqi_boundaries_and_open_meteo_error_guard(self) -> None:
+        from custom_components.skysplit.const import eaqi_category
+
+        self.assertEqual(metno_symbol_to_wmo("sleet"), 68)
+        self.assertEqual(metno_symbol_to_wmo("lightrainshowers_day"), 80)
+        self.assertEqual(metno_symbol_to_wmo("rainshowers_day"), 81)
+        self.assertEqual(metno_symbol_to_wmo("heavyrainshowers_night"), 82)
+
+        self.assertEqual(eaqi_category(19), "Good")
+        self.assertEqual(eaqi_category(20), "Fair")
+        self.assertEqual(eaqi_category(39), "Fair")
+        self.assertEqual(eaqi_category(40), "Moderate")
+        self.assertEqual(eaqi_category(59), "Moderate")
+        self.assertEqual(eaqi_category(60), "Poor")
+        self.assertEqual(eaqi_category(79), "Poor")
+        self.assertEqual(eaqi_category(80), "Very poor")
+        self.assertEqual(eaqi_category(99), "Very poor")
+        self.assertEqual(eaqi_category(100), "Extremely poor")
+
+        err_out = _extract_open_meteo_hourly("ecmwf", "ECMWF", "ECMWF", {"error": True, "hourly": {"time": [1750000000]}})
+        self.assertEqual(err_out["samples"], {})
+
+        bad_wmo = _extract_open_meteo_hourly(
+            "ecmwf",
+            "ECMWF",
+            "ECMWF",
+            {"hourly": {"time": [1750000000], "temperature_2m": [15.0], "weather_code": [999]}},
+        )
+        self.assertIsNone(next(iter(bad_wmo["samples"].values()))["wmo_code"])
+
+        metno = _extract_met_norway_hourly(
+            {
+                "properties": {
+                    "timeseries": [
+                        {
+                            "time": "2026-06-01T12:00:00Z",
+                            "data": {
+                                "instant": {"details": {"air_temperature": 14.0}},
+                                "next_1_hours": {"details": {"precipitation_amount": 0.5, "probability_of_precipitation": 75.0}},
+                                "next_12_hours": {"summary": {"symbol_code": "rainshowers_day"}},
+                            },
+                        }
+                    ]
+                }
+            }
+        )
+        sample = next(iter(metno["samples"].values()))
+        self.assertEqual(sample["precipitation_probability_pct"], 75.0)
+        self.assertEqual(sample["wmo_code"], 81)
+
 
 if __name__ == "__main__":
     unittest.main()

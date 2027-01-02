@@ -340,7 +340,7 @@ object AccuracyEngine {
 
                 val stepHours = aligned.precipitationStepHours.coerceIn(1, MAX_SNAPSHOT_RAIN_HOURS)
                 val rainStart = if (stepHours > 1) {
-                    findStepStart(forecast, targetTime, stepHours)
+                    aligned.precipitationStepStartMillis ?: findStepStart(forecast, targetTime, stepHours)
                 } else {
                     null
                 }
@@ -1394,12 +1394,17 @@ object AccuracyEngine {
         val safeStep = stepHours.coerceIn(1, MAX_SNAPSHOT_RAIN_HOURS)
         val duration = safeStep * ForecastAligner.HOUR_MILLIS
         for (pt in forecast.points) {
-            if (pt.precipitationStepHours >= safeStep && pt.epochMillis <= targetTime && pt.epochMillis + duration > targetTime) {
+            if (pt.epochMillis == targetTime && pt.precipitationStepStartMillis != null) {
+                return pt.precipitationStepStartMillis
+            }
+        }
+        for (pt in forecast.points) {
+            if (pt.precipitationStepStartMillis == null && pt.precipitationStepHours >= safeStep && pt.epochMillis <= targetTime && pt.epochMillis + duration > targetTime) {
                 return pt.epochMillis
             }
         }
         for (pt in forecast.points) {
-            if (pt.epochMillis <= targetTime && pt.epochMillis + duration > targetTime) {
+            if (pt.precipitationStepStartMillis == null && pt.epochMillis <= targetTime && pt.epochMillis + duration > targetTime) {
                 return pt.epochMillis
             }
         }

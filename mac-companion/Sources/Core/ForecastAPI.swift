@@ -501,11 +501,13 @@ enum ForecastParser {
             let instant: Period?
             let next1Hours: Period?
             let next6Hours: Period?
+            let next12Hours: Period?
 
             enum CodingKeys: String, CodingKey {
                 case instant
                 case next1Hours = "next_1_hours"
                 case next6Hours = "next_6_hours"
+                case next12Hours = "next_12_hours"
             }
         }
 
@@ -522,23 +524,27 @@ enum ForecastParser {
 
         struct Details: Decodable {
             let temperature: LossyDouble?
+            let dewPoint: LossyDouble?
             let pressure: LossyDouble?
             let humidity: LossyDouble?
             let cloudCover: LossyDouble?
             let windSpeed: LossyDouble?
             let windGusts: LossyDouble?
             let windDirection: LossyDouble?
+            let uvIndex: LossyDouble?
             let precipitation: LossyDouble?
             let precipitationProbability: LossyDouble?
 
             enum CodingKeys: String, CodingKey {
                 case temperature = "air_temperature"
+                case dewPoint = "dew_point_temperature"
                 case pressure = "air_pressure_at_sea_level"
                 case humidity = "relative_humidity"
                 case cloudCover = "cloud_area_fraction"
                 case windSpeed = "wind_speed"
                 case windGusts = "wind_speed_of_gust"
                 case windDirection = "wind_from_direction"
+                case uvIndex = "ultraviolet_index_clear_sky"
                 case precipitation = "precipitation_amount"
                 case precipitationProbability = "probability_of_precipitation"
             }
@@ -557,27 +563,30 @@ enum ForecastParser {
             let instant = step.data?.instant?.details
             let next1 = step.data?.next1Hours
             let next6 = step.data?.next6Hours
+            let next12 = step.data?.next12Hours
             let nextHour = next1?.details
             let nextHours = nextHour ?? next6?.details
-            let symbolCode = next1?.summary?.symbolCode ?? next6?.summary?.symbolCode
+            let symbolCode = next1?.summary?.symbolCode ?? next6?.summary?.symbolCode ?? next12?.summary?.symbolCode
             let temp = validTemperature(instant?.temperature?.value)
             let hum = percentage(instant?.humidity?.value)
-            let dp: Double? = if let temp, let hum {
-                Solar.dewPoint(temperature: temp, humidity: hum)
-            } else {
-                nil
-            }
+            let explicitDewPoint = instant?.dewPoint?.value.flatMap { ($0.isFinite && (-120.0...70.0).contains($0)) ? $0 : nil }
+            let dp: Double? = explicitDewPoint ?? {
+                guard let temp, let hum else { return nil }
+                return Solar.dewPoint(temperature: temp, humidity: hum)
+            }()
+            let precipHours = nextHour != nil ? 1 : (next6?.details != nil ? 6 : 1)
             let pt = ForecastPoint(
                 time: time,
                 temperature: temp,
                 dewPoint: dp,
                 humidity: hum,
                 surfacePressure: validPressure(instant?.pressure?.value),
+                uvIndex: nonNegative(instant?.uvIndex?.value, max: 30.0),
                 windSpeed: nonNegative(instant?.windSpeed?.value, max: 150.0),
                 windGusts: nonNegative(instant?.windGusts?.value, max: 150.0),
                 windDirection: finite(instant?.windDirection?.value).map { positiveRemainder($0, 360) },
                 precipitation: nonNegative(nextHours?.precipitation?.value, max: 1000.0),
-                precipitationHours: nextHour != nil ? 1 : 6,
+                precipitationHours: precipHours,
                 precipitationProbability: percentage(nextHours?.precipitationProbability?.value),
                 cloudCover: percentage(instant?.cloudCover?.value),
                 weatherCode: mapMetNorwaySymbolToWMO(symbolCode)

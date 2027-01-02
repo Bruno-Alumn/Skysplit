@@ -16,6 +16,8 @@ final class NotificationService: NSObject, ObservableObject {
     private let preferences: Preferences
     /// Keyed per `(cityID, kind)` request identifier so concurrent evaluations for different cities/kinds never cancel each other.
     private var evaluationTasks: [String: Task<Void, Never>] = [:]
+    private var evaluationTokens: [String: UInt64] = [:]
+    private var nextEvaluationToken: UInt64 = 0
 
     init(preferences: Preferences = Preferences(), isLive: Bool = true) {
         self.preferences = preferences
@@ -33,6 +35,7 @@ final class NotificationService: NSObject, ObservableObject {
     func shutdown() {
         evaluationTasks.values.forEach { $0.cancel() }
         evaluationTasks.removeAll()
+        evaluationTokens.removeAll()
         onOpenTab = nil
         onOpenCityAndTab = nil
         center?.delegate = nil
@@ -99,8 +102,16 @@ final class NotificationService: NSObject, ObservableObject {
         let payload = AlertNotificationPayload.build(notification: notification, cityID: city.id)
         let requestID = payload.identifier
         evaluationTasks[requestID]?.cancel()
+        nextEvaluationToken &+= 1
+        let token = nextEvaluationToken
+        evaluationTokens[requestID] = token
         evaluationTasks[requestID] = Task { @MainActor [weak self] in
-            defer { self?.evaluationTasks.removeValue(forKey: requestID) }
+            defer {
+                if let self, self.evaluationTokens[requestID] == token {
+                    self.evaluationTasks.removeValue(forKey: requestID)
+                    self.evaluationTokens.removeValue(forKey: requestID)
+                }
+            }
             guard let self, !Task.isCancelled else { return }
             let authStatus = await center.notificationSettings().authorizationStatus
             guard !Task.isCancelled else { return }
@@ -133,8 +144,8 @@ final class NotificationService: NSObject, ObservableObject {
                 return
             }
 
-            var latestEntries = self.preferences.alertCooldownEntries
-            var latestCooldowns = self.preferences.alertCooldowns
+            let latestEntries = self.preferences.alertCooldownEntries
+            let latestCooldowns = self.preferences.alertCooldowns
             if AlertEngine.isSuppressedByCooldown(
                 notification,
                 now: now,
@@ -162,14 +173,17 @@ final class NotificationService: NSObject, ObservableObject {
             )
             do {
                 try await center.add(request)
-                latestEntries[notification.cooldownKey] = AlertCooldownEntry(
+                // Re-read cooldown maps after awaiting delivery so concurrent alerts for other kinds never clobber each other.
+                var persistedEntries = self.preferences.alertCooldownEntries
+                var persistedCooldowns = self.preferences.alertCooldowns
+                persistedEntries[notification.cooldownKey] = AlertCooldownEntry(
                     sentAt: now,
                     severityRank: notification.severityRank,
                     fingerprint: notification.fingerprint
                 )
-                latestCooldowns[notification.fingerprint] = now
-                self.preferences.alertCooldownEntries = latestEntries
-                self.preferences.alertCooldowns = latestCooldowns
+                persistedCooldowns[notification.fingerprint] = now
+                self.preferences.alertCooldownEntries = persistedEntries
+                self.preferences.alertCooldowns = persistedCooldowns
                 self.preferences.lastAlertFingerprint = notification.fingerprint
                 self.preferences.lastAlertAt = now
             } catch {

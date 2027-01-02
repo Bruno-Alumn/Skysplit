@@ -710,4 +710,75 @@ class ForecastParsersTest {
         assertEquals("/v2/radar/1700000600", manifest.frames[0].path)
         assertEquals("/v2/radar/nowcast_1", manifest.frames[1].path)
     }
+
+    @Test
+    fun `parsers reject physical sentinels before dew point and merge duplicate MET Norway timestamps`() {
+        // 150°C sentinel temperature with RH=1% must NOT compute a bogus dew point; 9999 mm precip & WMO 999 rejected
+        val omSentinel = """
+            {"hourly":{"time":[1750000000,1750003600],"temperature_2m":[150.0,20.0],"relative_humidity_2m":[1.0,50.0],"precipitation":[0.0,9999.0],"weather_code":[999,2]}}
+        """.trimIndent()
+        val omParsed = ForecastParsers.parseOpenMeteoForecast(omSentinel, WeatherModel.GFS, 1750000000000L)
+        assertNull(omParsed.points[0].temperatureC)
+        assertNull(omParsed.points[0].dewPointC, "bogus dew point must not be derived from rejected sentinel temperature")
+        assertNull(omParsed.points[0].precipitationMm)
+        assertNull(omParsed.points[0].weatherCode)
+
+        // Huge sentinel AQI (1e12) must not saturate to Int.MAX_VALUE
+        val aqSentinel = """{"hourly":{"time":[1750000000],"european_aqi":[1e12],"pm2_5":[12.0]}}"""
+        val aqParsed = ForecastParsers.parseOpenMeteoAirQuality(aqSentinel, "city", 1750000000000L)
+        assertNotNull(aqParsed)
+        assertNull(aqParsed!!.points[0].europeanAqi)
+        assertEquals(12.0, aqParsed.points[0].pm25)
+
+        // MET Norway duplicate timestamp merges complementary fields & summary-only next_1_hours falls back to next_6_hours details
+        val metNoDup = """
+            {
+              "properties": {
+                "timeseries": [
+                  {
+                    "time": "2026-06-01T12:00:00Z",
+                    "data": {
+                      "instant": { "details": { "air_temperature": 16.0 } },
+                      "next_1_hours": { "summary": { "symbol_code": "rainshowers_day" } },
+                      "next_6_hours": { "details": { "precipitation_amount": 3.6 } }
+                    }
+                  },
+                  {
+                    "time": "2026-06-01T12:00:00Z",
+                    "data": {
+                      "instant": { "details": { "wind_speed": 5.0 } }
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val metParsed = ForecastParsers.parseMetNorwayForecast(metNoDup, 1780315200000L)
+        assertEquals(1, metParsed.points.size)
+        assertEquals(16.0, metParsed.points[0].temperatureC)
+        assertEquals(5.0, metParsed.points[0].windSpeedMs)
+        assertEquals(3.6, metParsed.points[0].precipitationMm)
+        assertEquals(6, metParsed.points[0].precipitationStepHours)
+
+        // Snake-case MetAlerts fields (event_awareness_name / event_ending_time)
+        val metAlerts = """
+            {
+              "features": [
+                {
+                  "id": "met-1",
+                  "properties": {
+                    "status": "Actual",
+                    "awareness_level": "3; orange; Severe",
+                    "event_awareness_name": "Strong gale",
+                    "event_ending_time": "2030-01-01T12:00:00Z"
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+        val alerts = ForecastParsers.parseMetNorwayAlerts(metAlerts, nowMillis = 1750000000000L)
+        assertEquals(1, alerts.size)
+        assertEquals("Strong gale", alerts[0].title)
+        assertNotNull(alerts[0].expiresMillis)
+    }
 }

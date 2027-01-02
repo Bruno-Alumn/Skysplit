@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,6 +50,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -2332,7 +2334,8 @@ private fun AccuracyTrendSparklineCard(
                         dateLabel = activeDayLabel,
                         rows = scrubRows,
                         modifier = Modifier
-                            .offset { IntOffset(tipXPx.roundToInt(), tipYPx) }
+                            .align(AbsoluteAlignment.TopLeft)
+                            .absoluteOffset { IntOffset(tipXPx.roundToInt(), tipYPx) }
                             .width(tipWidthDp),
                     )
                 }

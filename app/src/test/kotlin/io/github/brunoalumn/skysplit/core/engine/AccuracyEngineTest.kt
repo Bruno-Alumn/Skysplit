@@ -1042,4 +1042,104 @@ class AccuracyEngineTest {
             AccuracyEngine.buildHeadline(scores + score(WeatherModel.GEM, 3, 60.0, 70.1), AccuracyMetric.RAIN, leader = null),
         )
     }
+
+    @Test
+    fun `ECMWF 3-hour pre-spread steps align rainStart to exact block boundary and do not fabricate tail hours`() {
+        val hourMs = ForecastAligner.HOUR_MILLIS
+        // Build a 12-hour parsed ECMWF forecast starting at 00:00 UTC (aligned to 3h boundaries)
+        val baseSec = 1_750_032_000L // divisible by 10800 (3h)
+        assertEquals(0L, baseSec % 10_800L)
+        val times = (0..12).map { baseSec + it * 3_600L }.joinToString(",")
+        val temps = (0..12).map { 18.0 }.joinToString(",")
+        // Open-Meteo reports preceding hour; rain spread uniformly across [03:00, 06:00) -> timestamps 04,05,06
+        val precips = (0..12).map { idx ->
+            when (idx) {
+                4, 5, 6 -> "1.0"
+                12 -> "0.9"
+                else -> "0.0"
+            }
+        }.joinToString(",")
+        val payload = """{"hourly":{"time":[$times],"temperature_2m":[$temps],"precipitation":[$precips],"weather_code":[${(0..12).joinToString(",") { "61" }}]}}"""
+        val parsed = io.github.brunoalumn.skysplit.data.network.ForecastParsers.parseOpenMeteoForecast(
+            jsonText = payload,
+            model = WeatherModel.ECMWF,
+            fetchedAtMillis = baseSec * 1000L,
+        )
+        assertNull(parsed.error)
+
+        // Capture at baseSec - 3h (lead +6h -> targetTime = baseSec + 3h, start of [03:00, 06:00) block)
+        // and at baseSec - 2h (lead +6h -> targetTime = baseSec + 4h, second hour of [03:00, 06:00) block)
+        val blockStartMs = (baseSec + 3 * 3_600L) * 1000L
+        val capAtBlockStart = AccuracyEngine.capture(
+            history = AccuracyHistoryFile(),
+            forecasts = mapOf(WeatherModel.ECMWF to parsed),
+            nowMillis = baseSec * 1000L - 3L * hourMs,
+        )
+        val snap3 = capAtBlockStart.pending.first { it.leadHours == 6 }
+        assertEquals(blockStartMs, snap3.targetEpochMillis)
+        assertEquals(3, snap3.rainHours)
+        // rainStartEpochMillis is null when rainStart == targetTime (block starts at 03:00, NOT 01:00!)
+        assertNull(snap3.rainStartEpochMillis)
+
+        val capAtBlockPlus1 = AccuracyEngine.capture(
+            history = AccuracyHistoryFile(),
+            forecasts = mapOf(WeatherModel.ECMWF to parsed),
+            nowMillis = baseSec * 1000L - 2L * hourMs,
+        )
+        val snap4 = capAtBlockPlus1.pending.first { it.leadHours == 6 }
+        assertEquals(blockStartMs + hourMs, snap4.targetEpochMillis)
+        assertEquals(3, snap4.rainHours)
+        // Must anchor to 03:00 block start (NOT 02:00!)
+        assertEquals(blockStartMs, snap4.rainStartEpochMillis)
+
+        // Tail check: align at last precip hour (base + 11h), last temp hour (base + 12h), and past end (base + 13h, +14h)
+        val lastPrecipHourMs = (baseSec + 11 * 3_600L) * 1000L
+        val alignedTail = ForecastAligner.align(
+            parsed,
+            longArrayOf(
+                lastPrecipHourMs,
+                lastPrecipHourMs + hourMs,
+                lastPrecipHourMs + 2 * hourMs,
+                lastPrecipHourMs + 3 * hourMs,
+            ),
+        )
+        assertEquals(0.9, alignedTail[0]?.precipitationMm ?: -1.0, 1e-6)
+        assertNull(alignedTail[1]?.precipitationMm, "last precip hour must not spill into base+12h")
+        assertNull(alignedTail[2], "must not fabricate phantom point 1h past ECMWF tail")
+        assertNull(alignedTail[3], "must not fabricate phantom point 2h past ECMWF tail")
+    }
+
+    @Test
+    fun `MET Norway 6-hour capture at interior hour anchors rainStart to 6h block despite preceding 1h points`() {
+        val hourMs = ForecastAligner.HOUR_MILLIS
+        val metJson = """
+            {
+              "properties": {
+                "timeseries": [
+                  {"time":"2026-06-01T10:00:00Z","data":{"instant":{"details":{"air_temperature":16.0}},"next_1_hours":{"summary":{"symbol_code":"cloudy"},"details":{"precipitation_amount":0.0}}}},
+                  {"time":"2026-06-01T11:00:00Z","data":{"instant":{"details":{"air_temperature":16.5}},"next_1_hours":{"summary":{"symbol_code":"cloudy"},"details":{"precipitation_amount":0.0}}}},
+                  {"time":"2026-06-01T12:00:00Z","data":{"instant":{"details":{"air_temperature":17.0}},"next_6_hours":{"summary":{"symbol_code":"rain"},"details":{"precipitation_amount":4.2}}}},
+                  {"time":"2026-06-01T18:00:00Z","data":{"instant":{"details":{"air_temperature":15.0}},"next_6_hours":{"summary":{"symbol_code":"cloudy"},"details":{"precipitation_amount":0.0}}}}
+                ]
+              }
+            }
+        """.trimIndent()
+        val blockStartMs = java.time.Instant.parse("2026-06-01T12:00:00Z").toEpochMilli()
+        val parsed = io.github.brunoalumn.skysplit.data.network.ForecastParsers.parseMetNorwayForecast(
+            jsonText = metJson,
+            fetchedAtMillis = blockStartMs - 4L * hourMs,
+        )
+        assertNull(parsed.error)
+
+        // Capture at 08:00Z -> +6h lead targets 14:00Z (interior hour of [12:00Z, 18:00Z) 6h block)
+        val captured = AccuracyEngine.capture(
+            history = AccuracyHistoryFile(),
+            forecasts = mapOf(WeatherModel.MET_NORWAY to parsed),
+            nowMillis = blockStartMs - 4L * hourMs,
+        )
+        val snap = captured.pending.first { it.leadHours == 6 }
+        assertEquals(blockStartMs + 2L * hourMs, snap.targetEpochMillis)
+        assertEquals(6, snap.rainHours)
+        assertEquals(blockStartMs, snap.rainStartEpochMillis)
+    }
 }

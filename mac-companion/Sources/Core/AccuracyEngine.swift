@@ -282,7 +282,10 @@ enum AccuracyEngine {
                   bucket.day >= firstDay, bucket.day <= today else { continue }
             let key = BucketKey(bucket)
             if let existingIdx = bucketIndices[key] {
-                mergedBuckets[existingIdx] = mergedBuckets[existingIdx] + bucket
+                let existing = mergedBuckets[existingIdx]
+                mergedBuckets[existingIdx] = (existing.verifiedHoursMask != 0 || bucket.verifiedHoursMask != 0)
+                    ? mergeBucketPair(existing, bucket)
+                    : (existing + bucket)
             } else {
                 bucketIndices[key] = mergedBuckets.count
                 mergedBuckets.append(bucket)
@@ -440,9 +443,25 @@ enum AccuracyEngine {
             cmpI64(quantizedScore(a.rainRelativeSum), quantizedScore(b.rainRelativeSum)),
             cmpInt(a.windRelativeCount, b.windRelativeCount),
             cmpI64(quantizedScore(a.windRelativeSum), quantizedScore(b.windRelativeSum)),
+            // Exact-Double final tie-breaks (matching Android `AccuracyEngine.compareBucketRichness`)
+            // so sub-5e-8 differences still have a strict commutative total order.
+            cmpDouble(b.temperatureErrorSum, a.temperatureErrorSum),
+            cmpDouble(b.windErrorSum, a.windErrorSum),
+            cmpDouble(a.relativeScoreSum, b.relativeScoreSum),
+            cmpDouble(a.temperatureBiasSum, b.temperatureBiasSum),
+            cmpDouble(a.windBiasSum, b.windBiasSum),
+            cmpDouble(a.temperatureRelativeSum, b.temperatureRelativeSum),
+            cmpDouble(a.rainRelativeSum, b.rainRelativeSum),
+            cmpDouble(a.windRelativeSum, b.windRelativeSum),
         ]
         for c in checks where c != 0 { return c }
         return 0
+    }
+
+    private static func cmpDouble(_ x: Double, _ y: Double) -> Int {
+        let sx = x.isFinite ? x : -Double.greatestFiniteMagnitude
+        let sy = y.isFinite ? y : -Double.greatestFiniteMagnitude
+        return sx < sy ? -1 : (sx > sy ? 1 : 0)
     }
 
     /// Complete strict total-order richness comparator for pending snapshots (parity-locked with Android `pickRicherSnapshot`).
@@ -454,6 +473,10 @@ enum AccuracyEngine {
             guard let value, value.isFinite else { return Int64.min }
             return quantizedScore(value)
         }
+        func optDouble(_ value: Double?) -> Double {
+            guard let value, value.isFinite else { return -Double.greatestFiniteMagnitude }
+            return value
+        }
         func cmpInt(_ x: Int, _ y: Int) -> Int { x < y ? -1 : (x > y ? 1 : 0) }
         func cmpI64(_ x: Int64, _ y: Int64) -> Int { x < y ? -1 : (x > y ? 1 : 0) }
 
@@ -464,6 +487,9 @@ enum AccuracyEngine {
             cmpI64(qOpt(a.windSpeed), qOpt(b.windSpeed)),
             cmpI64(qOpt(a.precipitation), qOpt(b.precipitation)),
             cmpI64(safeEpochMillis(a.rainStart) ?? Int64.min, safeEpochMillis(b.rainStart) ?? Int64.min),
+            cmpDouble(optDouble(a.temperature), optDouble(b.temperature)),
+            cmpDouble(optDouble(a.windSpeed), optDouble(b.windSpeed)),
+            cmpDouble(optDouble(a.precipitation), optDouble(b.precipitation)),
         ]
         for c in checks where c != 0 { return c }
         return 0
@@ -745,7 +771,10 @@ enum AccuracyEngine {
             if let dayRange, !dayRange.contains(bucket.day) { continue }
             let key = BucketKey(bucket)
             if let existingIdx = indices[key] {
-                merged[existingIdx] = merged[existingIdx] + bucket
+                let existing = merged[existingIdx]
+                merged[existingIdx] = (existing.verifiedHoursMask != 0 || bucket.verifiedHoursMask != 0)
+                    ? mergeBucketPair(existing, bucket)
+                    : (existing + bucket)
             } else {
                 indices[key] = merged.count
                 merged.append(bucket)

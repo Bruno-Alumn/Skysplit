@@ -4,6 +4,15 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.14
+
+**Android, Mac, iOS/iPadOS & Home Assistant — Updater & Sync Reliability, ECMWF Step Accuracy, Parser Hardening & RTL/Accessibility Polish**
+- **Mac:** fixed in-app GitHub Releases auto-updater redirects (allowing presigned CDN signatures on allowlisted GitHub release hosts), coalesced queued Tailscale Sync passes without cancelling active transfers, rebound the Home Assistant local server when Tailscale connects or rotates IP, extracted ISO country codes on macOS 26+ for official Current Location warnings with stale-fix gating, and prevented alert cooldown races across concurrent notifications
+- **Android:** fixed Tailscale VPN network callback registration (`NET_CAPABILITY_NOT_VPN`) so VPN connect/disconnect events trigger sync immediately; separated pre-spread 3-hour ECMWF precipitation step starts so accuracy verification aligns exact 3-hour blocks and forecast tails never under-report or fabricate hours; and aligned Open-Meteo, MET Norway, AEMET, Air Quality, and MetAlerts parsers with physical bounds and duplicate-timestamp merging
+- **iPhone & iPad:** kept Current Location active across cold launches and refreshed GPS on resume and timezone changes; coalesced Tailscale Sync passes without skipping in-flight peers or echoing remote updates; fixed passphrase Copy button state on trimmed whitespace with a 1.5 s reset; announced rejected/failed model chips clearly in VoiceOver; honored Reduce Motion on severe advisory banners; and completed Increase Contrast token coverage across tabs, charts, and accuracy deltas
+- **Android, Mac, iPhone/iPad & Home Assistant:** prevented single-`NaN` radar cells from fabricating storm vectors on Apple platforms, fixed `rainApproachingNowcast` stale/future-grid fallbacks, eliminated CRDT duplicate-bucket double-counting and sub-`5e-8` tie-break divergence, sanitized `SyncPreferences` on merge, bounded precipitation (`<= 1000 mm`) and WMO codes (`0..99`) across daily totals and divergence alerts, and fixed RTL layout across Android accuracy tooltips and city-header swipe nudges, iOS hourly matrix scroll fades, Android TalkBack text field labels, and Mac 3-hour table keyboard/VoiceOver navigation
+
+
 # Skysplit 2.16.13
 
 **Android, Mac, iOS/iPadOS & Home Assistant — Resilience Under Clock Jumps, Sync & Share Card Parity, RTL & Accessibility Polish**

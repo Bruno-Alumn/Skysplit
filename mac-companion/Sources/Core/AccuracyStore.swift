@@ -143,7 +143,10 @@ struct AccuracyStore: Sendable {
             guard let copy = AccuracyEngine.sanitizeBucket(bucket) else { continue }
             let bKey = "\(copy.modelID)|\(copy.day)|\(copy.leadHours)"
             if let existingIdx = bucketIndexByKey[bKey] {
-                cleanBuckets[existingIdx] = cleanBuckets[existingIdx] + copy
+                let existing = cleanBuckets[existingIdx]
+                cleanBuckets[existingIdx] = (existing.verifiedHoursMask != 0 || copy.verifiedHoursMask != 0)
+                    ? AccuracyEngine.mergeBucketPair(existing, copy)
+                    : (existing + copy)
             } else if cleanBuckets.count < AccuracyEngine.maxBuckets {
                 bucketIndexByKey[bKey] = cleanBuckets.count
                 cleanBuckets.append(copy)

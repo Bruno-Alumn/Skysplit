@@ -529,7 +529,7 @@ object HomeAssistantApiRouter {
             wmoCode = dominantWmo,
             condition = mapWmoToCondition(dominantWmo, isDay),
             isDay = isDay,
-            temperatureSpreadC = currentHour?.temperatureC?.spread?.let(::roundOneDecimal),
+            temperatureSpreadC = currentHour?.temperatureC?.takeIf { it.count >= 2 }?.spread?.let(::roundOneDecimal),
             agreement = (currentHour?.agreement ?: AgreementLevel.HIGH).name.lowercase(Locale.US),
             activeModelCount = perModelReadings.size,
             models = perModelReadings,

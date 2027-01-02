@@ -641,8 +641,10 @@ private struct TailscaleSyncDetailView: View {
                             .accessibilityLabel(isPassphraseVisible ? "Hide passphrase" : "Show passphrase")
                         }
                         .modifier(SettingsInputFrame())
-                        .onChange(of: passphraseDraft) { _, _ in
-                            hasCopiedPassphrase = false
+                        .onChange(of: passphraseDraft) { _, newValue in
+                            if newValue != sync.passphrase {
+                                hasCopiedPassphrase = false
+                            }
                         }
                     }
                     .padding(.vertical, 2)
@@ -903,6 +905,13 @@ private struct TailscaleSyncDetailView: View {
             try? await Task.sleep(nanoseconds: 1_800_000_000)
             if !Task.isCancelled {
                 savedConfirmation = nil
+            }
+        }
+        .task(id: hasCopiedPassphrase) {
+            guard hasCopiedPassphrase else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if !Task.isCancelled {
+                hasCopiedPassphrase = false
             }
         }
     }

@@ -1199,7 +1199,7 @@ private struct AccuracyTrendChartView: View {
                                     .foregroundStyle(
                                         delta > 0
                                             ? IOSTheme.color(for: .high, scheme: scheme)
-                                            : IOSTheme.warning(scheme)
+                                            : IOSTheme.warning(scheme, contrast: contrast)
                                     )
                                     .fixedSize(horizontal: true, vertical: false)
                             }

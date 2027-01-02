@@ -135,19 +135,23 @@ enum ForecastAligner {
 
     /// Resolves weather code only within valid model coverage (matching Android `ForecastAligner.resolveWeatherCode`).
     private static func resolveWeatherCode(_ time: Date, _ previous: ForecastPoint?, _ next: ForecastPoint?) -> Int? {
-        if let previous, previous.time == time { return previous.weatherCode }
-        if let previous, previous.weatherCode != nil, let next {
+        func validCode(_ code: Int?) -> Int? {
+            guard let code, (0...99).contains(code) else { return nil }
+            return code
+        }
+        if let previous, previous.time == time { return validCode(previous.weatherCode) }
+        if let previous, let prevCode = validCode(previous.weatherCode), let next {
             let gap = next.time.timeIntervalSince(previous.time)
             if gap > 0 && gap <= maxInterpolationGap {
                 let distPrev = time.timeIntervalSince(previous.time)
                 let distNext = next.time.timeIntervalSince(time)
-                if distNext < distPrev, let nextCode = next.weatherCode {
+                if distNext < distPrev, let nextCode = validCode(next.weatherCode) {
                     return nextCode
                 }
-                return previous.weatherCode
+                return prevCode
             }
         }
-        if let previous, let prevCode = previous.weatherCode {
+        if let previous, let prevCode = validCode(previous.weatherCode) {
             let clampedHours = min(max(1, previous.precipitationHours), maxPrecipitationStepHours)
             let stepEnd = previous.time.addingTimeInterval(Double(clampedHours) * secondsPerHour)
             if time < stepEnd { return prevCode }
@@ -167,7 +171,7 @@ enum ForecastAligner {
         var covered: TimeInterval = 0
         let hourEnd = time.addingTimeInterval(secondsPerHour)
         for entry in overlapping {
-            guard let amount = entry.point.precipitation, amount.isFinite, amount >= 0 else { continue }
+            guard let amount = entry.point.precipitation, amount.isFinite, amount >= 0, amount <= 1000.0 else { continue }
             let periodDuration = entry.end.timeIntervalSince(entry.point.time)
             guard periodDuration > 0 else { continue }
             let overlap = min(entry.end, hourEnd).timeIntervalSince(max(entry.point.time, time))
@@ -179,9 +183,12 @@ enum ForecastAligner {
     }
 
     private static func longStep(_ point: ForecastPoint) -> PrecipitationStep? {
-        if let step = point.precipitationStep { return step }
+        if let step = point.precipitationStep {
+            guard step.total.isFinite, step.total >= 0, step.total <= 1000.0 else { return nil }
+            return step
+        }
         let clampedHours = min(max(1, point.precipitationHours), maxPrecipitationStepHours)
-        guard let amount = point.precipitation, amount.isFinite, amount >= 0, clampedHours > 1 else {
+        guard let amount = point.precipitation, amount.isFinite, amount >= 0, amount <= 1000.0, clampedHours > 1 else {
             return nil
         }
         return PrecipitationStep(start: point.time, hours: clampedHours, total: amount)

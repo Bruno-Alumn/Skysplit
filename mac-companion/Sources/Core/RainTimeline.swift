@@ -137,8 +137,7 @@ struct RainTimeline: Equatable, Sendable {
             var snowMm = 0.0
             for hour in hours {
                 guard let sample = comparison.sample(modelID, at: hour),
-                      let precip = sample.precipitation,
-                      precip.isFinite, precip >= 0
+                      let precip = ConsensusEngine.sanitizedMetricValue(sample, metric: .rain)
                 else { continue }
                 coveredHours += 1
                 if precip > 0 {
