@@ -18,7 +18,12 @@ struct AccuracyView: View {
     @ScaledMetric(relativeTo: .subheadline) private var rawLeaderboardDotSize: CGFloat = 8.0
     @ScaledMetric(relativeTo: .subheadline) private var rawLeaderboardHCDotSize: CGFloat = 9.0
     @ScaledMetric(relativeTo: .subheadline) private var rawLeaderboardDotGap: CGFloat = 9.0
-    @State private var exportURL: URL?
+    private struct ExportSheetItem: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    @State private var exportSheetItem: ExportSheetItem?
 
     private var leaderboardDotSize: CGFloat {
         contrast == .increased
@@ -29,7 +34,6 @@ struct AccuracyView: View {
     private var leaderboardDotGap: CGFloat {
         min(max(rawLeaderboardDotGap, 8.0), 14.0)
     }
-    @State private var showExportSheet = false
     @State private var containerWidth: CGFloat = 0
     @State private var hasAppliedDemoScroll = false
 
@@ -118,10 +122,8 @@ struct AccuracyView: View {
             .onAppear {
                 applyDemoScrollIfNeeded(proxy: proxy)
             }
-            .sheet(isPresented: $showExportSheet) {
-                if let exportURL {
-                    IOSShareSheet(items: [exportURL])
-                }
+            .sheet(item: $exportSheetItem) { item in
+                IOSShareSheet(items: [item.url])
             }
         }
     }
@@ -708,8 +710,7 @@ struct AccuracyView: View {
 
     private func triggerExport(_ format: AccuracyExportFormat) {
         if let exported = store.exportAccuracy(format: format) {
-            exportURL = exported.url
-            showExportSheet = true
+            exportSheetItem = ExportSheetItem(url: exported.url)
         }
     }
 }

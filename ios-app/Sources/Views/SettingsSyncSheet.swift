@@ -506,6 +506,37 @@ private struct SettingsInputFrame: ViewModifier {
 
 // MARK: - Tailscale & LAN Sync Detail Screen
 
+/// Reconciles local text-field edits against external sync updates so dismissing the sync sheet
+/// never overwrites a passphrase or AEMET API key that arrived from another device while open.
+struct SyncDraftState: Equatable {
+    var draft: String = ""
+    private(set) var syncedBaseline: String = ""
+
+    var isDirty: Bool { draft != syncedBaseline }
+
+    mutating func reset(to value: String) {
+        draft = value
+        syncedBaseline = value
+    }
+
+    mutating func syncFromService(_ value: String) {
+        if !isDirty {
+            draft = value
+        }
+        syncedBaseline = value
+    }
+
+    mutating func markCommitted(_ value: String) {
+        draft = value
+        syncedBaseline = value
+    }
+
+    func pendingCommit(currentServiceValue: String) -> String? {
+        guard isDirty, draft != currentServiceValue else { return nil }
+        return draft
+    }
+}
+
 private struct TailscaleSyncDetailView: View {
     @ObservedObject var store: IOSWeatherStore
     @ObservedObject var sync: IOSTailscaleSyncService
@@ -517,10 +548,10 @@ private struct TailscaleSyncDetailView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .subheadline) private var scaledIPFontSize: CGFloat = 15
 
-    @State private var passphraseDraft = ""
+    @State private var passphraseDraftState = SyncDraftState()
     @State private var isPassphraseVisible = false
     @State private var hasCopiedPassphrase = false
-    @State private var aemetKeyDraft = ""
+    @State private var aemetKeyDraftState = SyncDraftState()
     @State private var newPeerHost = ""
     @State private var savedConfirmation: String?
     @State private var hasAppliedDemoScroll = false
@@ -588,7 +619,7 @@ private struct TailscaleSyncDetailView: View {
                             .fixedSize(horizontal: false, vertical: true)
                         let generateButton = Button("Generate") {
                             sync.generatePassphrase()
-                            passphraseDraft = sync.passphrase
+                            passphraseDraftState.markCommitted(sync.passphrase)
                             isPassphraseVisible = true
                             hasCopiedPassphrase = false
                             showSaved("Passphrase updated")
@@ -599,12 +630,13 @@ private struct TailscaleSyncDetailView: View {
                         .contrastBorderedControl()
                         .frame(minHeight: 44)
 
-                        let canCopyPassphrase = !passphraseDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        let canCopyPassphrase = !passphraseDraftState.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                         let copyButton = Button(hasCopiedPassphrase ? "Copied" : "Copy") {
-                            let didCommit = passphraseDraft != sync.passphrase
-                            if didCommit {
-                                sync.savePassphrase(passphraseDraft)
-                                passphraseDraft = sync.passphrase
+                            let pending = passphraseDraftState.pendingCommit(currentServiceValue: sync.passphrase)
+                            let didCommit = pending != nil
+                            if let pending {
+                                guard sync.savePassphrase(pending) else { return }
+                                passphraseDraftState.markCommitted(sync.passphrase)
                             }
                             guard !sync.passphrase.isEmpty else { return }
                             UIPasteboard.general.string = sync.passphrase
@@ -655,14 +687,14 @@ private struct TailscaleSyncDetailView: View {
                         }
                         HStack(spacing: 6) {
                             if isPassphraseVisible {
-                                TextField("Optional passphrase", text: $passphraseDraft)
+                                TextField("Optional passphrase", text: $passphraseDraftState.draft)
                                     .font(.system(.body, design: .monospaced))
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .submitLabel(.done)
                                     .onSubmit { commitPassphrase() }
                             } else {
-                                SecureField("Optional passphrase", text: $passphraseDraft)
+                                SecureField("Optional passphrase", text: $passphraseDraftState.draft)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .submitLabel(.done)
@@ -681,7 +713,7 @@ private struct TailscaleSyncDetailView: View {
                             .accessibilityLabel(isPassphraseVisible ? "Hide passphrase" : "Show passphrase")
                         }
                         .modifier(SettingsInputFrame())
-                        .onChange(of: passphraseDraft) { _, newValue in
+                        .onChange(of: passphraseDraftState.draft) { _, newValue in
                             if newValue != sync.passphrase {
                                 hasCopiedPassphrase = false
                             }
@@ -701,7 +733,7 @@ private struct TailscaleSyncDetailView: View {
                     .contrastAwareToggleStyle()
 
                     VStack(alignment: .leading, spacing: 8) {
-                        let trimmedAEMET = aemetKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let trimmedAEMET = aemetKeyDraftState.draft.trimmingCharacters(in: .whitespacesAndNewlines)
                         let aemetStatusText: String = store.hasInvalidAEMETKeyForCurrentCity
                             ? "Rejected"
                             : (trimmedAEMET.isEmpty ? "Optional · Spain" : "Configured")
@@ -735,7 +767,7 @@ private struct TailscaleSyncDetailView: View {
                             }
                         }
 
-                        SecureField("Paste AEMET API key", text: $aemetKeyDraft)
+                        SecureField("Paste AEMET API key", text: $aemetKeyDraftState.draft)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .submitLabel(.done)
@@ -916,14 +948,20 @@ private struct TailscaleSyncDetailView: View {
                 .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
             }
             .onAppear {
-                passphraseDraft = sync.passphrase
-                aemetKeyDraft = sync.aemetKey
+                passphraseDraftState.reset(to: sync.passphrase)
+                aemetKeyDraftState.reset(to: sync.aemetKey)
                 if !hasAppliedDemoScroll, let target = demoScrollTarget, !target.isEmpty {
                     hasAppliedDemoScroll = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                         proxy.scrollTo(target, anchor: .top)
                     }
                 }
+            }
+            .onChange(of: sync.passphrase) { _, newValue in
+                passphraseDraftState.syncFromService(newValue)
+            }
+            .onChange(of: sync.aemetKey) { _, newValue in
+                aemetKeyDraftState.syncFromService(newValue)
             }
         }
         .navigationTitle("Tailscale & LAN Sync")
@@ -964,23 +1002,27 @@ private struct TailscaleSyncDetailView: View {
     }
 
     private func commitPassphrase() {
-        guard passphraseDraft != sync.passphrase else { return }
-        sync.savePassphrase(passphraseDraft)
+        guard let pending = passphraseDraftState.pendingCommit(currentServiceValue: sync.passphrase) else { return }
+        guard sync.savePassphrase(pending) else { return }
+        passphraseDraftState.markCommitted(sync.passphrase)
         showSaved("Passphrase saved")
     }
 
     private func commitAEMETKey() {
-        guard aemetKeyDraft != sync.aemetKey else { return }
-        sync.saveAEMETKey(aemetKeyDraft)
+        guard let pending = aemetKeyDraftState.pendingCommit(currentServiceValue: sync.aemetKey) else { return }
+        guard sync.saveAEMETKey(pending) else { return }
+        aemetKeyDraftState.markCommitted(sync.aemetKey)
         showSaved("AEMET key saved")
     }
 
     private func commitPendingDrafts() {
-        if passphraseDraft != sync.passphrase {
-            sync.savePassphrase(passphraseDraft)
+        if let pendingPassphrase = passphraseDraftState.pendingCommit(currentServiceValue: sync.passphrase) {
+            sync.savePassphrase(pendingPassphrase)
+            passphraseDraftState.markCommitted(sync.passphrase)
         }
-        if aemetKeyDraft != sync.aemetKey {
-            sync.saveAEMETKey(aemetKeyDraft)
+        if let pendingAEMET = aemetKeyDraftState.pendingCommit(currentServiceValue: sync.aemetKey) {
+            sync.saveAEMETKey(pendingAEMET)
+            aemetKeyDraftState.markCommitted(sync.aemetKey)
         }
     }
 

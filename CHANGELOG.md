@@ -4,6 +4,24 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.16
+
+**Android, Mac, iOS/iPadOS & Home Assistant — Safer Sync Keys, Full Keyboard Access & Local Time Zones**
+- **iPhone & iPad:** closing Tailscale & LAN Sync no longer wipes an AEMET key that just arrived from another device, and settings changed while offline no longer overwrite newer changes made elsewhere
+- **iPhone & iPad:** refusing location access switches to a saved city, removing the shown city on another device does too, and changing the temperature unit updates the radar pins at once. The Cities sheet shows saved temperatures when it opens, and accuracy exports open reliably
+- **iPhone & iPad:** after a small clock correction, a saved forecast is no longer called current while it is being refreshed
+- **Mac:** with the keyboard, Space presses the focused button on Radar instead of starting playback, and the arrow keys move inside the focused chart. The dates of the accuracy trend match its lines in right-to-left languages
+- **Mac, iPhone & iPad:** a forecast that is being saved can no longer be deleted by another read of it, a saved AEMET forecast is used again at launch instead of downloaded, and loading counts only the models that are asked
+- **Android:** the sync passphrase is applied when you save it or close Settings, not at each letter, and is hidden from clipboard previews when copied. All synced settings are sent as soon as they change
+- **Android:** text fields no longer lose letters when you type fast
+- **Android:** widgets follow the clock format, precipitation unit and accuracy weighting at once. Rain countdowns and warnings stay up to date while the app is open, and the current location is checked when you return
+- **Android:** AEMET gusts are right in the repeated hour when the clock goes back
+- **Android, Mac, iPhone & iPad:** cities with a fixed time zone such as UTC+05:30 show the right local time
+- **Mac, iPhone & iPad:** a malformed time zone from another device or a search can no longer crash the app
+- **Mac & Home Assistant:** other saved cities no longer report made-up rain or agreement
+- **Home Assistant without a Skysplit device:** rain is given for the right hour, MET Norway's 6-hour forecasts cover all 6 hours, days follow the local time of the city, the pressure trend looks ahead, and agreement, daylight and approaching rain follow the same rules as the apps
+
+
 # Skysplit 2.16.15
 
 **Android, Mac, iOS/iPadOS & Home Assistant — Honest Share Cards, Custom Outdoor Limits on iPhone, Steadier Widgets & Sync**

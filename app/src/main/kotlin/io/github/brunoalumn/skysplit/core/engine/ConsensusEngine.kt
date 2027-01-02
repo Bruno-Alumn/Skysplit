@@ -1607,8 +1607,20 @@ object ConsensusEngine {
         strict: Boolean = false,
         rainThresholdMm: Double = if (strict) 6.0 else 3.0,
         tempSpreadThresholdC: Double = if (strict) 7.0 else 5.0,
+        tempUnit: io.github.brunoalumn.skysplit.core.model.TempUnit = io.github.brunoalumn.skysplit.core.model.TempUnit.CELSIUS,
+        windUnit: io.github.brunoalumn.skysplit.core.model.WindUnit = io.github.brunoalumn.skysplit.core.model.WindUnit.KMH,
+        precipUnit: io.github.brunoalumn.skysplit.core.model.PrecipUnit = io.github.brunoalumn.skysplit.core.model.PrecipUnit.MM,
+        clockFormat: ClockFormat = ClockFormat.H24,
+        nowMillis: Long? = null,
+        locale: Locale = Locale.US,
     ): String? {
         if (comparison.models.size < 2 || comparison.hourly.isEmpty()) return null
+        val startIdx = if (nowMillis != null) {
+            comparison.hourly.indexOfFirst { it.epochMillis + ForecastAligner.HOUR_MILLIS > nowMillis }
+                .takeIf { it >= 0 } ?: return null
+        } else {
+            0
+        }
         val timeZone = ForecastAligner.resolveTimeZone(comparison.city.timeZoneId)
 
         val resolvedRainMm = if (rainThresholdMm.isFinite()) rainThresholdMm.coerceAtLeast(0.5) else if (strict) 6.0 else 3.0
@@ -1616,16 +1628,18 @@ object ConsensusEngine {
         val quietShare = if (strict) 0.5 else 0.4
         val gustThresholdMs = (if (strict) 75.0 else 55.0) / KMH_PER_MS
 
-        val lookahead = minOf(comparison.hourly.size, DIVERGENCE_LOOKAHEAD_HOURS)
+        val lookaheadEnd = minOf(comparison.hourly.size, startIdx + DIVERGENCE_LOOKAHEAD_HOURS)
 
         // 1. Rain split (3-hour rolling total)
-        detectRainAlert(comparison, lookahead, resolvedRainMm, quietShare, timeZone)?.let { return it }
+        detectRainAlert(comparison, startIdx, lookaheadEnd, resolvedRainMm, quietShare, timeZone, precipUnit, clockFormat, locale)
+            ?.let { return it }
 
         // 2. Wind gust split (±2h tolerance window)
-        detectGustAlert(comparison, lookahead, gustThresholdMs, quietShare, timeZone)?.let { return it }
+        detectGustAlert(comparison, startIdx, lookaheadEnd, gustThresholdMs, quietShare, timeZone, windUnit, clockFormat, locale)
+            ?.let { return it }
 
         // 3. Daytime (07:00..22:00 local) temperature split
-        return detectTemperatureAlert(comparison, lookahead, resolvedTempC, timeZone)
+        return detectTemperatureAlert(comparison, startIdx, lookaheadEnd, resolvedTempC, timeZone, tempUnit, clockFormat, locale)
     }
 
     /**
@@ -1687,18 +1701,22 @@ object ConsensusEngine {
 
     private fun detectRainAlert(
         comparison: ComparisonData,
-        lookahead: Int,
+        startIdx: Int,
+        lookaheadEnd: Int,
         rainThresholdMm: Double,
         quietShare: Double,
         timeZone: TimeZone,
+        precipUnit: io.github.brunoalumn.skysplit.core.model.PrecipUnit,
+        clockFormat: ClockFormat,
+        locale: Locale,
     ): String? {
-        val lastStart = lookahead - DIVERGENCE_RAIN_WINDOW_HOURS
-        if (lastStart < 0) return null
+        val lastStart = lookaheadEnd - DIVERGENCE_RAIN_WINDOW_HOURS
+        if (lastStart < startIdx) return null
 
         var bestPeakMm = -1.0
         var bestMessage: String? = null
 
-        for (start in 0..lastStart) {
+        for (start in startIdx..lastStart) {
             var wettestModel: WeatherModel? = null
             var wettestTotal = -1.0
             var reporting = 0
@@ -1741,8 +1759,8 @@ object ConsensusEngine {
                         peakHourIdx = h
                     }
                 }
-                val whenText = formatAlertTime(comparison.hourly[peakHourIdx].epochMillis, timeZone)
-                val rainText = Formatters.formatPrecipitation(wettestTotal, locale = Locale.US)
+                val whenText = formatAlertTime(comparison.hourly[peakHourIdx].epochMillis, timeZone, clockFormat, locale)
+                val rainText = Formatters.formatPrecipitation(wettestTotal, unit = precipUnit, locale = locale)
                 val dryText = formatModelList(dryModels, reporting)
                 bestMessage = "$whenText · ${wettestModel.shortName} sees $rainText rain vs $dryText dry"
             }
@@ -1752,16 +1770,20 @@ object ConsensusEngine {
 
     private fun detectGustAlert(
         comparison: ComparisonData,
-        lookahead: Int,
+        startIdx: Int,
+        lookaheadEnd: Int,
         gustThresholdMs: Double,
         quietShare: Double,
         timeZone: TimeZone,
+        windUnit: io.github.brunoalumn.skysplit.core.model.WindUnit,
+        clockFormat: ClockFormat,
+        locale: Locale,
     ): String? {
         var bestGustMs = -1.0
         var bestMessage: String? = null
         val totalHours = comparison.hourly.size
 
-        for (i in 0 until lookahead) {
+        for (i in startIdx until lookaheadEnd) {
             val winStart = (i - DIVERGENCE_GUST_TOLERANCE_HOURS).coerceAtLeast(0)
             val winEnd = (i + DIVERGENCE_GUST_TOLERANCE_HOURS).coerceAtMost(totalHours - 1)
             val winSize = winEnd - winStart + 1
@@ -1797,8 +1819,8 @@ object ConsensusEngine {
 
             if (strongestAtHour > bestGustMs) {
                 bestGustMs = strongestAtHour
-                val whenText = formatAlertTime(comparison.hourly[i].epochMillis, timeZone)
-                val gustText = Formatters.formatWindSpeed(strongestAtHour, WindUnit.KMH, locale = Locale.US)
+                val whenText = formatAlertTime(comparison.hourly[i].epochMillis, timeZone, clockFormat, locale)
+                val gustText = Formatters.formatWindSpeed(strongestAtHour, windUnit, locale = locale)
                 val calmText = formatModelList(calmModels, reporting)
                 bestMessage = "$whenText · ${strongestModel.shortName} sees $gustText gusts vs $calmText calm"
             }
@@ -1808,15 +1830,19 @@ object ConsensusEngine {
 
     private fun detectTemperatureAlert(
         comparison: ComparisonData,
-        lookahead: Int,
+        startIdx: Int,
+        lookaheadEnd: Int,
         tempThresholdC: Double,
         timeZone: TimeZone,
+        tempUnit: io.github.brunoalumn.skysplit.core.model.TempUnit,
+        clockFormat: ClockFormat,
+        locale: Locale,
     ): String? {
         val calendar = Calendar.getInstance(timeZone)
         var bestSpread = -1.0
         var bestMessage: String? = null
 
-        for (i in 0 until lookahead) {
+        for (i in startIdx until lookaheadEnd) {
             val hour = comparison.hourly[i]
             calendar.timeInMillis = hour.epochMillis
             val minuteOfDay = calendar.get(Calendar.HOUR_OF_DAY) * 60 + calendar.get(Calendar.MINUTE)
@@ -1847,18 +1873,23 @@ object ConsensusEngine {
 
             if (spread > bestSpread) {
                 bestSpread = spread
-                val whenText = formatAlertTime(hour.epochMillis, timeZone)
-                val highText = Formatters.formatTemperature(highVal, locale = Locale.US)
-                val lowText = Formatters.formatTemperature(lowVal, locale = Locale.US)
+                val whenText = formatAlertTime(hour.epochMillis, timeZone, clockFormat, locale)
+                val highText = Formatters.formatTemperature(highVal, unit = tempUnit, locale = locale)
+                val lowText = Formatters.formatTemperature(lowVal, unit = tempUnit, locale = locale)
                 bestMessage = "$whenText · ${highModel.shortName} $highText vs ${lowModel.shortName} $lowText"
             }
         }
         return bestMessage
     }
 
-    private fun formatAlertTime(epochMillis: Long, timeZone: TimeZone): String {
-        val day = Formatters.formatDayName(epochMillis, timeZone, dayIndex = null, full = false, locale = Locale.US)
-        val clock = Formatters.formatClockTime(epochMillis, timeZone, ClockFormat.H24, Locale.US)
+    private fun formatAlertTime(
+        epochMillis: Long,
+        timeZone: TimeZone,
+        clockFormat: ClockFormat = ClockFormat.H24,
+        locale: Locale = Locale.US,
+    ): String {
+        val day = Formatters.formatDayName(epochMillis, timeZone, dayIndex = null, full = false, locale = locale)
+        val clock = Formatters.formatClockTime(epochMillis, timeZone, clockFormat, locale)
         return "$day $clock"
     }
 

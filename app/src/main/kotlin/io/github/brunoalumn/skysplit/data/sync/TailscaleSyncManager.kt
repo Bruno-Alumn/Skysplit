@@ -77,6 +77,7 @@ import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /** Result of a verified peer TCP frame exchange, carrying the actual connected socket peer IP. */
 data class VerifiedExchangeResult(
@@ -121,7 +122,8 @@ object SyncTcpTransport {
         buildFrame: suspend (remoteSocketIp: String?) -> String,
     ): VerifiedExchangeResult = withContext(Dispatchers.IO) {
         val socket = Socket()
-        val budgetMillis = timeoutMillis.toLong() + DNS_OVERHEAD_MILLIS
+        val safeTimeoutMillis = timeoutMillis.coerceAtLeast(1)
+        val budgetMillis = safeTimeoutMillis.toLong() + DNS_OVERHEAD_MILLIS
         val deadlineNanos = System.nanoTime() + budgetMillis * 1_000_000L
         try {
             withTimeout(budgetMillis) {
@@ -134,8 +136,8 @@ object SyncTcpTransport {
                     }
                 }
                 socket.tcpNoDelay = true
-                socket.soTimeout = timeoutMillis
-                socket.connect(InetSocketAddress(host, port), timeoutMillis)
+                socket.soTimeout = safeTimeoutMillis
+                socket.connect(InetSocketAddress(host, port), safeTimeoutMillis)
 
                 val remoteIp = socket.inetAddress?.hostAddress?.let(SyncBundleBridge::normalizePeerHost)
                 val frame = buildFrame(remoteIp)
@@ -187,7 +189,8 @@ object SyncTcpTransport {
                 if (remainingMillis <= 0) throw SocketTimeoutException("Sync frame deadline exceeded")
                 // Not for every byte: each change is a system call, and a frame can have half a million bytes.
                 if (socket != null && socketTimeoutMillis - remainingMillis >= TIMEOUT_STEP_MILLIS) {
-                    socket.soTimeout = remainingMillis.toInt()
+                    val boundedTimeout = remainingMillis.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
+                    socket.soTimeout = boundedTimeout
                     socketTimeoutMillis = remainingMillis
                 }
             }
@@ -345,9 +348,9 @@ class SyncTcpServer(
 
             var linesRead = 0
             while (!client.isClosed && linesRead < MAX_FRAMES_PER_CONNECTION) {
-                val remainingMs = ((deadlineNanos - System.nanoTime()) / 1_000_000L).toInt()
-                if (remainingMs <= 0) break
-                client.soTimeout = remainingMs.coerceAtLeast(1)
+                val remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000L
+                if (remainingMillis <= 0L) break
+                client.soTimeout = remainingMillis.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt()
 
                 val line = try {
                     SyncTcpTransport.readFrameLine(input, client, deadlineNanos)
@@ -816,8 +819,13 @@ class TailscaleSyncManager(
     private val syncInProgress = AtomicBoolean(false)
     private val syncPending = AtomicBoolean(false)
     private val isClosed = AtomicBoolean(false)
+    private val passphraseGeneration = AtomicLong(0L)
     private var session: SyncSession? = null
+    private var passphraseJob: Job? = null
     private var autoSyncJob: Job? = null
+
+    /** A change of this device that no sync has picked up yet: a later call without one must not forget it. */
+    private val owesLocalMutation = AtomicBoolean(false)
     private var accuracyAutoSyncJob: Job? = null
     private var launchDiscoveryJob: Job? = null
     private var networkChangeJob: Job? = null
@@ -922,6 +930,7 @@ class TailscaleSyncManager(
                     }
                 } else {
                     unregisterNetworkCallback()
+                    passphraseJob?.cancel()
                     autoSyncJob?.cancel()
                     accuracyAutoSyncJob?.cancel()
                     launchDiscoveryJob?.cancel()
@@ -945,16 +954,30 @@ class TailscaleSyncManager(
 
     fun setPassphrase(raw: String) {
         val trimmed = raw.trim()
+        val generation = passphraseGeneration.incrementAndGet()
         _syncState.update { it.copy(passphrase = trimmed, lastError = null) }
-        scope.launch {
-            appStore.updateSyncSecrets { it.copy(passphrase = trimmed) }
+        passphraseJob?.cancel()
+        passphraseJob = scope.launch {
+            if (passphraseGeneration.get() != generation) return@launch
+            appStore.updateSyncSecrets { current ->
+                if (passphraseGeneration.get() == generation) {
+                    current.copy(passphrase = trimmed)
+                } else {
+                    current
+                }
+            }
+            if (passphraseGeneration.get() != generation) return@launch
             if (_syncState.value.isEnabled) {
-                recreateSession(trimmed)
-                if (_syncState.value.peers.isNotEmpty()) {
+                val applied = recreateSession(trimmed, expectedGeneration = generation)
+                if (applied && passphraseGeneration.get() == generation && _syncState.value.peers.isNotEmpty()) {
                     syncNow()
                 }
             } else {
-                sessionMutex.withLock { session = null }
+                sessionMutex.withLock {
+                    if (passphraseGeneration.get() == generation) {
+                        session = null
+                    }
+                }
             }
         }
     }
@@ -1026,14 +1049,17 @@ class TailscaleSyncManager(
      * Skips silently when sync is off, no peers are remembered yet, Tailscale is inactive,
      * or no local section actually changed (preventing ping-pong echo loops).
      */
-    fun scheduleAutoSync() {
+    fun scheduleAutoSync(hasLocalMutation: Boolean = false) {
         val current = _syncState.value
         if (!current.isEnabled || current.peers.isEmpty()) return
+        if (hasLocalMutation) owesLocalMutation.set(true)
         autoSyncJob?.cancel()
         autoSyncJob = scope.launch {
             delay(AUTO_SYNC_DEBOUNCE_MILLIS)
             val persisted = appStore.readSettings()
-            if (!SyncBundleBridge.hasPendingLocalChanges(persisted, resolveClock24h(persisted.settings.clockFormat))) {
+            if (!owesLocalMutation.get() &&
+                !SyncBundleBridge.hasPendingLocalChanges(persisted, resolveClock24h(persisted.settings.clockFormat))
+            ) {
                 return@launch
             }
             val localIp = withContext(Dispatchers.IO) { TailscaleNetwork.localTailscaleAddress() }
@@ -1042,6 +1068,7 @@ class TailscaleSyncManager(
                     ensureSession(_syncState.value.passphrase)
                     startListener()
                 }
+                owesLocalMutation.set(false)
                 syncNow()
             }
         }
@@ -1350,6 +1377,7 @@ class TailscaleSyncManager(
     fun close() {
         isClosed.set(true)
         unregisterNetworkCallback()
+        passphraseJob?.cancel()
         autoSyncJob?.cancel()
         accuracyAutoSyncJob?.cancel()
         launchDiscoveryJob?.cancel()
@@ -1845,13 +1873,17 @@ class TailscaleSyncManager(
         }
     }
 
-    private suspend fun recreateSession(passphrase: String): SyncSession {
+    private suspend fun recreateSession(passphrase: String, expectedGeneration: Long? = null): Boolean {
         val next = withContext(Dispatchers.Default) {
             SyncSession(passphrase = passphrase, deviceName = deviceName)
         }
         return sessionMutex.withLock {
-            session = next
-            next
+            if (expectedGeneration != null && passphraseGeneration.get() != expectedGeneration) {
+                false
+            } else {
+                session = next
+                true
+            }
         }
     }
 

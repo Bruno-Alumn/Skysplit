@@ -564,6 +564,44 @@ internal fun <T> MinimalSegmentedStrip(
     }
 }
 
+/**
+ * Tells text typed in a field from text its owner sets. What was typed comes back from the owner a frame later, when more
+ * may have been typed already: taking that for a change would delete the newest letters.
+ */
+internal class TextEcho(private var latest: String) {
+    private val awaited = ArrayDeque<String>()
+
+    /** Whether the text of the field is news for its owner. */
+    fun isTyped(text: String): Boolean {
+        if (text == latest) return false
+        latest = text
+        awaited.addLast(text)
+        if (awaited.size > MAX_AWAITED) awaited.removeFirst()
+        return true
+    }
+
+    /** Whether the value of the owner is news for the field. */
+    fun isFromOutside(value: String): Boolean {
+        if (value == latest) {
+            awaited.clear()
+            return false
+        }
+        val index = awaited.indexOf(value)
+        if (index >= 0) {
+            repeat(index + 1) { awaited.removeFirst() }
+            return false
+        }
+        awaited.clear()
+        latest = value
+        return true
+    }
+
+    private companion object {
+        /** More than can be typed before the owner answers. */
+        const val MAX_AWAITED = 64
+    }
+}
+
 @Composable
 internal fun MinimalTextField(
     value: String,
@@ -584,18 +622,19 @@ internal fun MinimalTextField(
     val textFieldState = rememberTextFieldState(initialText = value)
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val latestValue by rememberUpdatedState(value)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
 
+    val echo = remember { TextEcho(value) }
+
     LaunchedEffect(value) {
-        if (textFieldState.text.toString() != value) {
+        if (echo.isFromOutside(value) && textFieldState.text.toString() != value) {
             textFieldState.setTextAndPlaceCursorAtEnd(value)
         }
     }
 
     LaunchedEffect(textFieldState) {
         snapshotFlow { textFieldState.text.toString() }.collect { current ->
-            if (current != latestValue) {
+            if (echo.isTyped(current)) {
                 latestOnValueChange(current)
             }
         }

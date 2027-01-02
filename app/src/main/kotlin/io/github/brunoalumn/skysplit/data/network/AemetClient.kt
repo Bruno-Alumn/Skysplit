@@ -799,16 +799,20 @@ object AemetParsers {
 
                 // Track wind and gust occurrence counters separately because AEMET emits two objects
                 // with the same `periodo` per hour: one for wind (`direccion`/`velocidad`) and one for gust (`value`).
+                // Keep `gustSeen` aligned with `windSeen` on fall-back DST repeated hours so an omitted gust on
+                // occurrence 1 never shifts occurrence 2's gust backwards by 1 hour.
                 val windSeen = HashMap<Int, Int>()
                 val gustSeen = HashMap<Int, Int>()
                 day.vientoAndRachaMax?.forEach { entry ->
                     if (entry == null) return@forEach
+                    val periodoHour = entry.periodo?.trim()?.toIntOrNull()
                     val dirText = firstNonBlankText(entry.direccion)
                     val speedText = firstNonBlankText(entry.velocidad)
                     val hasWindFields = dirText != null || speedText != null
                     val gustKmh = parseLocalizedDouble(entry.value)?.takeIf { it >= -1e-6 }?.coerceAtLeast(0.0)
                     if (hasWindFields) {
                         val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, windSeen)
+                        val windOcc = periodoHour?.let { windSeen[it] } ?: 0
                         if (ts != null) {
                             var touched = false
                             if (dirText != null) {
@@ -826,10 +830,23 @@ object AemetParsers {
                                     }
                                 }
                             }
+                            if (gustKmh != null) {
+                                val gustMs = gustKmh * KMH_TO_MS
+                                if (gustMs <= 150.0) {
+                                    windGustMap[ts] = gustMs
+                                    touched = true
+                                }
+                                if (periodoHour != null) {
+                                    gustSeen[periodoHour] = maxOf(gustSeen[periodoHour] ?: 0, windOcc)
+                                }
+                            } else if (periodoHour != null && windOcc > 1) {
+                                // A new occurrence started without a gust on the previous occurrence; keep any
+                                // following standalone gust entry aligned to this occurrence.
+                                gustSeen[periodoHour] = maxOf(gustSeen[periodoHour] ?: 0, windOcc - 1)
+                            }
                             if (touched) allTimes.add(ts)
                         }
-                    }
-                    if (gustKmh != null) {
+                    } else if (gustKmh != null) {
                         val ts = resolveSeriesTimestamp(dateYmd, entry.periodo, timeZone, gustSeen)
                         val gustMs = gustKmh * KMH_TO_MS
                         if (ts != null && gustMs <= 150.0) {

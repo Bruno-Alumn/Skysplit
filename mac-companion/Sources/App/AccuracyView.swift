@@ -997,7 +997,6 @@ private struct AccuracyTrendCard: View {
                                 }
                             }
                         }
-                        .environment(\.layoutDirection, .leftToRight)
                         .contentShape(Rectangle())
                         .onContinuousHover { phase in
                             switch phase {
@@ -1041,6 +1040,7 @@ private struct AccuracyTrendCard: View {
                 .foregroundStyle(axisInk)
                 .padding(.leading, 30)
             }
+            .environment(\.layoutDirection, .leftToRight)
 
             AccuracyLegendFlow(horizontalSpacing: 10, verticalSpacing: 4) {
                 ForEach(trend.series, id: \.modelID) { item in

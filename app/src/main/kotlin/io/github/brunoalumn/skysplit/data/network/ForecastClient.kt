@@ -1360,18 +1360,7 @@ object ForecastParsers {
         return Formatters.disambiguateCities(raw).map { it.city }
     }
 
-    private fun isKnownTimeZoneId(id: String): Boolean {
-        if (id.equals("UTC", ignoreCase = true) || id.equals("GMT", ignoreCase = true)) return true
-        val normalized = if (id.length > 3 && id.startsWith("UTC", ignoreCase = true) && (id[3] == '+' || id[3] == '-')) {
-            "GMT" + id.substring(3)
-        } else {
-            id
-        }
-        val resolved = TimeZone.getTimeZone(normalized)
-        return resolved.id.equals(normalized, ignoreCase = true) ||
-            normalized.startsWith("GMT+", ignoreCase = true) ||
-            normalized.startsWith("GMT-", ignoreCase = true)
-    }
+    private fun isKnownTimeZoneId(id: String): Boolean = ForecastAligner.isValidTimeZoneId(id)
 
     // MARK: - Open-Meteo Air Quality & Pollen
 

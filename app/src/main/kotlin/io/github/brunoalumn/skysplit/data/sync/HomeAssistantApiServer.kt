@@ -4,6 +4,7 @@ import io.github.brunoalumn.skysplit.core.engine.AccuracyEngine
 import io.github.brunoalumn.skysplit.core.engine.AccuracyHistoryFile
 import io.github.brunoalumn.skysplit.core.engine.AirQualityMetrics
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
+import io.github.brunoalumn.skysplit.core.engine.ForecastAligner
 import io.github.brunoalumn.skysplit.core.engine.SevereWeatherEngine
 import io.github.brunoalumn.skysplit.core.engine.SolarCalculator
 import io.github.brunoalumn.skysplit.core.engine.Formatters
@@ -47,6 +48,7 @@ import java.util.Collections
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.round
 
 /**
@@ -575,8 +577,7 @@ object HomeAssistantApiRouter {
             }
         }
 
-        val tz = runCatching { TimeZone.getTimeZone(city.timeZoneId.ifBlank { "UTC" }) }
-            .getOrDefault(TimeZone.getTimeZone("UTC"))
+        val tz = ForecastAligner.resolveTimeZone(city.timeZoneId)
         val solarDay = SolarCalculator.computeSolarDay(nowMillis, city.latitude, city.longitude, tz)
         val solarDto = HaSolarDto(
             sunrise = solarDay.sunriseMillis?.let(::formatIsoUtc),
@@ -765,26 +766,53 @@ object HomeAssistantApiRouter {
         comparison: ComparisonData,
         nowMillis: Long,
     ): HaRainApproachingDto {
-        val lookahead = comparison.hourly.take(6)
-        val firstWet = lookahead.firstOrNull { h ->
-            h.rainyModelCount > 0 && (h.precipitationMm?.max ?: 0.0) >= AccuracyEngine.WET_THRESHOLD_MM
-        }
-        if (firstWet == null) {
+        val nowcast = ConsensusEngine.rainApproachingNowcast(
+            hourly = comparison.hourly,
+            nowMillis = nowMillis,
+        )
+        if (nowcast != null) {
+            val minutes = nowcast.minutesUntilStart.coerceAtLeast(0)
+            val summary = if (minutes <= 5) {
+                "${nowcast.intensityTier.label} rain starting now"
+            } else {
+                "${nowcast.intensityTier.label} rain in ~$minutes min"
+            }
             return HaRainApproachingDto(
-                approaching = false,
-                rainyModels = 0,
-                totalModels = comparison.models.size,
-                summary = comparison.rainTimeline?.headline?.takeIf { it.isNotBlank() } ?: "Dry next 6h",
+                approaching = true,
+                minutesUntilRain = minutes,
+                rainyModels = nowcast.rainyModelCount,
+                totalModels = nowcast.totalModelCount,
+                summary = summary,
             )
         }
-        val minutes = ((firstWet.epochMillis - nowMillis) / 60_000L).toInt().coerceAtLeast(0)
+        val lookahead = comparison.hourly.filter { h ->
+            h.epochMillis + io.github.brunoalumn.skysplit.core.engine.ForecastAligner.HOUR_MILLIS > nowMillis &&
+                h.epochMillis - nowMillis <= ConsensusEngine.RAIN_NOWCAST_LOOKAHEAD_HOURS *
+                io.github.brunoalumn.skysplit.core.engine.ForecastAligner.HOUR_MILLIS
+        }
+        var outlookRainy = 0
+        var outlookTotal = 0
+        for (model in comparison.models) {
+            var sawField = false
+            var sawWet = false
+            for (h in lookahead) {
+                val pt = h.modelValues[model] ?: continue
+                val p = pt.precipitationMm?.takeIf { it.isFinite() && it >= 0.0 } ?: continue
+                sawField = true
+                if (ConsensusEngine.isRain(p)) {
+                    sawWet = true
+                }
+            }
+            if (sawField) {
+                outlookTotal++
+                if (sawWet) outlookRainy++
+            }
+        }
         return HaRainApproachingDto(
-            approaching = true,
-            minutesUntilRain = minutes,
-            rainyModels = firstWet.rainyModelCount,
-            totalModels = firstWet.rainReportingModelCount.coerceAtLeast(firstWet.rainyModelCount),
-            summary = comparison.rainTimeline?.headline?.takeIf { it.isNotBlank() }
-                ?: if (minutes == 0) "Raining now" else "Rain expected in $minutes min",
+            approaching = false,
+            rainyModels = outlookRainy,
+            totalModels = if (outlookTotal > 0) outlookTotal else comparison.models.size,
+            summary = null,
         )
     }
 
@@ -1011,20 +1039,21 @@ class HomeAssistantApiServer(
                             continue
                         }
                         activeSockets.add(client)
+                        val released = AtomicBoolean(false)
+                        val releaseOnce = {
+                            if (released.compareAndSet(false, true)) {
+                                activeSockets.remove(client)
+                                closeQuietly(client)
+                                connectionLimit.release()
+                            }
+                        }
+                        // Also runs when stop() cancels acceptJob before the child starts on Dispatchers.IO.
                         try {
                             launch(Dispatchers.IO) {
-                                try {
-                                    handleClient(client)
-                                } finally {
-                                    activeSockets.remove(client)
-                                    closeQuietly(client)
-                                    connectionLimit.release()
-                                }
-                            }
+                                handleClient(client)
+                            }.invokeOnCompletion { releaseOnce() }
                         } catch (t: Throwable) {
-                            activeSockets.remove(client)
-                            closeQuietly(client)
-                            connectionLimit.release()
+                            releaseOnce()
                             if (t is CancellationException) throw t
                         }
                     }

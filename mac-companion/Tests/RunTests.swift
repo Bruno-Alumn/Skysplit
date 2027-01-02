@@ -1827,6 +1827,18 @@ enum RunTests {
             expectEqual(cities[2].timeZoneID, nil)
         }
 
+        test("a fixed-offset time zone survives the search and a sync") {
+            let json = #"{"results":[{"id":1,"name":"Mumbai","latitude":19.076,"longitude":72.8777,"timezone":"UTC+05:30"},{"id":2,"name":"Base","latitude":1,"longitude":2,"timezone":"Mars/Olympus"}]}"#
+            let found = try ForecastParser.geocoding(Data(json.utf8))
+            expectEqual(found.map(\.timeZoneID), ["UTC+05:30", nil])
+            expectEqual(found[0].timeZone.secondsFromGMT(), 19_800)
+
+            let remote = SyncCity(name: "Mumbai", country: "", latitude: 19.076, longitude: 72.8777, timeZone: "UTC+05:30", forecastSource: "")
+            let local = SyncReconciler.localCities([remote], known: [])
+            expectEqual(local.first?.timeZoneID, "UTC+05:30")
+            expectEqual(local.first?.timeZone.secondsFromGMT(), 19_800)
+        }
+
         test("geocoding: no match is an empty list") {
             expectEqual(try ForecastParser.geocoding(Data(#"{"generationtime_ms": 0.4}"#.utf8)), [])
             expectThrows(.rejected("Parameter count must be between 1 and 100.")) {
@@ -2267,6 +2279,40 @@ enum RunTests {
             expectEqual(await reopened.forecast(for: "other", now: noon), nil)
             let file = directory.appendingPathComponent("gfs_seamless_52.5200_13.4050.json")
             expect(FileManager.default.fileExists(atPath: file.path))
+        }
+
+        await asyncTest("looking for a forecast never deletes the one being saved") {
+            let racing = directory.appendingPathComponent("racing")
+            let writer = ForecastCache(directory: racing)
+            var lost = 0
+            for index in 0..<1500 {
+                let place = "gfs_seamless_\(index).0000_1.0000"
+                let reader = ForecastCache(directory: racing)
+                async let reading: Void = { for _ in 0..<6 { _ = await reader.forecast(for: place, now: noon) } }()
+                async let writing: Void = writer.store(forecast, for: place)
+                _ = await (reading, writing)
+                let file = racing.appendingPathComponent(place + ".json")
+                if !FileManager.default.fileExists(atPath: file.path) { lost += 1 }
+                try? FileManager.default.removeItem(at: file)
+            }
+            expectEqual(lost, 0)
+        }
+
+        await asyncTest("a forecast that cannot be read now is kept, one that is too large is not") {
+            let kept = directory.appendingPathComponent("kept")
+            let file = kept.appendingPathComponent("gfs_seamless_1.0000_1.0000.json")
+            await ForecastCache(directory: kept).store(forecast, for: "gfs_seamless_1.0000_1.0000")
+            try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: file.path)
+            expectEqual(await ForecastCache(directory: kept).forecast(for: "gfs_seamless_1.0000_1.0000", now: noon), nil)
+            expect(FileManager.default.fileExists(atPath: file.path))
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+            expect(await ForecastCache(directory: kept).forecast(for: "gfs_seamless_1.0000_1.0000", now: noon) != nil)
+
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.truncate(atOffset: UInt64(ForecastCache.maxSingleFileBytes + 1))
+            try handle.close()
+            expectEqual(await ForecastCache(directory: kept).forecast(for: "gfs_seamless_1.0000_1.0000", now: noon), nil)
+            expect(!FileManager.default.fileExists(atPath: file.path))
         }
 
         await asyncTest("old forecasts are removed from memory and disk") {
@@ -13456,6 +13502,99 @@ enum RunTests {
             let session = try SyncSession(passphrase: "nan-test", deviceName: "Mac")
             let sealed = try session.request(type: SyncEnvelope.exchange, bundle: mergedBundle, now: 1_750_000_000_000)
             expect(!sealed.frame.isEmpty)
+        }
+
+        test("v2.16.16: ForecastCache removeModel prefix/side-cache guard, fixed-offset City timeZone, HA secondary city, and PopoverShortcuts focus routing") {
+            // 1. ForecastCache.matchesModelKey & removeModel(id:) never cross model prefixes or touch aq_/warn_ side caches
+            expect(ForecastCache.matchesModelKey("gfs_40.4165_-3.7026", modelID: "gfs"))
+            expect(!ForecastCache.matchesModelKey("gfs_seamless_40.4165_-3.7026", modelID: "gfs"))
+            expect(!ForecastCache.matchesModelKey("aq_40.4165_-3.7026", modelID: "aq"))
+            expect(!ForecastCache.matchesModelKey("warn_40.4165_-3.7026", modelID: "warn"))
+
+            let cacheDir = FileManager.default.temporaryDirectory.appendingPathComponent("skysplit-v21616-cache-\(UUID().uuidString)")
+            defer { try? FileManager.default.removeItem(at: cacheDir) }
+            let cache = ForecastCache(directory: cacheDir)
+            let now = Date()
+            let pt = ForecastPoint(time: now, temperature: 18, windSpeed: 3, precipitation: 0, cloudCover: 20)
+            let gfsSeamless = ModelForecast(modelID: "gfs_seamless", fetchedAt: now, points: [pt])
+            let gfsKey = ForecastCache.key(modelID: "gfs_seamless", latitude: 40.4165, longitude: -3.7026)
+            let aqKey = ForecastCache.airQualityKey(latitude: 40.4165, longitude: -3.7026)
+            let aq = AirQualityForecast(
+                fetchedAt: now,
+                points: [AirQualityPoint(time: now, europeanAQI: 20, usAQI: 25, pm25: 5, pm10: 10, ozone: 40)]
+            )
+            let done = DispatchSemaphore(value: 0)
+            var keptGFS: ModelForecast?
+            var keptAQ: AirQualityForecast?
+            Task {
+                await cache.store(gfsSeamless, for: gfsKey)
+                await cache.storeAirQuality(aq, for: aqKey)
+                await cache.removeModel(id: "gfs")
+                await cache.removeModel(id: "aq")
+                keptGFS = await cache.forecast(for: gfsKey, now: now)
+                keptAQ = await cache.airQuality(for: aqKey, now: now)
+                done.signal()
+            }
+            done.wait()
+            expect(keptGFS != nil, "removing 'gfs' must not delete 'gfs_seamless'")
+            expect(keptAQ != nil, "removing 'aq' must not delete air quality side cache")
+
+            // 2. Fixed-offset City.timeZone resolution (UTC+05:30, GMT+05:45, UTC-0400, invalid rejected)
+            expectEqual(City.resolveTimeZone(identifier: "UTC+05:30")?.secondsFromGMT(), 19_800)
+            expectEqual(City.resolveTimeZone(identifier: "GMT+05:45")?.secondsFromGMT(), 20_700)
+            expectEqual(City.resolveTimeZone(identifier: "UTC-0400")?.secondsFromGMT(), -14_400)
+            expectEqual(City.resolveTimeZone(identifier: "GMT+99:99"), nil)
+            for twoSigns in ["UTC++5", "UTC+-5", "UTC+-5:30", "UTC+05:+3", "UTC+-5+3", "UTC-+530", "GMT+05:+3", "GMT05:+3", "Etc/GMT+05:+3"] {
+                expectEqual(City.resolveTimeZone(identifier: twoSigns), nil)
+            }
+            let mumbai = City(id: 1, name: "Mumbai", latitude: 19.076, longitude: 72.8777, timeZoneID: "UTC+05:30")
+            expectEqual(mumbai.timeZone.secondsFromGMT(), 19_800)
+            for (zero, offset) in [("UTC", 0), ("gmt", 0), ("GMT0", 0), ("GMT+0", 0), ("UTC+5", 18_000), ("GMT-0330", -12_600)] {
+                expectEqual(City.resolveTimeZone(identifier: zero)?.secondsFromGMT(), offset)
+            }
+
+            // 3. HA secondary city fallback does not fabricate current rain or "medium" agreement
+            let madrid = City(id: 3117735, name: "Madrid", latitude: 40.4165, longitude: -3.7026, timeZoneID: "Europe/Madrid")
+            let london = City(id: 2643743, name: "London", latitude: 51.5072, longitude: -0.1276, timeZoneID: "Europe/London")
+            let oneModelRainGlance = CityGlance(
+                temperature: Envelope(median: 14.0, min: 14.0, max: 14.0, count: 1),
+                confidence: nil,
+                rainOutlook: RainAgreement(rainyModels: 1, totalModels: 5),
+                rainStart: nil,
+                symbolName: "cloud",
+                fetchedAt: now
+            )
+            let secondarySnap = HomeAssistantSnapshot(
+                deviceName: "Mac",
+                activeCity: madrid,
+                cities: [madrid, london],
+                cityGlances: [london.id: oneModelRainGlance],
+                now: now
+            )
+            let secondary = secondarySnap.buildWeatherResponse(cityQuery: "London")
+            expect(secondary != nil)
+            expectEqual(secondary?.current.agreement, nil)
+            expect(secondary?.current.condition != "rainy" && secondary?.current.condition != "pouring", "1/5 12h rain outlook must not fabricate current rainy condition")
+            let noGlanceSnap = HomeAssistantSnapshot(
+                deviceName: "Mac",
+                activeCity: london,
+                cities: [london, madrid],
+                cityGlances: [:],
+                now: now
+            )
+            let noGlance = noGlanceSnap.buildWeatherResponse(cityQuery: "Madrid")
+            expect(noGlance != nil)
+            expectEqual(noGlance?.current.agreement, nil)
+
+            // 4. PopoverShortcuts focus-aware routing for Space on Radar and arrows on Models/Radar
+            expectEqual(PopoverShortcuts.command(for: .space, tab: .radar), .togglePlayback)
+            expectEqual(PopoverShortcuts.command(for: .space, tab: .radar, hasFocusedControl: true), nil)
+            expectEqual(PopoverShortcuts.command(for: .space, tab: .radar, hasFocusedPlot: true, plotHandlesSpace: true), nil)
+            expectEqual(PopoverShortcuts.command(for: .space, tab: .radar, hasFocusedPlot: true, plotHandlesSpace: false), .togglePlayback)
+            expectEqual(PopoverShortcuts.command(for: .leftArrow, tab: .models), .step(-1))
+            expectEqual(PopoverShortcuts.command(for: .leftArrow, tab: .models, hasFocusedPlot: true), nil)
+            expectEqual(PopoverShortcuts.command(for: .rightArrow, tab: .models, hasFocusedPlot: true), nil)
+            expectEqual(PopoverShortcuts.command(for: .rightArrow, tab: .radar, hasFocusedPlot: true), nil)
         }
     }
 }

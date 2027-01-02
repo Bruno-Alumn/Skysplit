@@ -277,43 +277,68 @@ final class IOSTailscaleSyncService: ObservableObject {
         guard enabled != syncsAPIKeys else { return }
         syncsAPIKeys = enabled
         preferences.syncsAPIKeys = enabled
+        if enabled, isEnabled, !peers.isEmpty {
+            syncAll()
+        }
     }
 
-    func savePassphrase(_ next: String) {
+    /// - Returns: false when it could not be saved; `failure` says why.
+    @discardableResult
+    func savePassphrase(_ next: String) -> Bool {
         let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != passphrase else { return true }
         passphrase = trimmed
-        guard isLive else { return }
+        guard isLive else { return true }
         if !secrets.setSecret(trimmed.isEmpty ? nil : trimmed, for: SyncSecretAccount.passphrase) {
             failure = "Could not save passphrase to Keychain."
-            return
+            return false
         }
         failure = nil
         if isEnabled {
             rebuildSession()
+            if !peers.isEmpty {
+                syncAll()
+            }
         }
+        return true
     }
 
     func generatePassphrase() {
         savePassphrase(SyncCrypto.generatePassphrase())
     }
 
-    func saveAEMETKey(_ next: String) {
+    /// - Returns: false when it could not be saved; `failure` says why.
+    @discardableResult
+    func saveAEMETKey(_ next: String) -> Bool {
         let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
-        aemetKey = trimmed
+        let cleaned: String
         if trimmed.isEmpty {
+            cleaned = ""
+        } else if let valid = SyncAPIKeys.cleaned(trimmed) {
+            cleaned = valid
+        } else {
+            failure = "AEMET API key is too long."
+            return false
+        }
+        aemetKey = cleaned
+        if cleaned.isEmpty {
             apiKeys.removeValue(forKey: SyncAPIKeys.aemet)
         } else {
-            apiKeys[SyncAPIKeys.aemet] = trimmed
+            apiKeys[SyncAPIKeys.aemet] = cleaned
         }
-        store.updateAEMETKey(trimmed.isEmpty ? nil : trimmed)
-        guard isLive else { return }
+        store.updateAEMETKey(cleaned.isEmpty ? nil : cleaned)
+        guard isLive else { return true }
         if !secrets.saveAPIKeys(apiKeys) {
             failure = "Could not save AEMET API key to Keychain."
-            return
+            return false
         }
         failure = nil
         record.apiKeysUpdatedAt = SyncReconciler.stamp(SyncCrypto.milliseconds(), after: record.apiKeysUpdatedAt)
         preferences.syncRecord = record
+        if isEnabled, syncsAPIKeys, !peers.isEmpty {
+            syncAll()
+        }
+        return true
     }
 
     func addManualPeer(_ rawHost: String) {
@@ -449,9 +474,7 @@ final class IOSTailscaleSyncService: ObservableObject {
                 activity.removeValue(forKey: peer.id)
                 return
             }
-            lastSynced[peer.id] = finishedAt
-            preferences.syncLastSynced = lastSynced
-            activity[peer.id] = .synced(finishedAt)
+            noteSynced(peer, at: finishedAt)
             if case .bonjour = peer.route, isLocalNetworkDenied {
                 isLocalNetworkDenied = false
             }
@@ -643,12 +666,27 @@ final class IOSTailscaleSyncService: ObservableObject {
         )
     }
 
+    @discardableResult
+    func stampLocalChanges(now: Int64 = SyncCrypto.milliseconds()) -> SyncBundle {
+        _ = SyncReconciler.healPoisonedTimestamps(in: &record, now: now)
+        let bundle = SyncReconciler.outgoing(
+            record: &record,
+            local: store.syncSettings,
+            apiKeys: nil,
+            defaults: Preferences.syncUnitDefaults,
+            now: now
+        )
+        preferences.syncRecord = record
+        return bundle
+    }
+
     private func outgoingBundleWithAccuracy(now: Int64, withKeys: Bool) async -> SyncBundle {
         _ = SyncReconciler.healPoisonedTimestamps(in: &record, now: now)
         var bundle = SyncReconciler.outgoing(
             record: &record,
             local: store.syncSettings,
             apiKeys: withKeys ? apiKeys : nil,
+            defaults: Preferences.syncUnitDefaults,
             now: now
         )
         preferences.syncRecord = record
@@ -657,7 +695,26 @@ final class IOSTailscaleSyncService: ObservableObject {
         return bundle
     }
 
-    private func handleIncomingFrame(_ frame: String, remoteHost: String?) async -> String? {
+    private func noteSynced(_ peer: SyncPeer, at date: Date) {
+        let pruned = Preferences.prunedSyncLastSynced(lastSynced.merging([peer.id: date]) { _, new in new }, now: date)
+        lastSynced = pruned
+        preferences.syncLastSynced = pruned
+        activity[peer.id] = .synced(date)
+    }
+
+    private func rememberIncomingTailnetPeer(_ host: String) {
+        guard SyncPeerList.peer(at: host, in: peers) == nil else { return }
+        let normalized = SyncPeerList.normalized(host)
+        guard !normalized.isEmpty else { return }
+        var manual = preferences.syncManualPeers
+        if !manual.contains(normalized), manual.count < SyncPeerList.maxManualPeers {
+            manual.append(normalized)
+            preferences.syncManualPeers = manual
+        }
+        rebuildPeerList()
+    }
+
+    func handleIncomingFrame(_ frame: String, remoteHost: String?) async -> String? {
         guard isEnabled, var currentSession = session else { return nil }
         let nowMs = SyncCrypto.milliseconds()
         guard let request = try? currentSession.receive(frame, now: nowMs) else { return nil }
@@ -697,7 +754,17 @@ final class IOSTailscaleSyncService: ObservableObject {
             return nil
         }
 
-        return try? currentSession.seal(replyEnvelope)
+        guard let reply = try? currentSession.seal(replyEnvelope) else { return nil }
+        let date = Date()
+        if let remoteHost, TailscaleNetwork.isTailscaleIP(remoteHost),
+           (localAddress != nil || TailscaleNetwork.localTailscaleIP() != nil)
+        {
+            rememberIncomingTailnetPeer(remoteHost)
+        }
+        if let peer = SyncPeerList.peer(at: remoteHost, in: peers) {
+            noteSynced(peer, at: date)
+        }
+        return reply
     }
 
     private func take(
@@ -760,6 +827,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         guard currentSettings != lastObservedSyncSettings else { return }
         lastObservedSyncSettings = currentSettings
         if SyncReconciler.hasLocalChanges(currentSettings, since: record) {
+            _ = stampLocalChanges()
             syncAll()
         }
     }

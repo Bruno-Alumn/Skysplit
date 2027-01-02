@@ -60,6 +60,7 @@ struct CitySearchSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search city or town")
             .onAppear {
+                store.refreshCityGlances()
                 if !query.isEmpty {
                     scheduleSearch(query, immediate: true)
                 }

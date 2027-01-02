@@ -180,7 +180,7 @@ object RadarMath {
         val sdf = map.getOrPut(key) {
             if (map.size >= 16) map.clear()
             SimpleDateFormat(pattern, locale).apply {
-                timeZone = TimeZone.getTimeZone(tzKey)
+                timeZone = io.github.brunoalumn.skysplit.core.engine.ForecastAligner.resolveTimeZone(tzKey)
             }
         }
         val date = radarDateScratch.get()!!

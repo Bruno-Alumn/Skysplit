@@ -1188,7 +1188,7 @@ class TestStandaloneConsensusMath(unittest.IsolatedAsyncioTestCase):
             "ecmwf_ifs025",
             "ECMWF IFS",
             "ECMWF",
-            self._build_om_payload(base_epoch, 168, temp_offset=0.0, rain_at_hour=2, rain_mm=1.2),
+            self._build_om_payload(base_epoch, 168, temp_offset=0.0, rain_at_hour=3, rain_mm=1.2),
         )
         m2 = _extract_open_meteo_hourly(
             "gfs_seamless",
@@ -1200,7 +1200,7 @@ class TestStandaloneConsensusMath(unittest.IsolatedAsyncioTestCase):
             "icon_seamless",
             "DWD ICON",
             "ICON",
-            self._build_om_payload(base_epoch, 168, temp_offset=0.4, rain_at_hour=2, rain_mm=0.5),
+            self._build_om_payload(base_epoch, 168, temp_offset=0.4, rain_at_hour=3, rain_mm=0.5),
         )
 
         # MET Norway sample aligned to base_epoch
@@ -1283,7 +1283,7 @@ class TestStandaloneConsensusMath(unittest.IsolatedAsyncioTestCase):
             "gfs_seamless",
             "NOAA GFS",
             "GFS",
-            self._build_om_payload(base_epoch, 24, temp_offset=5.0, wind_gust=24.0, wmo_code=95),
+            self._build_om_payload(base_epoch, 24, temp_offset=6.5, wind_gust=24.0, wmo_code=95),
         )
         result = compute_standalone_consensus(
             city_name="Stormville",
@@ -1292,7 +1292,7 @@ class TestStandaloneConsensusMath(unittest.IsolatedAsyncioTestCase):
             model_series=[m1, m2],
             now_epoch=base_epoch,
         )
-        self.assertEqual(result.current.temperature_spread_c, 5.0)
+        self.assertEqual(result.current.temperature_spread_c, 6.5)
         self.assertEqual(result.current.agreement, AGREEMENT_LOW)
         adv_ids = {a["id"] for a in result.advisories}
         self.assertIn("standalone-wind", adv_ids)
@@ -2493,6 +2493,173 @@ class TestAdversarialHardening(unittest.IsolatedAsyncioTestCase):
         sample = next(iter(metno["samples"].values()))
         self.assertEqual(sample["precipitation_probability_pct"], 75.0)
         self.assertEqual(sample["wmo_code"], 81)
+
+    def test_v21616_standalone_parity_open_meteo_shift_metno_6h_solar_agreement_and_rain_approaching(self) -> None:
+        from custom_components.skysplit.api import _normalize_agreement
+
+        # 1. Open-Meteo (t - 1h, t] shifts onto t aligning with MET Norway next_1_hours at t
+        t0 = int(datetime(2026, 6, 15, 12, 0, tzinfo=timezone.utc).timestamp())
+        om_rain = _extract_open_meteo_hourly(
+            "gfs_seamless",
+            "NOAA GFS",
+            "GFS",
+            {
+                "hourly": {
+                    "time": [t0, t0 + 3600, t0 + 7200],
+                    "temperature_2m": [20.0, 21.0, 22.0],
+                    "precipitation": [0.0, 1.5, 0.0],
+                    "precipitation_probability": [10, 80, 10],
+                }
+            },
+        )
+        self.assertEqual(om_rain["samples"][t0]["precipitation_mm"], 1.5)
+        self.assertEqual(om_rain["samples"][t0]["precipitation_probability_pct"], 80.0)
+        self.assertEqual(om_rain["samples"][t0 + 3600]["precipitation_mm"], 0.0)
+
+        # ECMWF 3-hour pre-spread 0.08 mm/h (0.24 mm / 3h >= 0.2 mm) carries precip_step_hours == 3
+        ecmwf_3h = _extract_open_meteo_hourly(
+            "ecmwf_ifs025",
+            "ECMWF IFS",
+            "ECMWF",
+            {
+                "hourly": {
+                    "time": [t0, t0 + 3600, t0 + 7200, t0 + 10800],
+                    "temperature_2m": [15.0, 15.0, 15.0, 15.0],
+                    "precipitation": [0.0, 0.08, 0.08, 0.08],
+                }
+            },
+        )
+        self.assertEqual(ecmwf_3h["samples"][t0]["precip_step_hours"], 3)
+
+        # 2. MET Norway 6-hourly long-range expansion preserves 100% of rainfall (24.0 mm) and fills all 24h
+        day_start = int(datetime(2026, 6, 20, 0, 0, tzinfo=timezone.utc).timestamp())
+        metno_6h = _extract_met_norway_hourly(
+            {
+                "properties": {
+                    "timeseries": [
+                        {
+                            "time": datetime.fromtimestamp(day_start + h * 3600, tz=timezone.utc).strftime(
+                                "%Y-%m-%dT%H:%M:%SZ"
+                            ),
+                            "data": {
+                                "instant": {"details": {"air_temperature": 12.0 + h * 0.2}},
+                                "next_6_hours": {
+                                    "summary": {"symbol_code": "rain"},
+                                    "details": {"precipitation_amount": 6.0},
+                                },
+                            },
+                        }
+                        for h in (0, 6, 12, 18)
+                    ]
+                }
+            }
+        )
+        self.assertEqual(len(metno_6h["samples"]), 24)
+        res_6h = compute_standalone_consensus(
+            city_name="Oslo",
+            latitude=59.91,
+            longitude=10.75,
+            model_series=[metno_6h],
+            now_epoch=day_start,
+            tz_offset_seconds=0,
+        )
+        self.assertEqual(res_6h.daily[0]["precipitation_mm"], 24.0)
+
+        # The amount stays a 6-hour one when the next entry comes after 3 hours: 1 mm/h, not 2.
+        metno_short = _extract_met_norway_hourly(
+            {
+                "properties": {
+                    "timeseries": [
+                        {
+                            "time": f"2026-06-20T{h:02d}:00:00Z",
+                            "data": {
+                                "instant": {"details": {"air_temperature": 12.0}},
+                                "next_6_hours": {"details": {"precipitation_amount": 6.0}},
+                            },
+                        }
+                        for h in (0, 3)
+                    ]
+                }
+            }
+        )["samples"]
+        for h in range(3):
+            self.assertEqual(metno_short[day_start + h * 3600]["precipitation_mm"], 1.0)
+            self.assertEqual(metno_short[day_start + h * 3600]["precip_step_hours"], 6)
+
+        # 3. Agreement threshold parity (<= 3.0 high, <= 6.0 medium, > 6.0 low) + rain-only agreement
+        self.assertEqual(_normalize_agreement(None, temp_spread=2.5), AGREEMENT_HIGH)
+        self.assertEqual(_normalize_agreement(None, temp_spread=4.5), AGREEMENT_MEDIUM)
+        self.assertEqual(_normalize_agreement(None, temp_spread=6.5), AGREEMENT_LOW)
+        rain_only_models = [
+            {"id": "m1", "name": "M1", "short_name": "M1", "samples": {t0: {"precipitation_mm": 1.0}}},
+            {"id": "m2", "name": "M2", "short_name": "M2", "samples": {t0: {"precipitation_mm": 1.2}}},
+        ]
+        rain_only_res = compute_standalone_consensus(
+            city_name="RainOnly",
+            latitude=40.0,
+            longitude=0.0,
+            model_series=rain_only_models,
+            now_epoch=t0,
+        )
+        self.assertEqual(rain_only_res.current.agreement, AGREEMENT_HIGH)
+
+        # 4. Polar night & midnight sun in Tromso (69.65N) + nighttime UV clamp to 0.0
+        winter_start = int(datetime(2026, 12, 21, 0, 0, tzinfo=timezone.utc).timestamp())
+        winter_samples = {
+            winter_start + h * 3600: {"temperature_c": -5.0, "uv_index": 2.5, "wmo_code": 0}
+            for h in range(24)
+        }
+        winter_res = compute_standalone_consensus(
+            city_name="Tromso",
+            latitude=69.65,
+            longitude=18.96,
+            model_series=[{"id": "m1", "name": "M1", "short_name": "M1", "samples": winter_samples}],
+            now_epoch=winter_start,
+        )
+        self.assertTrue(all(not h["is_day"] for h in winter_res.hourly))
+        self.assertTrue(all(h["uv_index"] == 0.0 for h in winter_res.hourly))
+
+        summer_start = int(datetime(2026, 6, 21, 0, 0, tzinfo=timezone.utc).timestamp())
+        summer_samples = {
+            summer_start + h * 3600: {"temperature_c": 12.0, "uv_index": 2.0, "wmo_code": 0}
+            for h in range(24)
+        }
+        summer_res = compute_standalone_consensus(
+            city_name="Tromso",
+            latitude=69.65,
+            longitude=18.96,
+            model_series=[{"id": "m1", "name": "M1", "short_name": "M1", "samples": summer_samples}],
+            now_epoch=summer_start,
+        )
+        self.assertTrue(all(h["is_day"] for h in summer_res.hourly))
+
+        # 5. Forward +3h pressure trend parity even when trailing -3h sample exists + 2h majority rain_approaching
+        p_samples = {
+            t0 - 3 * 3600: {"temperature_c": 18.0, "pressure_hpa": 1000.0, "precipitation_mm": 0.0},
+            t0: {"temperature_c": 18.0, "pressure_hpa": 1010.0, "precipitation_mm": 0.0},
+            t0 + 3600: {"temperature_c": 18.0, "pressure_hpa": 1009.0, "precipitation_mm": 0.0},
+            t0 + 2 * 3600: {"temperature_c": 18.0, "pressure_hpa": 1008.0, "precipitation_mm": 0.0},
+            t0 + 3 * 3600: {"temperature_c": 18.0, "pressure_hpa": 1006.0, "precipitation_mm": 0.0},
+            t0 + 4 * 3600: {"temperature_c": 18.0, "pressure_hpa": 1005.0, "precipitation_mm": 2.0},
+        }
+        dry_samples = {ep: {**s, "precipitation_mm": 0.0} for ep, s in p_samples.items()}
+        trend_res = compute_standalone_consensus(
+            city_name="Los Angeles",
+            latitude=34.05,
+            longitude=-118.24,
+            model_series=[
+                {"id": "m1", "name": "M1", "short_name": "M1", "samples": p_samples},
+                {"id": "m2", "name": "M2", "short_name": "M2", "samples": dry_samples},
+                {"id": "m3", "name": "M3", "short_name": "M3", "samples": dry_samples},
+            ],
+            now_epoch=t0,
+        )
+        # Forward +3h is 1006 - 1010 = -4.0 (not trailing +10.0)
+        self.assertEqual(trend_res.current.pressure_trend_3h_hpa, -4.0)
+        # 1-of-3 rainy at +4h is outside 2h majority contract -> not approaching
+        self.assertFalse(trend_res.rain_approaching.approaching)
+        # Local day key for Los Angeles (-118.24 -> UTC-8) at 2026-06-15T12:00Z is 2026-06-15
+        self.assertTrue(trend_res.daily[0]["datetime"].startswith("2026-06-15"))
 
 
 if __name__ == "__main__":

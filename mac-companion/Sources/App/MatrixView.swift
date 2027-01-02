@@ -184,7 +184,8 @@ struct MatrixView: View {
                             cornerRadius: Theme.controlRadius,
                             inset: 2,
                             isFocusedOverride: isGridFocused,
-                            demoTarget: .matrixGrid
+                            demoTarget: .matrixGrid,
+                            tracksPlotFocus: true
                         )
                         .onMoveCommand { direction in
                             switch direction {

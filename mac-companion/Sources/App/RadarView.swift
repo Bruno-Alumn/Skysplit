@@ -1579,7 +1579,8 @@ private struct FrameScrubber: View {
             isCapsule: true,
             inset: 0,
             isFocusedOverride: isScrubberFocused,
-            demoTarget: isInteractive ? .radarScrubber : nil
+            demoTarget: isInteractive ? .radarScrubber : nil,
+            tracksPlotFocus: true
         )
         .onMoveCommand { direction in
             switch direction {

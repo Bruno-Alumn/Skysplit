@@ -38,9 +38,11 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -168,15 +170,27 @@ fun ModelsTab(
         comparison?.let { hourlyWindowForSelection(it, state.selectedDayIndex) }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var clockTickMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                clockTickMillis = System.currentTimeMillis()
+                delay(60_000L)
+            }
+        }
+    }
+
     val rainNowcast = remember(
         comparison?.hourly,
         state.radarState.radarNowcastStartMillis,
         state.radarState.radarNowcastPeakMmH,
+        clockTickMillis,
     ) {
         comparison?.let {
             ConsensusEngine.rainApproachingNowcast(
                 hourly = it.hourly,
-                nowMillis = System.currentTimeMillis(),
+                nowMillis = clockTickMillis,
                 radarStartMillis = state.radarState.radarNowcastStartMillis,
                 radarPeakRateMmH = state.radarState.radarNowcastPeakMmH,
             )
@@ -193,11 +207,12 @@ fun ModelsTab(
         state.settings.windUnit,
         state.settings.precipUnit,
         use24Hour,
+        clockTickMillis,
     ) {
         SevereWeatherEngine.evaluate(
             comparison = comparison,
             officialWarnings = state.officialWarnings,
-            nowMillis = System.currentTimeMillis(),
+            nowMillis = clockTickMillis,
             tempUnit = state.settings.tempUnit,
             windUnit = state.settings.windUnit,
             precipUnit = state.settings.precipUnit,

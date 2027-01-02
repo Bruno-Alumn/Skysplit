@@ -67,4 +67,62 @@ class ForegroundFreshnessTest {
         assertEquals(hour, ForegroundFreshness.millisToNextHour(builtAt))
         assertEquals(60_000L, ForegroundFreshness.millisToNextHour(builtAt + 59 * 60_000L))
     }
+
+    @Test
+    fun `current location warm-resume check respects 15-minute throttle, permission, locating guard, and clock rollback`() {
+        assertFalse(
+            ForegroundFreshness.shouldRefreshCurrentLocationOnResume(
+                isUsingCurrentLocation = false,
+                hasPermission = true,
+                isLocating = false,
+                lastCheckedMillis = 0L,
+                nowMillis = builtAt,
+            ),
+        )
+        assertFalse(
+            ForegroundFreshness.shouldRefreshCurrentLocationOnResume(
+                isUsingCurrentLocation = true,
+                hasPermission = false,
+                isLocating = false,
+                lastCheckedMillis = 0L,
+                nowMillis = builtAt,
+            ),
+        )
+        assertFalse(
+            ForegroundFreshness.shouldRefreshCurrentLocationOnResume(
+                isUsingCurrentLocation = true,
+                hasPermission = true,
+                isLocating = true,
+                lastCheckedMillis = 0L,
+                nowMillis = builtAt,
+            ),
+        )
+        assertFalse(
+            ForegroundFreshness.shouldRefreshCurrentLocationOnResume(
+                isUsingCurrentLocation = true,
+                hasPermission = true,
+                isLocating = false,
+                lastCheckedMillis = builtAt - 10 * 60_000L,
+                nowMillis = builtAt,
+            ),
+        )
+        assertTrue(
+            ForegroundFreshness.shouldRefreshCurrentLocationOnResume(
+                isUsingCurrentLocation = true,
+                hasPermission = true,
+                isLocating = false,
+                lastCheckedMillis = builtAt - 15 * 60_000L,
+                nowMillis = builtAt,
+            ),
+        )
+        assertTrue(
+            ForegroundFreshness.shouldRefreshCurrentLocationOnResume(
+                isUsingCurrentLocation = true,
+                hasPermission = true,
+                isLocating = false,
+                lastCheckedMillis = builtAt + 5 * 60_000L,
+                nowMillis = builtAt,
+            ),
+        )
+    }
 }

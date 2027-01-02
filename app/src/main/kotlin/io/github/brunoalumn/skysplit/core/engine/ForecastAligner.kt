@@ -110,25 +110,50 @@ object ForecastAligner {
         return candidate
     }
 
+    private val VALID_TIME_ZONE_IDS: Set<String> by lazy {
+        TimeZone.getAvailableIDs().toHashSet()
+    }
+
+    private val FIXED_OFFSET_TZ_REGEX = Regex("^(?:UTC|GMT)([+-])(\\d{1,2})(?::?(\\d{2}))?$", RegexOption.IGNORE_CASE)
+
+    /**
+     * Parses validated fixed-offset timezone IDs (`UTC+05:30`, `GMT-0400`, `GMT+5`) into a canonical `GMT±HH:MM`
+     * ID accepted by `TimeZone.getTimeZone`, rejecting out-of-range offsets (> 14:00 or minutes >= 60).
+     */
+    internal fun normalizeFixedOffsetTimeZoneId(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.equals("UTC", ignoreCase = true) || trimmed.equals("GMT", ignoreCase = true)) {
+            return "UTC"
+        }
+        val match = FIXED_OFFSET_TZ_REGEX.matchEntire(trimmed) ?: return null
+        val sign = match.groupValues[1]
+        val hours = match.groupValues[2].toIntOrNull() ?: return null
+        val minutes = match.groupValues[3].takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+        if (hours > 14 || minutes >= 60) return null
+        if (hours == 14 && minutes > 0) return null
+        return String.format(java.util.Locale.US, "GMT%s%02d:%02d", sign, hours, minutes)
+    }
+
+    /** Returns true for recognized IANA timezone IDs and validated fixed offsets (`UTC±HH:MM` / `GMT±HH:MM`). */
+    fun isValidTimeZoneId(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return false
+        return trimmed in VALID_TIME_ZONE_IDS || normalizeFixedOffsetTimeZoneId(trimmed) != null
+    }
+
     /**
      * Resolves a city's timezone ID cleanly, falling back to UTC if blank or unrecognized.
      */
     fun resolveTimeZone(timeZoneId: String?): TimeZone {
         val raw = timeZoneId?.trim().orEmpty()
         if (raw.isEmpty()) return TimeZone.getTimeZone("UTC")
-        // Java's TimeZone accepts "GMT+05:30" / "GMT-03:00" but not "UTC+05:30".
-        val id = if (raw.length > 3 && raw.startsWith("UTC", ignoreCase = true) && (raw[3] == '+' || raw[3] == '-')) {
-            "GMT" + raw.substring(3)
-        } else {
-            raw
+        normalizeFixedOffsetTimeZoneId(raw)?.let { fixed ->
+            return TimeZone.getTimeZone(fixed)
         }
-        val zone = TimeZone.getTimeZone(id)
-        // Java returns "GMT" for unknown IDs; accept explicit GMT/UTC/offset IDs, otherwise fall back to UTC.
-        return if (zone.id == "GMT" && !id.equals("GMT", ignoreCase = true) && !id.equals("UTC", ignoreCase = true) && !id.startsWith("GMT", ignoreCase = true)) {
-            TimeZone.getTimeZone("UTC")
-        } else {
-            zone
+        if (raw in VALID_TIME_ZONE_IDS) {
+            return TimeZone.getTimeZone(raw)
         }
+        return TimeZone.getTimeZone("UTC")
     }
 
     /**

@@ -730,4 +730,31 @@ class AemetClientTest {
         assertEquals("AEMET rate limited", afterRollback.error)
         assertEquals(2, metaHits)
     }
+
+    @Test
+    fun `AemetParsers fall-back DST vientoAndRachaMax aligns second 02h gust to CET when first 02h omits gust`() {
+        // 2026-10-25 is Spain's autumn DST fall-back day: 02:00 occurs twice (CEST UTC+2, then CET UTC+1)
+        val dstJson = """
+            [{
+              "prediccion": {
+                "dia": [{
+                  "fecha": "2026-10-25T00:00:00",
+                  "vientoAndRachaMax": [
+                    {"direccion": ["N"], "velocidad": ["18"], "periodo": "02"},
+                    {"direccion": ["NO"], "velocidad": ["36"], "value": "72", "periodo": "02"}
+                  ]
+                }]
+              }
+            }]
+        """.trimIndent()
+        val tz = TimeZone.getTimeZone("Europe/Madrid")
+        val forecast = AemetParsers.parseHourlyForecast(dstJson, tz, fetchedAtMillis = 1_000L)
+        assertNull(forecast.error)
+        assertEquals(2, forecast.points.size)
+        val first02 = forecast.points[0] // 00:00 UTC (02:00 CEST)
+        val second02 = forecast.points[1] // 01:00 UTC (02:00 CET)
+        assertEquals(3_600_000L, second02.epochMillis - first02.epochMillis)
+        assertNull(first02.windGustsMs, "First 02:00 (CEST) omitted gust and must remain null")
+        assertEquals(20.0, second02.windGustsMs!!, 1e-6) // 72 km/h == 20 m/s on second 02:00 (CET)
+    }
 }

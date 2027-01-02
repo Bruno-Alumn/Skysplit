@@ -591,7 +591,7 @@ struct ModelsView: View {
         VStack(spacing: 12) {
             ProgressView()
                 .controlSize(.regular)
-            Text("Asking \(UnitFormatter.plural(store.applicableModels.filter { store.isModelEnabled($0.id) }.count, "model"))…")
+            Text("Asking \(UnitFormatter.plural(store.askingModelCount, "model"))…")
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)

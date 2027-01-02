@@ -16,7 +16,53 @@ struct City: Codable, Hashable, Identifiable, Sendable {
 
     /// Hours are shown in the local time of the city, not of the Mac.
     var timeZone: TimeZone {
-        timeZoneID.flatMap(TimeZone.init(identifier:)) ?? .current
+        guard let raw = timeZoneID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return .current
+        }
+        return Self.resolveTimeZone(identifier: raw) ?? .current
+    }
+
+    /// Resolves both IANA identifiers (`"Asia/Kolkata"`) and fixed-offset strings (`"UTC+05:30"`, `"GMT+05:45"`, `"UTC-0400"`).
+    static func resolveTimeZone(identifier raw: String) -> TimeZone? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let upper = trimmed.uppercased()
+        // Offsets are never left to Foundation: `TimeZone(identifier: "UTC+05:+3")` stops the app.
+        guard upper.hasPrefix("UTC") || upper.hasPrefix("GMT") else { return TimeZone(identifier: trimmed) }
+        let rest = upper.dropFirst(3)
+        if rest.isEmpty || rest == "0" {
+            return TimeZone(identifier: "GMT")
+        }
+        guard let signChar = rest.first, signChar == "+" || signChar == "-" else { return nil }
+        let sign = signChar == "+" ? 1 : -1
+        let digits = rest.dropFirst()
+        // `Int` would take a second sign, as in "UTC+-5".
+        let isDigit = { (character: Character) in character.isASCII && character.isNumber }
+        let hours: Int
+        let minutes: Int
+        if let colon = digits.firstIndex(of: ":") {
+            let hPart = digits[..<colon]
+            let mPart = digits[digits.index(after: colon)...]
+            guard (1...2).contains(hPart.count), mPart.count == 2,
+                  hPart.allSatisfy(isDigit), mPart.allSatisfy(isDigit),
+                  let h = Int(hPart), let m = Int(mPart) else { return nil }
+            hours = h
+            minutes = m
+        } else if digits.count == 4, digits.allSatisfy(isDigit),
+                  let h = Int(digits.prefix(2)), let m = Int(digits.suffix(2)) {
+            hours = h
+            minutes = m
+        } else if (1...2).contains(digits.count), digits.allSatisfy(isDigit),
+                  let h = Int(digits) {
+            hours = h
+            minutes = 0
+        } else {
+            return nil
+        }
+        guard hours <= 14, minutes < 60 else { return nil }
+        let totalSeconds = sign * (hours * 3600 + minutes * 60)
+        guard abs(totalSeconds) <= 14 * 3600 else { return nil }
+        return TimeZone(secondsFromGMT: totalSeconds)
     }
 
     /// "Lisbon District, Portugal"

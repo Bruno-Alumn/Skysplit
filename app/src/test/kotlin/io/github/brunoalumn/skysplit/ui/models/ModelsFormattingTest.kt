@@ -286,6 +286,10 @@ class ModelsFormattingTest {
             // 2026-12-23T00:00:00Z -> 05:30 in UTC+05:30
             assertEquals("05:30", formatClockTime(1_797_984_000_000L, "UTC+05:30", use24Hour = true))
             assertEquals(5, localHourOfDay(1_797_984_000_000L, "UTC+05:30"))
+            assertEquals(
+                "05:30",
+                io.github.brunoalumn.skysplit.ui.accuracy.formatShortTime(1_797_984_000_000L, "UTC+05:30", use24Hour = true),
+            )
 
             // RTL BiDi LRI..PDI isolation for signed deltas and non-temp half-spreads
             Locale.setDefault(Locale.forLanguageTag("ar-EG"))

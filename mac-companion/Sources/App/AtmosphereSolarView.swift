@@ -993,7 +993,8 @@ private struct SolarDaylightArcView: View {
             cornerRadius: Theme.controlRadius + 1,
             inset: -4,
             isFocusedOverride: isArcFocused,
-            demoTarget: .solarArc
+            demoTarget: .solarArc,
+            tracksPlotFocus: true
         )
         .onMoveCommand { direction in
             switch direction {
@@ -1599,7 +1600,8 @@ private struct BarometricPressureChartView: View {
                     cornerRadius: Theme.controlRadius + 1,
                     inset: -4,
                     isFocusedOverride: isPressureFocused,
-                    demoTarget: .pressureChart
+                    demoTarget: .pressureChart,
+                    tracksPlotFocus: true
                 )
                 .onMoveCommand { direction in
                     switch direction {

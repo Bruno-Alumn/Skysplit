@@ -75,9 +75,13 @@ import io.github.brunoalumn.skysplit.ui.radar.RadarListState
 import io.github.brunoalumn.skysplit.ui.radar.RadarMath
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
+import io.github.brunoalumn.skysplit.core.sync.SyncPreferences
+import io.github.brunoalumn.skysplit.core.sync.SyncSection
+import io.github.brunoalumn.skysplit.core.sync.SyncUnits
 import io.github.brunoalumn.skysplit.data.sync.HomeAssistantApiServer
 import io.github.brunoalumn.skysplit.data.sync.HomeAssistantCityData
 import io.github.brunoalumn.skysplit.data.sync.HomeAssistantDataSnapshot
+import io.github.brunoalumn.skysplit.data.sync.SyncBundleBridge
 import io.github.brunoalumn.skysplit.data.sync.TailscaleSyncManager
 import io.github.brunoalumn.skysplit.data.updater.AppUpdater
 import io.github.brunoalumn.skysplit.data.work.SkysplitWorkScheduler
@@ -928,6 +932,7 @@ class SkysplitViewModel(
     private var radarRefreshJob: Job? = null
     private var radarRefreshGeneration: Long = 0L
     private var radarRefreshStartedWhileExpired: Boolean = false
+    private var lastLocationResumeCheckMillis: Long = 0L
     private var accuracyVerifyJob: Job? = null
     private var tileVersionBumpJob: Job? = null
     private var locationJob: Job? = null
@@ -1934,8 +1939,9 @@ class SkysplitViewModel(
      * alive in the background would show an hour that is over as "now".
      */
     internal fun onForegroundTick(nowMillis: Long = System.currentTimeMillis()) {
-        if (!_uiState.value.isHydrated) return
-        val freshness = ForegroundFreshness.evaluate(_uiState.value, nowMillis)
+        val state = _uiState.value
+        if (!state.isHydrated) return
+        val freshness = ForegroundFreshness.evaluate(state, nowMillis)
         if (freshness.hourChanged) {
             _uiState.update {
                 it.copy(
@@ -1948,6 +1954,17 @@ class SkysplitViewModel(
             recomputeFromMemory()
         }
         if (freshness.needsFetch) refreshAll(force = false)
+        if (ForegroundFreshness.shouldRefreshCurrentLocationOnResume(
+                isUsingCurrentLocation = state.isUsingCurrentLocation,
+                hasPermission = locationProvider.hasLocationPermission(),
+                isLocating = locationJob?.isActive == true,
+                lastCheckedMillis = lastLocationResumeCheckMillis,
+                nowMillis = nowMillis,
+            )
+        ) {
+            lastLocationResumeCheckMillis = nowMillis
+            resolveAndApplyCurrentLocation(dismissSheet = false)
+        }
     }
 
     override fun selectDay(dayIndex: Int) {
@@ -2759,18 +2776,15 @@ class SkysplitViewModel(
     override fun setTempUnit(unit: TempUnit) {
         updateSettingsState { it.copy(tempUnit = unit) }
         refreshAccuracySummaryFormatting()
-        syncManager.scheduleAutoSync()
     }
 
     override fun setWindUnit(unit: WindUnit) {
         updateSettingsState { it.copy(windUnit = unit) }
         refreshAccuracySummaryFormatting()
-        syncManager.scheduleAutoSync()
     }
 
     override fun setPrecipUnit(unit: PrecipUnit) {
         updateSettingsState { it.copy(precipUnit = unit) }
-        syncManager.scheduleAutoSync()
     }
 
     override fun setPressureUnit(unit: PressureUnit) {
@@ -2780,7 +2794,6 @@ class SkysplitViewModel(
     override fun setClockFormat(format: ClockFormat) {
         updateSettingsState { it.copy(clockFormat = format) }
         recomputeFromMemory()
-        syncManager.scheduleAutoSync()
     }
 
     override fun setThemeMode(mode: ThemeMode) {
@@ -3327,6 +3340,7 @@ class SkysplitViewModel(
     }
 
     private fun resolveAndApplyCurrentLocation(dismissSheet: Boolean) {
+        lastLocationResumeCheckMillis = System.currentTimeMillis()
         val locationToken = locationRequestGuard.next()
         locationJob?.cancel()
         locationJob = viewModelScope.launch {
@@ -3621,13 +3635,36 @@ class SkysplitViewModel(
         if (!changed) return
         val persistedSettings = nextSettings ?: return
         val prev = previousSettings
-        val shouldRefreshWidget = prev == null ||
-            prev.tempUnit != persistedSettings.tempUnit ||
-            prev.themeMode != persistedSettings.themeMode ||
-            prev.enabledModels != persistedSettings.enabledModels
+        val shouldRefreshWidget = SkysplitSettingsPolicy.shouldRefreshWidgets(prev, persistedSettings)
+        val changedSyncSections = SkysplitSettingsPolicy.changedSyncSections(prev, persistedSettings)
+        val mutationMillis = System.currentTimeMillis()
+        val systemIs24h = DateFormat.is24HourFormat(appContext)
         viewModelScope.launch {
-            // Always persist the latest authoritative settings snapshot so concurrent toggles never regress.
-            appStore.updateSettings { it.copy(settings = _uiState.value.settings) }
+            // Always persist the latest authoritative settings snapshot so concurrent toggles never regress,
+            // and stamp mutated syncSections immediately at mutation time so offline edits never overwrite newer peers.
+            appStore.updateSettings { current ->
+                val latest = _uiState.value.settings
+                val updated = current.copy(settings = latest)
+                if (changedSyncSections.isNotEmpty()) {
+                    val resolved24h = when (latest.clockFormat) {
+                        ClockFormat.H24 -> true
+                        ClockFormat.H12 -> false
+                        ClockFormat.SYSTEM -> systemIs24h
+                    }
+                    val (_, stampedSections) = SyncBundleBridge.buildOutgoing(
+                        state = updated,
+                        resolvedClock24h = resolved24h,
+                        nowMillis = mutationMillis,
+                        includeApiKeys = false,
+                    )
+                    updated.copy(syncSections = stampedSections)
+                } else {
+                    updated
+                }
+            }
+            if (changedSyncSections.isNotEmpty()) {
+                syncManager.scheduleAutoSync(hasLocalMutation = true)
+            }
             if (shouldRefreshWidget) {
                 ConsensusWidgetProvider.requestUpdate(appContext)
             }
@@ -4414,5 +4451,39 @@ class SkysplitViewModel(
                 append(headline)
             }
         }
+    }
+}
+
+/**
+ * Pure policy helpers determining which [AppSettings] deltas refresh placed widgets and which
+ * trigger Tailscale sync + mutation-time LWW section timestamping.
+ */
+internal object SkysplitSettingsPolicy {
+    fun shouldRefreshWidgets(prev: AppSettings?, next: AppSettings): Boolean =
+        prev == null ||
+            prev.tempUnit != next.tempUnit ||
+            prev.themeMode != next.themeMode ||
+            prev.enabledModels != next.enabledModels ||
+            prev.clockFormat != next.clockFormat ||
+            prev.precipUnit != next.precipUnit ||
+            prev.weightConsensusByAccuracy != next.weightConsensusByAccuracy
+
+    fun changedSyncSections(prev: AppSettings?, next: AppSettings): Set<SyncSection> {
+        if (prev == null) return emptySet()
+        val sections = LinkedHashSet<SyncSection>(3)
+        if (prev.enabledModels != next.enabledModels) {
+            sections.add(SyncSection.COMPARE_MODELS)
+        }
+        val prevUnits = SyncUnits.fromSettings(prev, updatedAt = 0L, resolvedClock24h = true)
+        val nextUnits = SyncUnits.fromSettings(next, updatedAt = 0L, resolvedClock24h = true)
+        if (prevUnits != nextUnits || prev.clockFormat != next.clockFormat) {
+            sections.add(SyncSection.UNITS)
+        }
+        val prevPrefs = SyncPreferences.fromSettings(prev, updatedAt = 0L)
+        val nextPrefs = SyncPreferences.fromSettings(next, updatedAt = 0L)
+        if (prevPrefs != nextPrefs) {
+            sections.add(SyncSection.PREFERENCES)
+        }
+        return sections
     }
 }

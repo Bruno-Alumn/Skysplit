@@ -136,14 +136,29 @@ actor ForecastCache {
     }
 
     func removeModel(id modelID: String) {
-        guard !modelID.isEmpty else { return }
-        let prefix = "\(modelID)_"
-        memory = memory.filter { !$0.key.hasPrefix(prefix) }
+        guard !modelID.isEmpty, modelID != "aq", modelID != "warn" else { return }
+        memory = memory.filter { $0.value.modelID != modelID }
         guard let directory else { return }
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        for file in files where file.pathExtension == "json" && file.deletingPathExtension().lastPathComponent.hasPrefix(prefix) {
+        for file in files where file.pathExtension == "json"
+            && Self.matchesModelKey(file.deletingPathExtension().lastPathComponent, modelID: modelID)
+        {
             try? FileManager.default.removeItem(at: file)
         }
+    }
+
+    /// True when a cache file stem has the exact `<modelID>_<lat>_<lon>` shape for `modelID`,
+    /// preventing prefix collisions (e.g. `"gfs"` vs `"gfs_seamless"`) or side-cache (`aq_`/`warn_`) deletion.
+    static func matchesModelKey(_ stem: String, modelID: String) -> Bool {
+        guard !modelID.isEmpty, modelID != "aq", modelID != "warn" else { return false }
+        let prefix = "\(modelID)_"
+        guard stem.hasPrefix(prefix) else { return false }
+        let coords = stem.dropFirst(prefix.count).split(separator: "_", omittingEmptySubsequences: false)
+        guard coords.count == 2,
+              let lat = Double(coords[0]), let lon = Double(coords[1]),
+              lat.isFinite, lon.isFinite
+        else { return false }
+        return true
     }
 
     func store(_ forecast: ModelForecast, for key: String) {
@@ -285,17 +300,14 @@ actor ForecastCache {
     }
 
     private func readBoundedData(from file: URL) -> Data? {
-        if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-           size > Self.maxSingleFileBytes {
+        // A file that is not there yet may be written right after this check. It must not be taken for a broken one.
+        guard let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return nil }
+        guard size <= Self.maxSingleFileBytes else {
             try? FileManager.default.removeItem(at: file)
             return nil
         }
-        guard let rawData = try? Data(contentsOf: file), rawData.count <= Self.maxSingleFileBytes else {
-            if FileManager.default.fileExists(atPath: file.path) {
-                try? FileManager.default.removeItem(at: file)
-            }
-            return nil
-        }
+        // A read that fails says nothing about the file: it can work the next time.
+        guard let rawData = try? Data(contentsOf: file), rawData.count <= Self.maxSingleFileBytes else { return nil }
         return NetworkSecurity.stripUTF8BOM(rawData)
     }
 

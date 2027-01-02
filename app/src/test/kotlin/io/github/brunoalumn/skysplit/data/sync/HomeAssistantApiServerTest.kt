@@ -681,4 +681,116 @@ class HomeAssistantApiServerTest {
         assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(68, isDay = true))
         assertEquals("snowy-rainy", HomeAssistantApiRouter.mapWmoToCondition(69, isDay = false))
     }
+
+    @Test
+    fun `server stop-start stress loop leaks zero connectionLimit permits`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = HomeAssistantApiServer(
+            port = 0,
+            scope = scope,
+            snapshotProvider = {
+                HomeAssistantDataSnapshot(
+                    appVersion = "2.16.16",
+                    deviceName = "Pixel",
+                    peerCount = 0,
+                    accuracyMeshActive = false,
+                    settings = AppSettings(),
+                    activeCityId = null,
+                    cities = emptyList(),
+                    nowMillis = System.currentTimeMillis(),
+                )
+            },
+            maxConcurrentConnections = 2,
+            headerReadDeadlineMillis = 500,
+        )
+        try {
+            repeat(15) {
+                val port = server.start().getOrThrow()
+                val burst = (0 until 2).map {
+                    runCatching {
+                        Socket("127.0.0.1", port).apply {
+                            getOutputStream().write("GET /api/v1/health ".toByteArray(Charsets.UTF_8))
+                            getOutputStream().flush()
+                        }
+                    }.getOrNull()
+                }
+                Thread.sleep(10L)
+                server.stop()
+                burst.forEach { sock ->
+                    try {
+                        sock?.close()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            // After 15 rapid stop/start cycles with maxConcurrentConnections=2, both slots must remain usable
+            val finalPort = server.start().getOrThrow()
+            val r1 = sendRawHttp(finalPort, "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            val r2 = sendRawHttp(finalPort, "GET /api/v1/health HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            assertEquals(200, r1.statusCode)
+            assertEquals(200, r2.statusCode)
+        } finally {
+            server.stop()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `rainApproaching matches 2h majority contract and fixed-offset timezone resolves cleanly`() {
+        val baseMillis = 1_750_000_000_000L - (1_750_000_000_000L % 3_600_000L)
+        val mumbai = City(
+            id = "in:mumbai",
+            name = "Mumbai",
+            latitude = 19.076,
+            longitude = 72.8777,
+            timeZoneId = "UTC+05:30",
+        )
+        val models = listOf(WeatherModel.ECMWF, WeatherModel.GFS, WeatherModel.ICON, WeatherModel.MET_NORWAY)
+        val hourly = (0 until 6).map { h ->
+            // Only 1 of 4 models sees rain at +4h (outside 2h majority contract)
+            io.github.brunoalumn.skysplit.core.model.HourlyConsensus(
+                epochMillis = baseMillis + h * 3_600_000L,
+                isDaylight = true,
+                temperatureC = io.github.brunoalumn.skysplit.core.model.MetricEnvelope(28.0, 27.5, 28.5, 1.0, 4),
+                precipitationMm = io.github.brunoalumn.skysplit.core.model.MetricEnvelope(
+                    median = 0.0,
+                    min = 0.0,
+                    max = if (h == 4) 1.5 else 0.0,
+                    spread = if (h == 4) 1.5 else 0.0,
+                    count = 4,
+                ),
+                rainyModelCount = if (h == 4) 1 else 0,
+                rainReportingModelCount = 4,
+                agreement = io.github.brunoalumn.skysplit.core.model.AgreementLevel.HIGH,
+            )
+        }
+        val comp = io.github.brunoalumn.skysplit.core.model.ComparisonData(
+            city = mumbai,
+            models = models,
+            forecasts = emptyMap(),
+            hourly = hourly,
+            days = emptyList(),
+            rainTimeline = null,
+            biggestSplit = null,
+            outdoorWindow = null,
+            summaryHeadline = "Mostly dry",
+            lastUpdatedMillis = baseMillis,
+        )
+        val snapshot = HomeAssistantDataSnapshot(
+            appVersion = "2.16.16",
+            deviceName = "Pixel",
+            peerCount = 0,
+            accuracyMeshActive = false,
+            settings = AppSettings(),
+            activeCityId = mumbai.id,
+            cities = listOf(HomeAssistantCityData(city = mumbai, comparison = comp)),
+            nowMillis = baseMillis,
+        )
+        val resp = HomeAssistantApiRouter.route("GET", "/api/v1/weather", snapshot)
+        assertEquals(200, resp.statusCode)
+        val root = json.parseToJsonElement(resp.bodyJson).jsonObject
+        val rain = root["rainApproaching"]!!.jsonObject
+        assertEquals(false, rain["approaching"]?.jsonPrimitive?.booleanOrNull)
+        assertNotNull(root["solar"]?.jsonObject?.get("sunrise"))
+    }
 }

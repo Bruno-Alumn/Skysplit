@@ -373,6 +373,38 @@ class SyncUpdaterLocationTest {
     }
 
     @Test
+    fun `closing settings keeps a typed passphrase and leaves a saved one alone`() {
+        fun keep(draft: String, saved: String) = io.github.brunoalumn.skysplit.ui.sheets.passphraseToKeep(draft, saved)
+        assertEquals("new", keep(" new ", saved = "old"))
+        assertEquals("", keep("", saved = "old"))
+        assertEquals(null, keep("old", saved = "old"))
+        assertEquals(null, keep("", saved = ""))
+    }
+
+    @Test
+    fun `fast typing is not undone by its own echo, and the owner of a field can still change it`() {
+        val echo = io.github.brunoalumn.skysplit.ui.sheets.TextEcho("")
+        assertTrue(echo.isTyped("a"))
+        assertTrue(echo.isTyped("ab"))
+        assertFalse(echo.isFromOutside("a"))
+        assertTrue(echo.isTyped("abc"))
+        assertFalse(echo.isFromOutside("abc"))
+        // The Clear button, then the field reports the same empty text
+        assertTrue(echo.isFromOutside(""))
+        assertFalse(echo.isTyped(""))
+        // A letter deleted before the owner answered is still reported
+        assertTrue(echo.isTyped("x"))
+        assertTrue(echo.isTyped(""))
+        assertFalse(echo.isFromOutside("x"))
+        assertFalse(echo.isFromOutside(""))
+        assertTrue(echo.isFromOutside("generated"))
+        // Text the owner never answered is not remembered for ever
+        repeat(200) { assertTrue(echo.isTyped("text $it")) }
+        assertFalse(echo.isFromOutside("text 150"))
+        assertTrue(echo.isFromOutside("text 0"))
+    }
+
+    @Test
     fun `two-letter qualifiers are codes or words, and one known qualifier is better than none`() {
         fun city(name: String, region: String, country: String, code: String) =
             City(id = "$name-$code", name = name, region = region, country = country, countryCode = code, latitude = 1.0, longitude = 1.0, timeZoneId = "UTC")
@@ -746,5 +778,80 @@ class SyncUpdaterLocationTest {
         // 5. ReleaseCheck.isCheckDue overflow safety
         assertTrue(ReleaseCheck.isCheckDue(lastCheckedMillis = Long.MIN_VALUE, nowMillis = 1_700_000_000_000L))
         assertTrue(ReleaseCheck.isCheckDue(lastCheckedMillis = Long.MAX_VALUE, nowMillis = 1_700_000_000_000L))
+    }
+
+    @Test
+    fun `v2_16_16 SkysplitSettingsPolicy sync sections, fixed-offset timezones, and mutation-time LWW stamping`() {
+        val base = AppSettings()
+        assertEquals(
+            emptySet<io.github.brunoalumn.skysplit.core.sync.SyncSection>(),
+            SkysplitSettingsPolicy.changedSyncSections(base, base),
+        )
+        // Local-only fields do not trigger sync
+        assertEquals(
+            emptySet<io.github.brunoalumn.skysplit.core.sync.SyncSection>(),
+            SkysplitSettingsPolicy.changedSyncSections(
+                base,
+                base.copy(
+                    themeMode = io.github.brunoalumn.skysplit.core.model.ThemeMode.DARK,
+                    autoCheckUpdates = false,
+                    homeAssistantApiEnabled = true,
+                    radarRangeRings = false,
+                ),
+            ),
+        )
+        // pressureUnit triggers UNITS
+        assertEquals(
+            setOf(io.github.brunoalumn.skysplit.core.sync.SyncSection.UNITS),
+            SkysplitSettingsPolicy.changedSyncSections(base, base.copy(pressureUnit = PressureUnit.INHG)),
+        )
+        // All 16 synced preference fields trigger PREFERENCES
+        val prefMutations: List<AppSettings> = listOf(
+            base.copy(outdoorPreset = io.github.brunoalumn.skysplit.core.model.OutdoorPreset.RUNNING),
+            base.copy(customOutdoorThresholds = io.github.brunoalumn.skysplit.core.model.CustomOutdoorThresholds(minTempC = 10.0)),
+            base.copy(radarWindOverlay = !base.radarWindOverlay),
+            base.copy(radarCityPins = !base.radarCityPins),
+            base.copy(radarPlaybackSpeed = 2),
+            base.copy(divergenceAlertsEnabled = !base.divergenceAlertsEnabled),
+            base.copy(divergenceStrictMode = !base.divergenceStrictMode),
+            base.copy(rainStartingAlertsEnabled = !base.rainStartingAlertsEnabled),
+            base.copy(severeWeatherAlertsEnabled = !base.severeWeatherAlertsEnabled),
+            base.copy(alertRainThresholdMm = 5.0),
+            base.copy(alertTempSpreadC = 7.5),
+            base.copy(quietHoursEnabled = !base.quietHoursEnabled),
+            base.copy(quietHoursStartHour = 23),
+            base.copy(quietHoursEndHour = 6),
+            base.copy(weightConsensusByAccuracy = !base.weightConsensusByAccuracy),
+            base.copy(showAirQuality = !base.showAirQuality),
+            base.copy(aqiScale = io.github.brunoalumn.skysplit.core.model.AqiScale.US),
+        )
+        for (mutated in prefMutations) {
+            assertEquals(
+                setOf(io.github.brunoalumn.skysplit.core.sync.SyncSection.PREFERENCES),
+                SkysplitSettingsPolicy.changedSyncSections(base, mutated),
+            )
+        }
+
+        // Fixed-offset timezones round-trip cleanly and reject invalid offsets
+        assertEquals("UTC+05:30", SyncCity.validateTimeZoneId("UTC+05:30"))
+        assertEquals("GMT+05:45", SyncCity.validateTimeZoneId("GMT+05:45"))
+        assertEquals("", SyncCity.validateTimeZoneId("GMT+99:99"))
+        assertEquals(19_800_000, io.github.brunoalumn.skysplit.core.engine.ForecastAligner.resolveTimeZone("UTC+05:30").rawOffset)
+        assertEquals(20_700_000, io.github.brunoalumn.skysplit.core.engine.ForecastAligner.resolveTimeZone("GMT+05:45").rawOffset)
+
+        // Mutation-time stamping: local edit at t1 loses LWW to remote edit at t2 > t1 even when synced at t3 > t2
+        val t1 = 1_750_000_100_000L
+        val t2 = 1_750_000_200_000L
+        val t3 = 1_750_000_300_000L
+        val localAtT1 = PersistedAppState(settings = base.copy(pressureUnit = PressureUnit.INHG))
+        val (_, stampedAtT1) = SyncBundleBridge.buildOutgoing(localAtT1, resolvedClock24h = true, nowMillis = t1)
+        val localAtT3 = localAtT1.copy(syncSections = stampedAtT1)
+        val (bundleAtT3, _) = SyncBundleBridge.buildOutgoing(localAtT3, resolvedClock24h = true, nowMillis = t3)
+        assertEquals(t1, bundleAtT3.units?.updatedAt)
+        val remoteAtT2 = SyncBundle(
+            units = SyncUnits(updatedAt = t2, temperature = "C", speed = "km/h", precipitation = "mm", pressure = "mmHg", clock24h = true),
+        )
+        val merged = SyncBundle.merge(bundleAtT3, remoteAtT2, acceptApiKeys = false)
+        assertEquals("mmHg", merged.bundle.units?.pressure)
     }
 }

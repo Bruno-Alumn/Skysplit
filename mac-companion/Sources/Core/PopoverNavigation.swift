@@ -67,12 +67,18 @@ enum PopoverShortcuts {
     /// - Parameters:
     ///   - isCommandDown: ⌘ is held, and nothing else.
     ///   - hasOtherModifiers: ⌥, ⌃ or ⇧ is held: these keys are left to the system.
+    ///   - hasFocusedControl: a button or interactive control currently holds keyboard focus (Space activates it).
+    ///   - hasFocusedPlot: a focusable chart/scrubber currently holds keyboard focus (Left/Right route to its `.onMoveCommand`).
+    ///   - plotHandlesSpace: true on macOS 14+ where `FrameScrubber` handles Space via `.onKeyPress(.space)`.
     /// - Returns: nil when the key means nothing here, and must be left to whatever has the focus.
     static func command(
         for key: ShortcutKey,
         tab: PopoverTab,
         isCommandDown: Bool = false,
-        hasOtherModifiers: Bool = false
+        hasOtherModifiers: Bool = false,
+        hasFocusedControl: Bool = false,
+        hasFocusedPlot: Bool = false,
+        plotHandlesSpace: Bool = true
     ) -> PopoverCommand? {
         if hasOtherModifiers { return nil }
         if isCommandDown {
@@ -97,11 +103,15 @@ enum PopoverShortcuts {
             if character == "]" { return .stepCity(1) }
             return PopoverTab.allCases.first { $0.key == character }.map(PopoverCommand.select)
         case .leftArrow:
+            if hasFocusedPlot { return nil }
             return tab == .accuracy ? nil : .step(-1)
         case .rightArrow:
+            if hasFocusedPlot { return nil }
             return tab == .accuracy ? nil : .step(1)
         case .space:
-            return tab == .radar ? .togglePlayback : nil
+            guard tab == .radar else { return nil }
+            if hasFocusedControl || (hasFocusedPlot && plotHandlesSpace) { return nil }
+            return .togglePlayback
         case .upArrow, .downArrow, .returnKey, .escape:
             return nil
         }

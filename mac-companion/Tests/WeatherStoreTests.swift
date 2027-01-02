@@ -267,6 +267,56 @@ struct WeatherStoreTests {
         expect(await aemetCache.isRateLimited(now: realClock.addingTimeInterval(30)), "fresh AEMET cooldown active after rollback")
         expect(!(await aemetCache.isRateLimited(now: realClock.addingTimeInterval(61))), "fresh AEMET cooldown expires cleanly")
 
+        // v2.16.16: requestableModelsCount excludes AEMET in Spain without a key, and launch AEMET key preserves 15m cache
+        let london = City(id: 2643743, name: "London", country: "United Kingdom", countryCode: "GB", latitude: 51.5072, longitude: -0.1276, timeZoneID: "Europe/London")
+        let keySuite = "skysplit.tests.v21616.\(UUID().uuidString)"
+        let keyDefaults = UserDefaults(suiteName: keySuite)!
+        let keyPrefs = Preferences(defaults: keyDefaults)
+        keyPrefs.cities = [madrid, london]
+        keyPrefs.selectedCityID = madrid.id
+        let keyCacheDir = folder.appendingPathComponent("aemet-key-cache")
+        let keyCache = ForecastCache(directory: keyCacheDir)
+        let fiveMinAgo = Date().addingTimeInterval(-5 * 60)
+        let samplePoint = ForecastPoint(time: TimeGrid.starting(at: Date(), hours: 1).start, temperature: 19, windSpeed: 3, precipitation: 0, cloudCover: 20)
+        await keyCache.store(
+            ModelForecast(modelID: WeatherModel.aemet.id, fetchedAt: fiveMinAgo, points: [samplePoint]),
+            for: ForecastCache.key(modelID: WeatherModel.aemet.id, latitude: madrid.latitude, longitude: madrid.longitude)
+        )
+        await keyCache.store(
+            ModelForecast(modelID: WeatherModel.ecmwf.id, fetchedAt: fiveMinAgo, points: [samplePoint]),
+            for: ForecastCache.key(modelID: WeatherModel.ecmwf.id, latitude: madrid.latitude, longitude: madrid.longitude)
+        )
+        FakeServer.status = 500
+        let keyStore = WeatherStore(
+            preferences: keyPrefs,
+            cache: keyCache,
+            accuracy: AccuracyStore(directory: nil),
+            radarTiles: nil,
+            location: nil,
+            notifications: nil,
+            protocolClasses: [FakeServer.self]
+        )
+        expect(keyStore.requestableModelsCount == 6, "Madrid without AEMET key queries 6 models")
+        keyStore.setAEMETAPIKey("launch-key-1")
+        expect(keyStore.requestableModelsCount == 7, "Madrid with AEMET key queries 7 models")
+        await waitUntil {
+            if case .loading = keyStore.status(of: .aemet) { return false }
+            return true
+        }
+        let keptCachedAEMET = await keyCache.forecast(
+            for: ForecastCache.key(modelID: WeatherModel.aemet.id, latitude: madrid.latitude, longitude: madrid.longitude)
+        )
+        expect(keptCachedAEMET != nil, "launch AEMET key delivery preserves fresh 5-minute disk cache")
+        keyStore.setAEMETAPIKey("replaced-key-2")
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let purgedAfterReplace = await keyCache.forecast(
+            for: ForecastCache.key(modelID: WeatherModel.aemet.id, latitude: madrid.latitude, longitude: madrid.longitude)
+        )
+        expect(purgedAfterReplace == nil, "replacing AEMET key purges old cached AEMET forecast")
+        keyStore.select(london)
+        expect(keyStore.requestableModelsCount == 6, "London queries 6 models even with an AEMET key set")
+        keyDefaults.removePersistentDomain(forName: keySuite)
+
         print(failures == 0 ? "\nAll WeatherStore tests passed." : "\n\(failures) WeatherStore checks failed.")
         try? FileManager.default.removeItem(at: folder)
         exit(failures == 0 ? 0 : 1)

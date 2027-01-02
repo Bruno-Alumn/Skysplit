@@ -183,7 +183,8 @@ private struct RainStrips: View {
             cornerRadius: Theme.controlRadius,
             inset: -3,
             isFocusedOverride: isFocused,
-            demoTarget: .rainStrips
+            demoTarget: .rainStrips,
+            tracksPlotFocus: true
         )
         .onMoveCommand { direction in
             switch direction {

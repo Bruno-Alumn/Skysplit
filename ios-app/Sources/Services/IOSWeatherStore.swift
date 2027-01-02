@@ -49,7 +49,10 @@ final class IOSWeatherStore: ObservableObject {
     @Published var temperatureUnit: TemperatureUnit {
         didSet {
             preferences.temperatureUnit = temperatureUnit
-            if !isBatchUpdating { refreshSevereAdvisories() }
+            if !isBatchUpdating {
+                refreshSevereAdvisories()
+                updateRadarCityPins()
+            }
         }
     }
     @Published var windUnit: WindUnit {
@@ -432,6 +435,11 @@ final class IOSWeatherStore: ObservableObject {
 
     var enabledModels: [WeatherModel] {
         applicableModels.filter { !disabledModelIDs.contains($0.id) }
+    }
+
+    /// Number of enabled models that will actually be queried for the active city (omits AEMET in Spain without a key).
+    var askingModelCount: Int {
+        enabledModels.filter { $0.source != .aemet || hasAEMETAPIKey }.count
     }
 
     var hasStaleData: Bool {
@@ -1041,6 +1049,17 @@ final class IOSWeatherStore: ObservableObject {
             }
         case .denied:
             locationState = .denied
+            followsLocation = false
+            preferences.followsLocation = false
+            preferences.locatedCity = nil
+            if city?.isCurrentLocation == true {
+                if let fallback = cities.first {
+                    select(fallback)
+                } else {
+                    cancelRefresh()
+                    city = nil
+                }
+            }
         case .failed:
             locationState = .failed
         }
@@ -1125,7 +1144,7 @@ final class IOSWeatherStore: ObservableObject {
             await accuracyLoading?.value
             guard !Task.isCancelled else { return }
             if self.forecasts.isEmpty {
-                await self.showCachedForecasts(for: targetCity, hasAEMETKey: !cleanAEMET.isEmpty)
+                await self.showCachedForecasts(for: targetCity, requestAEMETKey: cleanAEMET)
                 guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
             }
             var hasChanges = false
@@ -1185,17 +1204,23 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     /// Shows what is on disk while the network answers, which can take a minute on a bad connection.
-    private func showCachedForecasts(for targetCity: City, hasAEMETKey: Bool) async {
+    private func showCachedForecasts(for targetCity: City, requestAEMETKey: String) async {
+        let hasAEMETKey = !requestAEMETKey.isEmpty
         let models = applicableModels.filter { $0.source != .aemet || hasAEMETKey }
         let now = Date()
         let cached = await cache.cachedForecasts(for: targetCity, models: models, maxAge: RefreshRules.usableFor, now: now)
         guard !Task.isCancelled, city?.id == targetCity.id, !cached.isEmpty else { return }
-        for forecast in cached {
+        let currentAEMETKey = aemetAPIKey?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let keyChanged = requestAEMETKey != currentAEMETKey
+        var applied = false
+        for forecast in cached where !(keyChanged && forecast.modelID == WeatherModel.aemet.id) {
             forecasts[forecast.modelID] = forecast
-            let isStale = now.timeIntervalSince(forecast.fetchedAt) >= ForecastCache.freshFor
+            let age = now.timeIntervalSince(forecast.fetchedAt)
+            let isStale = age < 0 || age >= ForecastCache.freshFor
             statuses[forecast.modelID] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
+            applied = true
         }
-        rebuild()
+        if applied { rebuild() }
     }
 
     private func cancelRefresh() {
@@ -1407,11 +1432,12 @@ final class IOSWeatherStore: ObservableObject {
         cityGlancesTask = Task { [weak self] in
             guard let self else { return }
             let now = Date()
-            var updated = self.cityGlances
+            var loadedGlances: [Int: CityGlance] = [:]
             for savedCity in saved {
                 guard !Task.isCancelled else { return }
+                let inSpain = AEMET.isInSpain(city: savedCity)
                 var loaded: [ModelForecast] = []
-                for model in WeatherModel.catalog where !disabled.contains(model.id) {
+                for model in WeatherModel.catalog where !disabled.contains(model.id) && (model.source != .aemet || inSpain) {
                     let key = ForecastCache.key(modelID: model.id, latitude: savedCity.latitude, longitude: savedCity.longitude)
                     if let cached = await self.cache.forecast(for: key, maxAge: ForecastCache.offlineReadableFor) {
                         loaded.append(cached)
@@ -1422,11 +1448,18 @@ final class IOSWeatherStore: ObservableObject {
                     forecasts: loaded,
                     now: now
                 ) {
-                    updated[savedCity.id] = glance
+                    loadedGlances[savedCity.id] = glance
                 }
             }
             guard !Task.isCancelled else { return }
-            self.cityGlances = updated
+            var merged = self.cityGlances
+            for (cityID, glance) in loadedGlances {
+                if let existing = merged[cityID], existing.fetchedAt > glance.fetchedAt {
+                    continue
+                }
+                merged[cityID] = glance
+            }
+            self.cityGlances = merged
             self.updateRadarCityPins()
         }
     }
@@ -1462,13 +1495,15 @@ final class IOSWeatherStore: ObservableObject {
         }
         if let key = normalized {
             if comparison != nil {
-                refreshAEMETOnly(for: city, apiKey: key, purgesCache: isReplaced)
-            } else {
+                refreshAEMETOnly(for: city, apiKey: key, force: isReplaced, purgesCache: isReplaced)
+            } else if isReplaced {
                 Task { [weak self] in
-                    if isReplaced { await self?.forecastService.purgeAEMETCache() }
+                    await self?.forecastService.purgeAEMETCache()
                     guard let self, self.aemetAPIKey == key else { return }
                     self.refresh(force: true)
                 }
+            } else {
+                refresh(force: false)
             }
         } else {
             aemetTask?.cancel()
@@ -1480,14 +1515,14 @@ final class IOSWeatherStore: ObservableObject {
         }
     }
 
-    private func refreshAEMETOnly(for targetCity: City, apiKey: String, purgesCache: Bool) {
+    private func refreshAEMETOnly(for targetCity: City, apiKey: String, force: Bool, purgesCache: Bool) {
         aemetTask?.cancel()
         statuses[WeatherModel.aemet.id] = .loading
         aemetTask = Task { [weak self] in
             guard let self else { return }
             if purgesCache { await self.forecastService.purgeAEMETCache() }
             guard !Task.isCancelled else { return }
-            guard let outcome = await self.forecastService.fetchAEMET(for: targetCity, apiKey: apiKey, force: true) else {
+            guard let outcome = await self.forecastService.fetchAEMET(for: targetCity, apiKey: apiKey, force: force) else {
                 return
             }
             guard !Task.isCancelled, self.city?.id == targetCity.id, self.aemetAPIKey == apiKey else { return }
@@ -1498,17 +1533,22 @@ final class IOSWeatherStore: ObservableObject {
     }
 
     func applySyncedSettings(_ settings: SyncLocalSettings) {
+        var citiesChanged = false
+        var replacementCity: City?
         isBatchUpdating = true
-        defer {
-            isBatchUpdating = false
-            rebuild()
-        }
         let newCities = Array(City.deduplicatedSavedCities(settings.cities).prefix(SyncBundle.maxCities))
-        if newCities != cities {
+        if !newCities.isEmpty, newCities != cities {
             cities = newCities
             preferences.cities = newCities
-            if city == nil, let first = newCities.first {
-                select(first)
+            citiesChanged = true
+            let validIDs = Set(newCities.map(\.id))
+            cityGlances = cityGlances.filter { validIDs.contains($0.key) || $0.key == city?.id }
+            if let current = city {
+                if !current.isCurrentLocation && !newCities.contains(where: { $0.matchesSavedCity(current) }) {
+                    replacementCity = newCities.first
+                }
+            } else {
+                replacementCity = newCities.first
             }
         }
         let cleanDisabled = WeatherModel.sanitizedDisabledModelIDs(settings.disabledModelIDs)
@@ -1532,6 +1572,15 @@ final class IOSWeatherStore: ObservableObject {
             customOutdoorThresholds = custom
         }
         if let pins = settings.radarCityPins, pins != radarCityPins { radarCityPins = pins }
+        isBatchUpdating = false
+        if let replacementCity {
+            select(replacementCity)
+        } else {
+            rebuild()
+        }
+        if citiesChanged {
+            refreshCityGlances()
+        }
     }
 
     // MARK: - Unified Accuracy Mesh & Home Assistant Snapshot

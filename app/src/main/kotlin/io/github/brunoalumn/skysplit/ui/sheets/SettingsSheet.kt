@@ -2,10 +2,12 @@ package io.github.brunoalumn.skysplit.ui.sheets
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PersistableBundle
 import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +43,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -145,6 +148,10 @@ fun SettingsSheet(
     var notificationPermissionDenied by rememberSaveable { mutableStateOf(false) }
     var showPassphrase by remember { mutableStateOf(false) }
     var showPassphraseSection by rememberSaveable { mutableStateOf(false) }
+    // Not saveable: a secret doesn't belong in the saved state of the activity.
+    var passphraseDraft by remember { mutableStateOf(syncState.passphrase) }
+    var passphraseBaseline by remember { mutableStateOf(syncState.passphrase) }
+    var passphraseFeedback by remember { mutableStateOf<String?>(null) }
     var copiedNotice by remember { mutableStateOf(false) }
     var copiedAddressNotice by remember { mutableStateOf(false) }
     var copiedHaUrlNotice by remember { mutableStateOf(false) }
@@ -171,6 +178,28 @@ fun SettingsSheet(
         if (copiedNotice) {
             delay(2500L)
             copiedNotice = false
+        }
+    }
+
+    LaunchedEffect(syncState.passphrase) {
+        if (passphraseDraft == passphraseBaseline) {
+            passphraseDraft = syncState.passphrase
+        }
+        passphraseBaseline = syncState.passphrase
+    }
+
+    // Closing the sheet keeps what was typed, also without Save.
+    val currentActions by rememberUpdatedState(actions)
+    DisposableEffect(Unit) {
+        onDispose {
+            passphraseToKeep(passphraseDraft, passphraseBaseline)?.let { currentActions.setSyncPassphrase(it) }
+        }
+    }
+
+    LaunchedEffect(passphraseFeedback) {
+        if (passphraseFeedback != null) {
+            delay(2500L)
+            passphraseFeedback = null
         }
     }
 
@@ -999,15 +1028,33 @@ fun SettingsSheet(
                         }
 
                         if (showPassphraseSection) {
+                            val trimmedPassphraseDraft = passphraseDraft.trim()
+                            val hasPendingPassphraseEdit = trimmedPassphraseDraft != syncState.passphrase
+                            val commitPassphraseDraft = {
+                                if (hasPendingPassphraseEdit) {
+                                    copiedNotice = false
+                                    actions.setSyncPassphrase(trimmedPassphraseDraft)
+                                    passphraseDraft = trimmedPassphraseDraft
+                                    passphraseBaseline = trimmedPassphraseDraft
+                                    passphraseFeedback = if (trimmedPassphraseDraft.isEmpty()) {
+                                        "Passphrase cleared"
+                                    } else {
+                                        "Passphrase saved"
+                                    }
+                                }
+                            }
                             MinimalTextField(
-                                value = syncState.passphrase,
+                                value = passphraseDraft,
                                 onValueChange = {
                                     copiedNotice = false
-                                    actions.setSyncPassphrase(it)
+                                    passphraseFeedback = null
+                                    passphraseDraft = it
                                 },
                                 placeholder = "Leave blank on Tailscale",
                                 isSecret = true,
                                 revealSecret = showPassphrase,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                onKeyboardAction = { commitPassphraseDraft() },
                                 trailing = {
                                     Box(
                                         modifier = Modifier
@@ -1032,36 +1079,64 @@ fun SettingsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
+                                if (hasPendingPassphraseEdit) {
+                                    MinimalOutlineButton(
+                                        label = "Save",
+                                        onClick = commitPassphraseDraft,
+                                    )
+                                }
                                 MinimalOutlineButton(
                                     label = "Generate",
                                     onClick = {
                                         copiedNotice = false
+                                        passphraseFeedback = null
+                                        // Reset baseline so LaunchedEffect adopts the newly generated passphrase.
+                                        passphraseDraft = passphraseBaseline
                                         actions.generateSyncPassphrase()
                                     },
                                 )
                                 MinimalOutlineButton(
                                     label = if (copiedNotice) "Copied" else "Copy",
-                                    enabled = syncState.passphrase.isNotEmpty(),
+                                    enabled = trimmedPassphraseDraft.isNotEmpty() || syncState.passphrase.isNotEmpty(),
                                     onClick = {
+                                        val secretToCopy = if (hasPendingPassphraseEdit && trimmedPassphraseDraft.isNotEmpty()) {
+                                            commitPassphraseDraft()
+                                            trimmedPassphraseDraft
+                                        } else {
+                                            syncState.passphrase
+                                        }
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        if (clipboard != null) {
+                                        if (clipboard != null && secretToCopy.isNotEmpty()) {
                                             clipboard.setPrimaryClip(
-                                                ClipData.newPlainText("Skysplit Sync Passphrase", syncState.passphrase),
+                                                SyncClipboardHelper.createSensitiveClip(
+                                                    label = "Skysplit Sync Passphrase",
+                                                    secret = secretToCopy,
+                                                ),
                                             )
                                             copiedNotice = true
                                         }
                                     },
                                 )
-                                if (syncState.passphrase.isNotEmpty()) {
+                                if (syncState.passphrase.isNotEmpty() || passphraseDraft.isNotEmpty()) {
                                     MinimalOutlineButton(
                                         label = "Clear",
                                         onClick = {
                                             copiedNotice = false
                                             showPassphrase = false
+                                            passphraseDraft = ""
+                                            passphraseBaseline = ""
                                             actions.setSyncPassphrase("")
+                                            passphraseFeedback = "Passphrase cleared"
                                         },
                                     )
                                 }
+                            }
+                            if (passphraseFeedback != null) {
+                                Text(
+                                    text = passphraseFeedback.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.positive,
+                                )
                             }
                         }
                     }
@@ -2293,4 +2368,24 @@ private fun SyncPeerRow(
             }
         }
     }
+}
+
+/** What was typed but not saved yet, or null. */
+internal fun passphraseToKeep(draft: String, saved: String): String? = draft.trim().takeIf { it != saved }
+
+/** Builds clipboard entries flagged with `EXTRA_IS_SENSITIVE` so secrets never leak in Android 13+ clipboard previews or keyboard history. */
+internal object SyncClipboardHelper {
+    const val EXTRA_IS_SENSITIVE_KEY: String = "android.content.extra.IS_SENSITIVE"
+
+    fun createSensitiveClip(label: String, secret: String): ClipData =
+        ClipData.newPlainText(label, secret).apply {
+            description.extras = PersistableBundle().apply {
+                val key = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    ClipDescription.EXTRA_IS_SENSITIVE
+                } else {
+                    EXTRA_IS_SENSITIVE_KEY
+                }
+                putBoolean(key, true)
+            }
+        }
 }

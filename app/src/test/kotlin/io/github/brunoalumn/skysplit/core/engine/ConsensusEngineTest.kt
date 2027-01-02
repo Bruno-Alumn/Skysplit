@@ -1322,4 +1322,52 @@ class ConsensusEngineTest {
         )
         assertNotNull(futureModel, "future rainy hour[0] 30m ahead must emit model nowcast")
     }
+
+    @Test
+    fun `detectDivergenceAlert formats requested units and 12h clock and skips already-ended hours`() {
+        val base = summerMorningUtc // 2026-06-21 10:00 UTC (daytime in Lisbon)
+        val fEcmwf = makeForecast(WeatherModel.ECMWF, 4, startMillis = base) { h ->
+            ForecastPoint(
+                epochMillis = base + h * hourMs,
+                temperatureC = if (h == 0) 30.0 else 20.0,
+                precipitationMm = 0.0,
+                windGustsMs = 4.0,
+            )
+        }
+        val fGfs = makeForecast(WeatherModel.GFS, 4, startMillis = base) { h ->
+            ForecastPoint(
+                epochMillis = base + h * hourMs,
+                temperatureC = if (h == 0) 20.0 else 20.0,
+                precipitationMm = 0.0,
+                windGustsMs = 4.0,
+            )
+        }
+        val comp = ConsensusEngine.compute(
+            city = lisbon,
+            modelForecasts = mapOf(WeatherModel.ECMWF to fEcmwf, WeatherModel.GFS to fGfs),
+            enabledModels = setOf(WeatherModel.ECMWF, WeatherModel.GFS),
+            nowMillis = base,
+        )
+        // Imperial + 12h clock at base -> formats °F and AM/PM
+        val imperialMsg = ConsensusEngine.detectDivergenceAlert(
+            comparison = comp,
+            tempUnit = io.github.brunoalumn.skysplit.core.model.TempUnit.FAHRENHEIT,
+            windUnit = io.github.brunoalumn.skysplit.core.model.WindUnit.MPH,
+            precipUnit = io.github.brunoalumn.skysplit.core.model.PrecipUnit.INCHES,
+            clockFormat = io.github.brunoalumn.skysplit.core.model.ClockFormat.H12,
+            nowMillis = base,
+            locale = java.util.Locale.US,
+        )
+        assertNotNull(imperialMsg)
+        assertTrue(imperialMsg!!.contains("86°"), "Expected Fahrenheit 86° in: $imperialMsg")
+        assertTrue(imperialMsg.contains("68°"), "Expected Fahrenheit 68° in: $imperialMsg")
+        assertTrue(imperialMsg.contains("AM") || imperialMsg.contains("PM"), "Expected 12h clock in: $imperialMsg")
+
+        // Advancing nowMillis past hour 0's end skips the ended splitting hour -> returns null
+        val afterEnded = ConsensusEngine.detectDivergenceAlert(
+            comparison = comp,
+            nowMillis = base + hourMs,
+        )
+        assertNull(afterEnded, "Already-ended splitting hour must be skipped when nowMillis is provided")
+    }
 }

@@ -13,6 +13,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
     private let notifications: NotificationService?
     private let syncWindow: SyncWindowController
     private let appearance = AppearanceMonitor()
+    private let focusTracker = PopoverFocusTracker()
     private var keyMonitor: Any?
     private struct MenuBarSignature: Equatable {
         let title: String
@@ -79,7 +80,8 @@ final class StatusController: NSObject, NSPopoverDelegate {
                 updates: updates,
                 loginItem: loginItem,
                 appearance: appearance,
-                sync: sync
+                sync: sync,
+                focusTracker: focusTracker
             ) { [weak self] in
                 self?.showSync()
             }
@@ -243,6 +245,7 @@ final class StatusController: NSObject, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         stopKeyMonitor()
+        focusTracker.reset()
         store.isPopoverOpen = false
         store.scrubber.reset()
     }
@@ -316,11 +319,20 @@ final class StatusController: NSObject, NSPopoverDelegate {
             }
             return false
         }
+        let plotHandlesSpace: Bool
+        if #available(macOS 14.0, *) {
+            plotHandlesSpace = true
+        } else {
+            plotHandlesSpace = false
+        }
         guard let command = PopoverShortcuts.command(
             for: key,
             tab: store.tab,
             isCommandDown: isCommandDown,
-            hasOtherModifiers: hasOtherModifiers
+            hasOtherModifiers: hasOtherModifiers,
+            hasFocusedControl: focusTracker.hasFocusedControl,
+            hasFocusedPlot: focusTracker.hasFocusedPlot,
+            plotHandlesSpace: plotHandlesSpace
         ) else { return false }
         store.perform(command)
         return true

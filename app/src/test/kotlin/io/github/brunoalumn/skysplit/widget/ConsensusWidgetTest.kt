@@ -1440,4 +1440,25 @@ class ConsensusWidgetTest {
             ),
         )
     }
+
+    @Test
+    fun `SkysplitSettingsPolicy widget refresh covers all 6 widget-visible settings and the sparkline header fits its height budget`() {
+        val base = AppSettings()
+        assertTrue(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(tempUnit = TempUnit.FAHRENHEIT)))
+        assertTrue(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(themeMode = io.github.brunoalumn.skysplit.core.model.ThemeMode.DARK)))
+        assertTrue(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(enabledModels = setOf(WeatherModel.ECMWF))))
+        assertTrue(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(clockFormat = ClockFormat.H12)))
+        assertTrue(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(precipUnit = io.github.brunoalumn.skysplit.core.model.PrecipUnit.INCHES)))
+        assertTrue(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(weightConsensusByAccuracy = !base.weightConsensusByAccuracy)))
+        assertFalse(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(windUnit = io.github.brunoalumn.skysplit.core.model.WindUnit.MPH)))
+        assertFalse(io.github.brunoalumn.skysplit.data.SkysplitSettingsPolicy.shouldRefreshWidgets(base, base.copy(pressureUnit = io.github.brunoalumn.skysplit.core.model.PressureUnit.INHG)))
+
+        // The layout spec counts 18dp for the header row. A taller switch would take that from the chart.
+        val xmlFile = java.io.File("src/main/res/layout/widget_sparkline.xml").takeIf { it.exists() }
+            ?: java.io.File("app/src/main/res/layout/widget_sparkline.xml")
+        assertTrue(xmlFile.exists(), "widget_sparkline.xml must exist")
+        val horizonBlock = xmlFile.readText().substringAfter("widget_sparkline_horizon").substringBefore("/>")
+        val minH = Regex("""android:minHeight="(\d+)dp"""").find(horizonBlock)!!.groupValues[1].toInt()
+        assertTrue(minH <= 18, "The 12 h / 48 h switch is ${minH}dp high, but the chart leaves it 18dp")
+    }
 }

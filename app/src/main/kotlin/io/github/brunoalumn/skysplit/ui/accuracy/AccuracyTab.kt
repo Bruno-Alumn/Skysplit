@@ -122,7 +122,6 @@ import io.github.brunoalumn.skysplit.ui.theme.sheetSurface
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
@@ -1650,7 +1649,7 @@ private fun cachedAccuracyDateFormat(pattern: String, timeZoneId: String): Simpl
     return map.getOrPut(key) {
         if (map.size >= 16) map.clear()
         SimpleDateFormat(pattern, locale).apply {
-            timeZone = TimeZone.getTimeZone(tz)
+            timeZone = ForecastAligner.resolveTimeZone(tz)
         }
     }
 }
@@ -1661,7 +1660,7 @@ private fun formatAccuracyDate(pattern: String, timeZoneId: String, epochMillis:
     return cachedAccuracyDateFormat(pattern, timeZoneId).format(date)
 }
 
-private fun formatShortTime(epochMillis: Long, timeZoneId: String, use24Hour: Boolean): String {
+internal fun formatShortTime(epochMillis: Long, timeZoneId: String, use24Hour: Boolean): String {
     val pattern = if (use24Hour) "HH:mm" else "h:mm a"
     return formatAccuracyDate(pattern, timeZoneId, epochMillis)
 }

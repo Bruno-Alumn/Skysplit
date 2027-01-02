@@ -453,6 +453,49 @@ struct Card: ViewModifier {
     }
 }
 
+/// Tracks active keyboard focus inside the popover without triggering SwiftUI view invalidations,
+/// allowing `StatusController`'s key monitor to yield Space to focused buttons and Left/Right to focused plots.
+@MainActor
+final class PopoverFocusTracker {
+    private var controlIDs: Set<UUID> = []
+    private var plotIDs: Set<UUID> = []
+
+    var hasFocusedControl: Bool { !controlIDs.isEmpty }
+    var hasFocusedPlot: Bool { !plotIDs.isEmpty }
+
+    func setControlFocused(_ id: UUID, _ focused: Bool) {
+        if focused {
+            controlIDs.insert(id)
+        } else {
+            controlIDs.remove(id)
+        }
+    }
+
+    func setPlotFocused(_ id: UUID, _ focused: Bool) {
+        if focused {
+            plotIDs.insert(id)
+        } else {
+            plotIDs.remove(id)
+        }
+    }
+
+    func reset() {
+        controlIDs.removeAll()
+        plotIDs.removeAll()
+    }
+}
+
+private struct PopoverFocusTrackerKey: EnvironmentKey {
+    static let defaultValue: PopoverFocusTracker? = nil
+}
+
+extension EnvironmentValues {
+    var popoverFocusTracker: PopoverFocusTracker? {
+        get { self[PopoverFocusTrackerKey.self] }
+        set { self[PopoverFocusTrackerKey.self] = newValue }
+    }
+}
+
 /// Crisp, understated instrument keyboard focus ring for `.buttonStyle(.plain)` and borderless controls.
 /// Zero visual noise when unfocused; renders a `1.5pt` (`2.0pt` in Increase Contrast) accent outline when
 /// focused via macOS Full Keyboard Access or targeted by `--focus-demo`.
@@ -462,21 +505,35 @@ struct KeyboardFocusRing: ViewModifier {
     var inset: CGFloat = 0
     var isFocusedOverride: Bool? = nil
     var demoTarget: FocusDemoTarget? = nil
+    var tracksPlotFocus: Bool = false
 
     @FocusState private var isFocused: Bool
+    @State private var focusToken = UUID()
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.displayAccessibility) private var displayAccessibility
     @Environment(\.focusDemoTargets) private var focusDemoTargets
+    @Environment(\.popoverFocusTracker) private var focusTracker
 
     private var effectiveContrast: ColorSchemeContrast {
         displayAccessibility?.resolvedContrast(contrast) ?? contrast
     }
 
+    private var liveFocused: Bool {
+        isFocusedOverride ?? isFocused
+    }
+
     private var showsRing: Bool {
-        let liveFocused = isFocusedOverride ?? isFocused
         let demoFocused = demoTarget.map { focusDemoTargets.contains($0) } ?? false
         return liveFocused || demoFocused
+    }
+
+    private func reportFocus(_ focused: Bool) {
+        if tracksPlotFocus {
+            focusTracker?.setPlotFocused(focusToken, focused)
+        } else {
+            focusTracker?.setControlFocused(focusToken, focused)
+        }
     }
 
     func body(content: Content) -> some View {
@@ -488,6 +545,15 @@ struct KeyboardFocusRing: ViewModifier {
 
         attachedFocus(to: content)
             .suppressSystemFocusEffect()
+            .onAppear {
+                if liveFocused { reportFocus(true) }
+            }
+            .onValueChange(of: liveFocused) { focused in
+                reportFocus(focused)
+            }
+            .onDisappear {
+                reportFocus(false)
+            }
             .overlay {
                 if showsRing {
                     focusOutline(lineWidth: lineWidth, color: ringColor)
@@ -543,14 +609,16 @@ extension View {
         isCapsule: Bool = false,
         inset: CGFloat = 0,
         isFocusedOverride: Bool? = nil,
-        demoTarget: FocusDemoTarget? = nil
+        demoTarget: FocusDemoTarget? = nil,
+        tracksPlotFocus: Bool = false
     ) -> some View {
         modifier(KeyboardFocusRing(
             cornerRadius: cornerRadius,
             isCapsule: isCapsule,
             inset: inset,
             isFocusedOverride: isFocusedOverride,
-            demoTarget: demoTarget
+            demoTarget: demoTarget,
+            tracksPlotFocus: tracksPlotFocus
         ))
     }
 

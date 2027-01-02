@@ -6,7 +6,7 @@ import asyncio
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
 import logging
@@ -539,9 +539,9 @@ def _normalize_agreement(raw: Any, temp_spread: float | None = None) -> str | No
             return low
     if temp_spread is None:
         return None
-    if temp_spread <= 1.5:
+    if temp_spread <= 3.0:
         return AGREEMENT_HIGH
-    if temp_spread <= 3.5:
+    if temp_spread <= 6.0:
         return AGREEMENT_MEDIUM
     return AGREEMENT_LOW
 
@@ -909,6 +909,42 @@ def _extract_open_meteo_hourly(
             return arr[idx]
         return None
 
+    # Open-Meteo reports hourly precipitation and precipitation_probability over the PRECEDING
+    # hour (t - 1h, t], whereas MET Norway `next_1_hours`, Android, and macOS anchor on [t, t + 1h).
+    # Pre-index by UTC hour so hour `t` reads precipitation/probability from `t + 3600`.
+    precip_by_epoch: dict[int, float | None] = {}
+    prob_by_epoch: dict[int, float | None] = {}
+    ordered_epochs: list[int] = []
+    for idx, raw_t in enumerate(times):
+        t_int = _safe_int(raw_t)
+        if t_int is None:
+            continue
+        hour_epoch = (t_int // 3600) * 3600
+        ordered_epochs.append(hour_epoch)
+        precip_by_epoch[hour_epoch] = _safe_float(_at("precipitation", idx))
+        prob_by_epoch[hour_epoch] = _safe_float(_at("precipitation_probability", idx))
+
+    # Detect ECMWF 3-hour pre-spread blocks (equal non-zero values across a 3h block) so light
+    # rain like 0.08 mm/h (0.24 mm / 3h >= 0.2 mm) is not misclassified as dry.
+    ecmwf_3h_epochs: set[int] = set()
+    if model_id == "ecmwf_ifs025":
+        shifted_precip = {ep: precip_by_epoch.get(ep + 3600) for ep in ordered_epochs}
+        for ep in sorted(shifted_precip.keys()):
+            if (ep // 3600) % 3 != 0:
+                continue
+            p0 = shifted_precip.get(ep)
+            p1 = shifted_precip.get(ep + 3600)
+            p2 = shifted_precip.get(ep + 7200)
+            if (
+                p0 is not None
+                and p1 is not None
+                and p2 is not None
+                and p0 > 0.0
+                and abs(p0 - p1) <= 1e-6
+                and abs(p1 - p2) <= 1e-6
+            ):
+                ecmwf_3h_epochs.update((ep, ep + 3600, ep + 7200))
+
     samples: dict[int, dict[str, Any]] = {}
     for idx, raw_t in enumerate(times):
         t_int = _safe_int(raw_t)
@@ -921,8 +957,9 @@ def _extract_open_meteo_hourly(
         samples[hour_epoch] = {
             "temperature_c": _safe_float(_at("temperature_2m", idx)),
             "apparent_temperature_c": _safe_float(_at("apparent_temperature", idx)),
-            "precipitation_mm": _safe_float(_at("precipitation", idx)),
-            "precipitation_probability_pct": _safe_float(_at("precipitation_probability", idx)),
+            "precipitation_mm": precip_by_epoch.get(hour_epoch + 3600),
+            "precipitation_probability_pct": prob_by_epoch.get(hour_epoch + 3600),
+            "precip_step_hours": 3 if hour_epoch in ecmwf_3h_epochs else 1,
             "cloud_cover_pct": _safe_float(_at("cloud_cover", idx)),
             "humidity_pct": _safe_float(_at("relative_humidity_2m", idx)),
             "wind_speed_ms": _safe_float(_at("wind_speed_10m", idx)),
@@ -969,11 +1006,28 @@ def _sanitize_pressure(value: Any) -> float | None:
     return v if v is not None and 800.0 <= v <= 1100.0 else None
 
 
+def _lerp_optional(a: float | None, b: float | None, frac: float) -> float | None:
+    if a is None:
+        return None
+    if b is None or frac <= 0.0:
+        return a
+    return a + (b - a) * frac
+
+
+def _lerp_angle_deg(a: float | None, b: float | None, frac: float) -> float | None:
+    if a is None:
+        return None
+    if b is None or frac <= 0.0:
+        return a % 360.0
+    delta = ((b - a + 540.0) % 360.0) - 180.0
+    return (a + delta * frac) % 360.0
+
+
 def _extract_met_norway_hourly(payload: dict[str, Any]) -> dict[str, Any]:
     """Extract aligned epoch -> sample map from MET Norway Locationforecast 2.0 JSON."""
     props = payload.get("properties") if isinstance(payload.get("properties"), dict) else {}
     series = props.get("timeseries") if isinstance(props.get("timeseries"), list) else []
-    samples: dict[int, dict[str, Any]] = {}
+    parsed_entries: list[tuple[int, dict[str, Any], float | None, bool]] = []
     for entry in series:
         if not isinstance(entry, dict):
             continue
@@ -996,10 +1050,9 @@ def _extract_met_norway_hourly(payload: dict[str, Any]) -> dict[str, Any]:
         next_12h = data.get("next_12_hours") if isinstance(data.get("next_12_hours"), dict) else {}
         n1_details = next_1h.get("details") if isinstance(next_1h.get("details"), dict) else {}
         n6_details = next_6h.get("details") if isinstance(next_6h.get("details"), dict) else {}
-        precip = _safe_float(n1_details.get("precipitation_amount"))
-        if precip is None:
-            p6 = _safe_float(n6_details.get("precipitation_amount"))
-            precip = round(p6 / 6.0, 2) if p6 is not None else None
+        precip_1h = _safe_float(n1_details.get("precipitation_amount"))
+        precip_6h = _safe_float(n6_details.get("precipitation_amount"))
+        has_n1 = bool(next_1h) and precip_1h is not None
         precip_prob = _safe_float(n1_details.get("probability_of_precipitation"))
         if precip_prob is None:
             precip_prob = _safe_float(n6_details.get("probability_of_precipitation"))
@@ -1010,11 +1063,12 @@ def _extract_met_norway_hourly(payload: dict[str, Any]) -> dict[str, Any]:
             or (_safe_str(next_12h["summary"].get("symbol_code")) if isinstance(next_12h.get("summary"), dict) else None)
         )
 
-        samples[hour_epoch] = {
+        base_sample = {
             "temperature_c": _safe_float(instant.get("air_temperature")),
             "apparent_temperature_c": None,
-            "precipitation_mm": precip,
+            "precipitation_mm": precip_1h,
             "precipitation_probability_pct": precip_prob,
+            "precip_step_hours": 1,
             "cloud_cover_pct": _safe_float(instant.get("cloud_area_fraction")),
             "humidity_pct": _safe_float(instant.get("relative_humidity")),
             "wind_speed_ms": _safe_float(instant.get("wind_speed")),
@@ -1024,6 +1078,76 @@ def _extract_met_norway_hourly(payload: dict[str, Any]) -> dict[str, Any]:
             "uv_index": _safe_float(instant.get("ultraviolet_index_clear_sky")),
             "wmo_code": metno_symbol_to_wmo(symbol_code),
         }
+        parsed_entries.append((hour_epoch, base_sample, precip_6h, has_n1))
+
+    parsed_entries.sort(key=lambda item: item[0])
+
+    samples: dict[int, dict[str, Any]] = {}
+    for idx, (hour_epoch, base_sample, precip_6h, has_n1) in enumerate(parsed_entries):
+        next_entry = parsed_entries[idx + 1] if idx + 1 < len(parsed_entries) else None
+        gap_hours = (next_entry[0] - hour_epoch) // 3600 if next_entry is not None else 6
+        if not has_n1 and precip_6h is not None and 2 <= gap_hours <= 6:
+            step = gap_hours
+            # The amount is for six hours, also when the next entry comes sooner.
+            hourly_precip = precip_6h / 6.0
+            next_sample = next_entry[1] if next_entry is not None else None
+            for k in range(step):
+                ep = hour_epoch + k * 3600
+                if ep in samples and k > 0:
+                    continue
+                frac = k / float(step) if next_sample is not None else 0.0
+                samples[ep] = {
+                    "temperature_c": _lerp_optional(
+                        base_sample["temperature_c"],
+                        next_sample["temperature_c"] if next_sample else None,
+                        frac,
+                    ),
+                    "apparent_temperature_c": None,
+                    "precipitation_mm": hourly_precip,
+                    "precipitation_probability_pct": base_sample["precipitation_probability_pct"],
+                    "precip_step_hours": 6,
+                    "cloud_cover_pct": _lerp_optional(
+                        base_sample["cloud_cover_pct"],
+                        next_sample["cloud_cover_pct"] if next_sample else None,
+                        frac,
+                    ),
+                    "humidity_pct": _lerp_optional(
+                        base_sample["humidity_pct"],
+                        next_sample["humidity_pct"] if next_sample else None,
+                        frac,
+                    ),
+                    "wind_speed_ms": _lerp_optional(
+                        base_sample["wind_speed_ms"],
+                        next_sample["wind_speed_ms"] if next_sample else None,
+                        frac,
+                    ),
+                    "wind_direction_deg": _lerp_angle_deg(
+                        base_sample["wind_direction_deg"],
+                        next_sample["wind_direction_deg"] if next_sample else None,
+                        frac,
+                    ),
+                    "wind_gust_ms": _lerp_optional(
+                        base_sample["wind_gust_ms"],
+                        next_sample["wind_gust_ms"] if next_sample else None,
+                        frac,
+                    ),
+                    "pressure_hpa": _lerp_optional(
+                        base_sample["pressure_hpa"],
+                        next_sample["pressure_hpa"] if next_sample else None,
+                        frac,
+                    ),
+                    "uv_index": _lerp_optional(
+                        base_sample["uv_index"],
+                        next_sample["uv_index"] if next_sample else None,
+                        frac,
+                    ),
+                    "wmo_code": base_sample["wmo_code"],
+                }
+        else:
+            if not has_n1 and precip_6h is not None:
+                base_sample["precipitation_mm"] = precip_6h / 6.0
+                base_sample["precip_step_hours"] = 6
+            samples[hour_epoch] = base_sample
 
     return {
         "id": MET_NORWAY_MODEL[0],
@@ -1078,11 +1202,69 @@ def _extract_air_quality(payload: dict[str, Any] | None, target_epoch: int) -> A
     )
 
 
-def _is_daylight_estimate(epoch: int, longitude: float) -> bool:
-    """Rough solar local-hour daylight estimate (06:00-19:59 solar time)."""
-    dt = datetime.fromtimestamp(epoch, tz=timezone.utc)
-    solar_hour = (dt.hour + dt.minute / 60.0 + longitude / 15.0) % 24.0
-    return 6.0 <= solar_hour < 20.0
+_SOLAR_DAYLIGHT_HORIZON_DEG = -0.833
+_WET_THRESHOLD_MM = 0.2
+
+
+def _solar_elevation_deg(epoch: float, latitude: float, longitude: float) -> float:
+    """Solar elevation angle in degrees (NOAA/USNO formula matching Swift/Kotlin Solar engine)."""
+    if not (math.isfinite(epoch) and math.isfinite(latitude) and math.isfinite(longitude)):
+        return 0.0
+    clamped_lat = min(max(latitude, -90.0), 90.0)
+    rad = math.pi / 180.0
+    days = epoch / 86400.0 - 10957.5
+    mean_lon = (280.460 + 0.9856474 * days) % 360.0
+    mean_anom = ((357.528 + 0.9856003 * days) % 360.0) * rad
+    eclip_lon = (mean_lon + 1.915 * math.sin(mean_anom) + 0.020 * math.sin(2.0 * mean_anom)) * rad
+    obliquity = (23.439 - 0.0000004 * days) * rad
+    right_asc = math.atan2(math.cos(obliquity) * math.sin(eclip_lon), math.cos(eclip_lon))
+    sin_decl = min(max(math.sin(obliquity) * math.sin(eclip_lon), -1.0), 1.0)
+    decl = math.asin(sin_decl)
+    sidereal_hours = (18.697374558 + 24.06570982441908 * days) % 24.0
+    hour_angle = sidereal_hours * 15.0 * rad + longitude * rad - right_asc
+    phi = clamped_lat * rad
+    sin_elev = min(
+        max(
+            math.sin(phi) * math.sin(decl) + math.cos(phi) * math.cos(decl) * math.cos(hour_angle),
+            -1.0,
+        ),
+        1.0,
+    )
+    return math.asin(sin_elev) / rad
+
+
+def _is_daylight(epoch: int, latitude: float, longitude: float) -> bool:
+    """True when the sun is above the refraction-adjusted horizon at the midpoint of the hour."""
+    return _solar_elevation_deg(float(epoch) + 1800.0, latitude, longitude) > _SOLAR_DAYLIGHT_HORIZON_DEG
+
+
+def _is_daylight_estimate(epoch: int, longitude: float, latitude: float = 0.0) -> bool:
+    """Astronomical daylight check matching Swift/Kotlin Solar (kept for backwards compatibility)."""
+    return _is_daylight(epoch, latitude, longitude)
+
+
+def _sample_is_wet(sample: dict[str, Any], precip_mm: float) -> bool:
+    step_hours = sample.get("precip_step_hours")
+    if isinstance(step_hours, int) and step_hours > 1:
+        return precip_mm * float(step_hours) >= _WET_THRESHOLD_MM - 1e-6
+    return precip_mm >= _WET_THRESHOLD_MM - 1e-6
+
+
+def _rain_intensity_tier_label(peak_mm_h: float) -> str:
+    if peak_mm_h >= 7.5:
+        return "Heavy"
+    if peak_mm_h >= 2.5:
+        return "Moderate"
+    return "Light"
+
+
+def _local_timezone_for_city(longitude: float, tz_offset_seconds: int | None = None) -> timezone:
+    if tz_offset_seconds is not None and -12 * 3600 <= tz_offset_seconds <= 14 * 3600:
+        return timezone(timedelta(seconds=int(tz_offset_seconds)))
+    if not math.isfinite(longitude):
+        return timezone.utc
+    offset_hours = max(-12, min(14, int(round(longitude / 15.0))))
+    return timezone(timedelta(hours=offset_hours))
 
 
 def _choose_wmo_code(codes: Sequence[int]) -> int | None:
@@ -1101,6 +1283,7 @@ def compute_standalone_consensus(
     model_series: Sequence[dict[str, Any]],
     air_quality_payload: dict[str, Any] | None = None,
     now_epoch: int | None = None,
+    tz_offset_seconds: int | None = None,
 ) -> SkysplitWeatherData:
     """Compute multi-model median consensus, spread, agreement, 48h hourly & 7d daily forecasts."""
     active_series = [m for m in model_series if m.get("samples")]
@@ -1156,7 +1339,7 @@ def compute_standalone_consensus(
             if p is not None:
                 precips.append(p)
                 rain_reporting += 1
-                if p >= 0.1:
+                if _sample_is_wet(sample, p):
                     rainy_count += 1
             pp = _sanitize_pct(sample.get("precipitation_probability_pct"))
             if pp is not None:
@@ -1205,7 +1388,10 @@ def compute_standalone_consensus(
         cloud_med = _median_or_none(clouds, 0)
         wind_med = _median_or_none(winds, 1)
         wmo = _choose_wmo_code(wmos)
-        is_day = _is_daylight_estimate(hour_epoch, longitude)
+        is_day = _is_daylight(hour_epoch, latitude, longitude)
+        uv_med = _median_or_none(uvs, 1)
+        if not is_day and uv_med is not None:
+            uv_med = 0.0
         condition = derive_ha_condition(
             wmo,
             is_day=is_day,
@@ -1215,18 +1401,26 @@ def compute_standalone_consensus(
             temperature_c=temp_med,
         )
 
-        # Agreement tier combines temperature spread and rain consensus (None when fewer than 2 models).
+        # Agreement tier aligns with Android & macOS ConsensusEngine (<=3°C High, <=6°C Medium, >6°C Low).
+        rain_agreement = (
+            max(rainy_count, rain_reporting - rainy_count) / rain_reporting
+            if rain_reporting > 0
+            else 1.0
+        )
         if temp_spread is None:
-            agreement = None
+            if rain_reporting >= 2:
+                if rain_agreement >= 0.8:
+                    agreement = AGREEMENT_HIGH
+                elif rain_agreement >= 0.6:
+                    agreement = AGREEMENT_MEDIUM
+                else:
+                    agreement = AGREEMENT_LOW
+            else:
+                agreement = None
         else:
-            rain_agreement = (
-                max(rainy_count, rain_reporting - rainy_count) / rain_reporting
-                if rain_reporting > 0
-                else 1.0
-            )
-            if temp_spread <= 1.5 and rain_agreement >= 0.8:
+            if temp_spread <= 3.0 and rain_agreement >= 0.8:
                 agreement = AGREEMENT_HIGH
-            elif temp_spread <= 3.5 and rain_agreement >= 0.6:
+            elif temp_spread <= 6.0 and rain_agreement >= 0.6:
                 agreement = AGREEMENT_MEDIUM
             else:
                 agreement = AGREEMENT_LOW
@@ -1244,84 +1438,110 @@ def compute_standalone_consensus(
             "humidity_pct": _median_or_none(humidities, 0),
             "cloud_cover_pct": cloud_med,
             "pressure_hpa": _median_or_none(pressures, 1),
-            "uv_index": _median_or_none(uvs, 1),
+            "uv_index": uv_med,
             "wmo_code": wmo,
             "condition": condition,
             "is_day": is_day,
             "temperature_spread_c": temp_spread,
             "agreement": agreement,
+            "rainy_count": rainy_count,
+            "rain_reporting": rain_reporting,
             "per_model": per_model,
         }
 
     aggregated = [_aggregate_hour(ep) for ep in all_epochs]
     aggregated_by_epoch = {h["epoch"]: h for h in aggregated}
     current_agg = aggregated[0]
+    local_tz = _local_timezone_for_city(longitude, tz_offset_seconds)
 
-    # Pressure 3h trend: prefer past 3h if models include it, else next 3h delta.
+    # Pressure 3h trend: forward p(+3h) - p(0) matching Android & macOS HA servers; fall back to trailing 3h if missing.
     pressure_trend_3h: float | None = None
-    past_3h_pressures = [
-        p
-        for m in active_series
-        if (base_hour - 3 * 3600) in m["samples"]
-        and (p := _sanitize_pressure(m["samples"][base_hour - 3 * 3600].get("pressure_hpa"))) is not None
-    ]
     if current_agg["pressure_hpa"] is not None:
-        if past_3h_pressures:
-            pressure_trend_3h = round(current_agg["pressure_hpa"] - float(median(past_3h_pressures)), 1)
+        future_3h = aggregated_by_epoch.get(current_agg["epoch"] + 3 * 3600)
+        if future_3h is not None and future_3h["pressure_hpa"] is not None:
+            pressure_trend_3h = round(future_3h["pressure_hpa"] - current_agg["pressure_hpa"], 1)
         else:
-            future_3h = aggregated_by_epoch.get(current_agg["epoch"] + 3 * 3600)
-            if future_3h is not None and future_3h["pressure_hpa"] is not None:
-                pressure_trend_3h = round(future_3h["pressure_hpa"] - current_agg["pressure_hpa"], 1)
+            past_3h_pressures = [
+                p
+                for m in active_series
+                if (current_agg["epoch"] - 3 * 3600) in m["samples"]
+                and (p := _sanitize_pressure(m["samples"][current_agg["epoch"] - 3 * 3600].get("pressure_hpa")))
+                is not None
+            ]
+            if past_3h_pressures:
+                pressure_trend_3h = round(current_agg["pressure_hpa"] - float(median(past_3h_pressures)), 1)
 
-    # Peak UV today (same UTC date as base_hour).
-    today_date = current_agg["datetime"][:10]
+    # Peak UV today (same local calendar day as current hour).
+    today_date = datetime.fromtimestamp(current_agg["epoch"], tz=local_tz).strftime("%Y-%m-%d")
     today_uvs = [
         h["uv_index"]
         for h in aggregated[:24]
-        if h["datetime"][:10] == today_date and h["uv_index"] is not None
+        if datetime.fromtimestamp(h["epoch"], tz=local_tz).strftime("%Y-%m-%d") == today_date
+        and h["uv_index"] is not None
     ]
     uv_peak_today = max(today_uvs) if today_uvs else current_agg["uv_index"]
 
-    # Rain approaching over next 12 hours across models.
-    next_12_epochs = [base_hour + i * 3600 for i in range(12)]
-    rainy_models = 0
-    total_rain_models = 0
-    first_rain_hours: list[int] = []
-    for m in active_series:
-        has_any_precip_field = False
-        first_hit: int | None = None
-        for idx, ep in enumerate(next_12_epochs):
-            sample = m["samples"].get(ep)
-            if not sample:
-                continue
-            precip_val = _sanitize_nonneg(sample.get("precipitation_mm"), max_val=1000.0)
-            if precip_val is not None:
-                has_any_precip_field = True
-                if precip_val >= 0.1 and first_hit is None:
-                    first_hit = idx
-        if has_any_precip_field:
-            total_rain_models += 1
-            if first_hit is not None:
-                rainy_models += 1
-                first_rain_hours.append(first_hit)
-
-    rain_is_approaching = (
-        total_rain_models > 0 and rainy_models > 0 and rainy_models * 2 >= total_rain_models
+    # Rain approaching over next 2 hours (shared contract with macOS & Android HA servers):
+    # - Suppressed when already raining now (majority of reporting models wet at current hour).
+    # - Fires for the first upcoming hour in (now, now + 2h] where majority of models are wet (>= 0.2 mm).
+    current_slot = next(
+        (h for h in aggregated if h["epoch"] <= now_epoch < h["epoch"] + 3600),
+        current_agg,
     )
+    raining_now = (
+        current_slot["rain_reporting"] > 0
+        and current_slot["rainy_count"] * 2 >= current_slot["rain_reporting"]
+    )
+    rain_is_approaching = False
     minutes_until_rain: int | None = None
+    rainy_models = 0
+    total_rain_models = current_slot["rain_reporting"]
     rain_summary: str | None = None
-    if rain_is_approaching and first_rain_hours:
-        first_rain_hours.sort()
-        med_hour = first_rain_hours[(len(first_rain_hours) - 1) // 2]
-        minutes_until_rain = med_hour * 60
-        if minutes_until_rain == 0:
-            rain_summary = f"Raining now ({rainy_models}/{total_rain_models} models)"
-        else:
-            rain_summary = (
-                f"Rain in ~{minutes_until_rain} min ({rainy_models}/{total_rain_models} models)"
-            )
-    else:
-        rain_summary = f"No rain expected ({rainy_models}/{total_rain_models} models)"
+    if not raining_now:
+        for idx, h in enumerate(aggregated):
+            delta = h["epoch"] - now_epoch
+            if delta <= 0:
+                continue
+            if delta > 2 * 3600:
+                break
+            if h["rain_reporting"] > 0 and h["rainy_count"] * 2 >= h["rain_reporting"]:
+                rain_is_approaching = True
+                minutes_until_rain = max(0, int(round(delta / 60.0)))
+                rainy_models = h["rainy_count"]
+                total_rain_models = h["rain_reporting"]
+                next_precip = aggregated[idx + 1]["precipitation_mm"] if idx + 1 < len(aggregated) else None
+                peak_rate = max(h["precipitation_mm"] or 0.0, next_precip or 0.0)
+                tier = _rain_intensity_tier_label(peak_rate)
+                if minutes_until_rain <= 5:
+                    rain_summary = f"{tier} rain starting now"
+                else:
+                    rain_summary = f"{tier} rain in ~{minutes_until_rain} min"
+                break
+
+    if not rain_is_approaching:
+        # Count distinct models seeing wet conditions in the next 2 hours for context.
+        next_2_epochs = [current_slot["epoch"] + i * 3600 for i in range(3)]
+        outlook_rainy = 0
+        outlook_total = 0
+        for m in active_series:
+            saw_field = False
+            saw_wet = False
+            for ep in next_2_epochs:
+                sample = m["samples"].get(ep)
+                if not sample:
+                    continue
+                p_val = _sanitize_nonneg(sample.get("precipitation_mm"), max_val=1000.0)
+                if p_val is not None:
+                    saw_field = True
+                    if _sample_is_wet(sample, p_val):
+                        saw_wet = True
+            if saw_field:
+                outlook_total += 1
+                if saw_wet:
+                    outlook_rainy += 1
+        rainy_models = outlook_rainy
+        total_rain_models = outlook_total
+        rain_summary = None
 
     rain_approaching = RainApproaching(
         approaching=rain_is_approaching,
@@ -1442,10 +1662,10 @@ def compute_standalone_consensus(
         for h in aggregated[:48]
     ]
 
-    # 7d daily aggregation grouped by UTC date.
+    # 7d daily aggregation grouped by city local calendar day.
     by_day: dict[str, list[dict[str, Any]]] = {}
     for h in aggregated:
-        day_key = h["datetime"][:10]
+        day_key = datetime.fromtimestamp(h["epoch"], tz=local_tz).strftime("%Y-%m-%d")
         by_day.setdefault(day_key, []).append(h)
 
     daily: list[dict[str, Any]] = []

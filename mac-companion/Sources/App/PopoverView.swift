@@ -8,6 +8,7 @@ struct PopoverView: View {
     @ObservedObject var loginItem: LoginItem
     @ObservedObject var appearance: AppearanceMonitor = .static
     var sync: TailscaleSyncService? = nil
+    var focusTracker: PopoverFocusTracker? = nil
     /// Explicit height for snapshots; nil lets the popover control the height dynamically.
     var height: CGFloat? = nil
     /// Opens the window of Tailscale Sync.
@@ -112,6 +113,7 @@ struct PopoverView: View {
         .frame(height: height)
         .frame(maxHeight: height == nil ? .infinity : nil)
         .environment(\.displayAccessibility, appearance.accessibility ?? displayAccessibility)
+        .environment(\.popoverFocusTracker, focusTracker)
         .onAppear { store.onOpenSync = openSync }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: scheme)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: appearance.accessibility)
@@ -853,7 +855,7 @@ private struct StatusCard: View {
             } else if store.isRefreshing {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Asking \(UnitFormatter.plural(store.visibleModels.count, "model"))…")
+                    Text("Asking \(UnitFormatter.plural(store.requestableModelsCount, "model"))…")
                         .font(.system(size: 12))
                         .foregroundStyle(secondaryTint)
                 }

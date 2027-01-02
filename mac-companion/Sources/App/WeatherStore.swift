@@ -354,6 +354,7 @@ final class WeatherStore: ObservableObject {
     private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.5, cooldown: 15.0)
     private var networkRecoveryTask: Task<Void, Never>?
     private var startTask: Task<Void, Never>?
+    private var isStartingInitialLaunch = false
     private var refreshTask: Task<Void, Never>?
     private var aemetTask: Task<Void, Never>?
     private var airQualityTask: Task<Void, Never>?
@@ -622,6 +623,11 @@ final class WeatherStore: ObservableObject {
     /// Models applicable to the active city (omits AEMET silently outside Spain).
     var visibleModels: [WeatherModel] {
         isCityInSpain ? WeatherModel.catalog : WeatherModel.catalog.filter { $0.source != .aemet }
+    }
+
+    /// Number of models that will actually be queried for the active city (omits AEMET in Spain when no key is set).
+    var requestableModelsCount: Int {
+        visibleModels.filter { $0.source != .aemet || !aemetAPIKey.isEmpty }.count
     }
 
     /// True when viewing a Spanish city without an AEMET API key configured yet.
@@ -897,13 +903,16 @@ final class WeatherStore: ObservableObject {
     func start() {
         startNetworkMonitorIfNeeded()
         startTask?.cancel()
+        isStartingInitialLaunch = true
         let launchCityGen = cityGeneration
         startTask = Task { [weak self] in
             guard let self else { return }
+            defer { self.isStartingInitialLaunch = false }
             await self.cache.removeAll(olderThan: 24 * 3600)
             self.lastCachePruneAt = Date()
             if self.city == nil { await self.suggestCity() }
             guard !Task.isCancelled, self.cityGeneration == launchCityGen else { return }
+            self.isStartingInitialLaunch = false
             self.refreshCityGlances()
             self.loadAccuracy()
             self.refresh()
@@ -1342,15 +1351,15 @@ final class WeatherStore: ObservableObject {
             Task { [service] in await service.purgeAEMETCache() }
             rebuild()
         } else if comparison != nil {
-            refreshAEMETOnly(for: city, apiKey: cleaned, force: true, purgeCache: isReplaced)
+            refreshAEMETOnly(for: city, apiKey: cleaned, force: isReplaced, purgeCache: isReplaced)
         } else if isReplaced {
             Task { [weak self] in
                 await self?.service.purgeAEMETCache()
                 guard let self, self.aemetAPIKey == cleaned else { return }
                 self.refresh(force: true)
             }
-        } else {
-            refresh(force: true)
+        } else if !isStartingInitialLaunch {
+            refresh(force: false)
         }
     }
 

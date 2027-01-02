@@ -498,7 +498,7 @@ enum SyncReconciler {
                 countryCode: nil,
                 latitude: item.latitude,
                 longitude: item.longitude,
-                timeZoneID: TimeZone(identifier: item.timeZone) == nil ? nil : item.timeZone
+                timeZoneID: City.resolveTimeZone(identifier: item.timeZone) == nil ? nil : item.timeZone
             )
             let city = known.first { isSamePlace(item, $0) || $0.matchesSavedCity(candidate) } ?? candidate
             if !cities.contains(where: { $0.id == city.id || isSamePlace(item, $0) || $0.matchesSavedCity(city) }) {

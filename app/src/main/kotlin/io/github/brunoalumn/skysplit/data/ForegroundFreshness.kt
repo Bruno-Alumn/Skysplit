@@ -28,6 +28,21 @@ internal data class ForegroundFreshness(
             )
         }
 
+        const val LOCATION_RESUME_THROTTLE_MILLIS: Long = 15L * 60L * 1_000L
+
+        fun shouldRefreshCurrentLocationOnResume(
+            isUsingCurrentLocation: Boolean,
+            hasPermission: Boolean,
+            isLocating: Boolean,
+            lastCheckedMillis: Long,
+            nowMillis: Long,
+        ): Boolean {
+            if (!isUsingCurrentLocation || !hasPermission || isLocating) return false
+            if (lastCheckedMillis <= 0L) return true
+            val elapsed = nowMillis - lastCheckedMillis
+            return elapsed < 0L || elapsed >= LOCATION_RESUME_THROTTLE_MILLIS
+        }
+
         fun millisToNextHour(nowMillis: Long): Long =
             ForecastAligner.floorToHour(nowMillis) + ForecastAligner.HOUR_MILLIS - nowMillis
     }

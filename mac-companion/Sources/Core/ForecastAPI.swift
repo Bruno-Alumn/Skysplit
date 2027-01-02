@@ -825,7 +825,7 @@ enum ForecastParser {
             }
             let lat = rawLat == 0 ? 0.0 : rawLat
             let lon = rawLon == 0 ? 0.0 : rawLon
-            let tz = cleaned(place.timezone).flatMap { TimeZone(identifier: $0) != nil ? $0 : nil }
+            let tz = cleaned(place.timezone).flatMap { City.resolveTimeZone(identifier: $0) != nil ? $0 : nil }
             return City(
                 id: id,
                 name: name,

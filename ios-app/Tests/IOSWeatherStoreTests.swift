@@ -715,6 +715,153 @@ final class IOSWeatherStoreTests: XCTestCase {
         XCTAssertTrue(store.followsLocation)
     }
 
+    func testAskingModelCountExcludesAEMETWithoutKeyInSpain() {
+        let suiteName = "io.github.brunoalumn.skysplit.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let prefs = Preferences(defaults: defaults)
+        let london = City(id: 2643743, name: "London", region: "England", country: "UK", countryCode: "GB", latitude: 51.5072, longitude: -0.1276, timeZoneID: "Europe/London")
+        prefs.cities = [madrid, london]
+        prefs.selectedCityID = madrid.id
+
+        let store = IOSWeatherStore(preferences: prefs, isDemo: true)
+        XCTAssertEqual(store.askingModelCount, 6)
+        store.updateAEMETKey("valid-aemet-key")
+        XCTAssertEqual(store.askingModelCount, 7)
+        store.select(london)
+        XCTAssertEqual(store.askingModelCount, 6)
+    }
+
+    func testCachedForecastWithSmallNegativeClockSkewIsMarkedStaleDuringRefresh() async {
+        let suiteName = "io.github.brunoalumn.skysplit.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("skysplit-ios-skew-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let prefs = Preferences(defaults: defaults)
+        prefs.cities = [madrid]
+        prefs.selectedCityID = madrid.id
+
+        let cacheDir = folder.appendingPathComponent("forecasts", isDirectory: true)
+        let seedCache = ForecastCache(directory: cacheDir)
+        let now = Date()
+        let slightlyFuture = now.addingTimeInterval(120) // 2 min ahead after NTP step-back, within 5m clockSkew
+        let gridStart = TimeGrid.starting(at: now, hours: 1).start
+        let forecast = ModelForecast(
+            modelID: WeatherModel.ecmwf.id,
+            fetchedAt: slightlyFuture,
+            points: [ForecastPoint(time: gridStart, temperature: 18, windSpeed: 3, precipitation: 0, cloudCover: 25)]
+        )
+        await seedCache.store(
+            forecast,
+            for: ForecastCache.key(modelID: WeatherModel.ecmwf.id, latitude: madrid.latitude, longitude: madrid.longitude)
+        )
+
+        FakeServer.answer = .never
+        let store = IOSWeatherStore(
+            preferences: prefs,
+            isDemo: false,
+            folder: folder,
+            protocolClasses: [FakeServer.self]
+        )
+        store.refresh(force: false)
+        await waitUntil("cached forecast hydrated during refresh") {
+            store.statuses[WeatherModel.ecmwf.id] != nil && store.statuses[WeatherModel.ecmwf.id] != .loading
+        }
+        guard case let .loaded(_, isStale) = store.statuses[WeatherModel.ecmwf.id] else {
+            XCTFail("Expected .loaded status for skewed cached forecast")
+            return
+        }
+        XCTAssertTrue(isStale, "Cached forecast with negative clock-skew age must be marked stale while refresh runs")
+    }
+
+    func testSyncDraftStatePreservesRemoteKeyOnDismissAndCommitsLocalEdits() {
+        var state = SyncDraftState()
+        state.reset(to: "")
+        // Remote peer pushes AEMET key while sheet is open -> clean draft adopts it and dismiss is a no-op
+        state.syncFromService("synced-key-from-mac")
+        XCTAssertEqual(state.draft, "synced-key-from-mac")
+        XCTAssertFalse(state.isDirty)
+        XCTAssertNil(state.pendingCommit(currentServiceValue: "synced-key-from-mac"))
+
+        // Local user edits draft while another sync arrives -> local draft preserved and committed on dismiss
+        state.draft = "my-local-key"
+        XCTAssertTrue(state.isDirty)
+        state.syncFromService("other-remote-key")
+        XCTAssertEqual(state.draft, "my-local-key")
+        XCTAssertEqual(state.pendingCommit(currentServiceValue: "other-remote-key"), "my-local-key")
+        state.markCommitted("my-local-key")
+        XCTAssertFalse(state.isDirty)
+
+        // Local user intentionally clears existing key -> commits empty string
+        state.draft = ""
+        XCTAssertEqual(state.pendingCommit(currentServiceValue: "my-local-key"), "")
+    }
+
+    func testApplySyncedSettingsSwitchesOffDeletedActiveCityAndTemperatureUpdatesRadarPins() {
+        let suiteName = "io.github.brunoalumn.skysplit.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let prefs = Preferences(defaults: defaults)
+        let london = City(id: 2643743, name: "London", region: "England", country: "UK", countryCode: "GB", latitude: 51.5072, longitude: -0.1276, timeZoneID: "Europe/London")
+        let paris = City(id: 2988507, name: "Paris", region: "Île-de-France", country: "France", countryCode: "FR", latitude: 48.8566, longitude: 2.3522, timeZoneID: "Europe/Paris")
+        prefs.cities = [madrid, london]
+        prefs.selectedCityID = madrid.id
+
+        let store = IOSWeatherStore(preferences: prefs, isDemo: true)
+        store.start()
+        XCTAssertEqual(store.city?.id, madrid.id)
+        let celsiusPin = store.radar.cityPins.first(where: { $0.id == madrid.id })?.temperatureText
+        store.temperatureUnit = .fahrenheit
+        let fahrenheitPin = store.radar.cityPins.first(where: { $0.id == madrid.id })?.temperatureText
+        XCTAssertNotNil(celsiusPin)
+        XCTAssertNotNil(fahrenheitPin)
+        XCTAssertNotEqual(celsiusPin, fahrenheitPin, "Toggling temperatureUnit must immediately re-format Radar city pins")
+
+        // Empty synced cities list is ignored (never strands active city)
+        var emptySync = store.syncSettings
+        let savedCities = store.cities // Those of the demo, which start() shows instead of the seeded ones
+        XCTAssertGreaterThan(savedCities.count, 1)
+        emptySync.cities = []
+        store.applySyncedSettings(emptySync)
+        XCTAssertEqual(store.cities, savedCities)
+        XCTAssertEqual(store.city?.id, madrid.id)
+
+        // Removing the active saved city via sync switches cleanly to the first surviving city
+        var deletedSync = store.syncSettings
+        deletedSync.cities = [london, paris]
+        store.applySyncedSettings(deletedSync)
+        XCTAssertEqual(store.cities.map(\.id), [london.id, paris.id])
+        XCTAssertEqual(store.city?.id, london.id)
+    }
+
+    func testIOSTailscaleSyncServiceStampsOfflineEditsAndValidatesAEMETKeyLength() {
+        let suiteName = "io.github.brunoalumn.skysplit.test.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let prefs = Preferences(defaults: defaults)
+        prefs.cities = [madrid]
+        prefs.selectedCityID = madrid.id
+
+        let store = IOSWeatherStore(preferences: prefs, isDemo: true)
+        let sync = IOSTailscaleSyncService(store: store, preferences: prefs, isLive: false)
+        // Baseline stamp at t0, then offline unit mutation stamped at t1 (peers == [])
+        _ = sync.stampLocalChanges(now: 1_750_000_000_000)
+        store.temperatureUnit = .fahrenheit
+        let stamped = sync.stampLocalChanges(now: 1_750_000_010_000)
+        XCTAssertEqual(stamped.units?.updatedAt, 1_750_000_010_000)
+        XCTAssertEqual(prefs.syncRecord.bundle.units?.updatedAt, 1_750_000_010_000)
+
+        // Oversized AEMET key is rejected by SyncAPIKeys.cleaned
+        let oversized = String(repeating: "x", count: SyncAPIKeys.maxKeyLength + 50)
+        XCTAssertFalse(sync.saveAEMETKey(oversized), "a key that is refused must not be confirmed as saved")
+        XCTAssertEqual(sync.aemetKey, "")
+        XCTAssertNotNil(sync.failure)
+        XCTAssertTrue(sync.saveAEMETKey("valid-key"))
+        XCTAssertTrue(sync.savePassphrase("correct horse"))
+    }
+
     private func fillHoles(hasRain: Bool) async {
         FlakyTileServer.reset(hasRain: hasRain)
         let radar = IOSRadarStore(diskCache: nil, tileRetryDelay: 0.5, protocolClasses: [FlakyTileServer.self])

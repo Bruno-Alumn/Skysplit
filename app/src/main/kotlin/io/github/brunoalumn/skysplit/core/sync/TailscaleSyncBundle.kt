@@ -655,14 +655,14 @@ data class SyncCity(
     companion object {
         private const val MAX_NAME_LENGTH = 120
         private const val MAX_COUNTRY_LENGTH = 100
-        private val VALID_TIME_ZONE_IDS: Set<String> by lazy {
-            TimeZone.getAvailableIDs().toHashSet()
-        }
-
         internal fun validateTimeZoneId(raw: String): String {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return ""
-            return if (trimmed in VALID_TIME_ZONE_IDS) trimmed else ""
+            return if (io.github.brunoalumn.skysplit.core.engine.ForecastAligner.isValidTimeZoneId(trimmed)) {
+                trimmed
+            } else {
+                ""
+            }
         }
 
         fun fromCity(city: City, forecastSource: String = "openmeteo"): SyncCity = SyncCity(
