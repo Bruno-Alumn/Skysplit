@@ -251,17 +251,12 @@ struct HeroCard: View {
     private var windowColumn: some View {
         let window = store.outdoorWindow
         let preset = store.outdoorPreset
-        let emptyDetail: String = switch preset {
-        case .stargazing: "Too cloudy, wet or uncertain"
-        case .custom: "No 2\u{00A0}h match for thresholds"
-        default: "Too wet, windy or uncertain"
-        }
         return InsightCell(
             store: store,
             scrubber: store.scrubber,
             title: "Best outdoor",
             value: window.map { UnitFormatter.nonBreakingUnits(store.timeLabels.range(from: $0.start, to: $0.end)) } ?? "None in 48\u{00A0}h",
-            detail: window.map { "\($0.hours.count)\u{00A0}h · \($0.confidence.label) agreement" } ?? emptyDetail,
+            detail: window.map { "\($0.hours.count)\u{00A0}h · \($0.confidence.label) agreement" } ?? preset.noWindowReason,
             hour: window?.hours.lowerBound
         ) {
             OutdoorPresetMenu(store: store, isEditingCustom: $isEditingCustomOutdoor)
@@ -595,12 +590,6 @@ private struct CustomOutdoorThresholdsPanel: View {
         effectiveContrast == .increased ? Color.primary.opacity(0.78) : Color.secondary
     }
 
-    private static let windLimitsKmh: [Double] = [15, 20, 25, 35, 50]
-    private static let cloudLimitsPct: [Double] = [20, 40, 60, 80, 100]
-    private static let tempBands: [(min: Double, max: Double)] = [
-        (-5, 15), (5, 25), (5, 30), (12, 28), (-15, 40),
-    ]
-
     var body: some View {
         let current = store.customOutdoorThresholds.normalized()
         VStack(alignment: .leading, spacing: 6) {
@@ -614,8 +603,8 @@ private struct CustomOutdoorThresholdsPanel: View {
                 }
             }
             thresholdRow(label: "Wind") {
-                let nearest = Self.windLimitsKmh.min(by: { abs($0 - current.maxWindKmh) < abs($1 - current.maxWindKmh) }) ?? 25
-                ForEach(Self.windLimitsKmh, id: \.self) { kmh in
+                let nearest = current.nearestWindLimit
+                ForEach(CustomOutdoorThresholds.windLimitsKmh, id: \.self) { kmh in
                     let formatted = windLabel(kmh)
                     chip("≤\(formatted)", accessibilityLabel: "Max wind \(formatted)", selected: abs(nearest - kmh) < 0.1) {
                         var next = current
@@ -625,8 +614,8 @@ private struct CustomOutdoorThresholdsPanel: View {
                 }
             }
             thresholdRow(label: "Clouds") {
-                let nearest = Self.cloudLimitsPct.min(by: { abs($0 - current.maxCloudPct) < abs($1 - current.maxCloudPct) }) ?? 80
-                ForEach(Self.cloudLimitsPct, id: \.self) { pct in
+                let nearest = current.nearestCloudLimit
+                ForEach(CustomOutdoorThresholds.cloudLimitsPct, id: \.self) { pct in
                     let label = pct >= 99.5 ? "Any" : "≤\(Int(pct))%"
                     chip(label, accessibilityLabel: "Max cloud cover \(label)", selected: abs(nearest - pct) < 0.1) {
                         var next = current
@@ -636,12 +625,8 @@ private struct CustomOutdoorThresholdsPanel: View {
                 }
             }
             thresholdRow(label: "Temp") {
-                let nearestIdx = Self.tempBands.indices.min(by: { a, b in
-                    let da = abs(Self.tempBands[a].min - current.minTempC) + abs(Self.tempBands[a].max - current.maxTempC)
-                    let db = abs(Self.tempBands[b].min - current.minTempC) + abs(Self.tempBands[b].max - current.maxTempC)
-                    return da < db
-                }) ?? 2
-                ForEach(Array(Self.tempBands.enumerated()), id: \.offset) { idx, band in
+                let nearestIdx = current.nearestTempBand
+                ForEach(Array(CustomOutdoorThresholds.tempBands.enumerated()), id: \.offset) { idx, band in
                     let label = (band.min <= -14 && band.max >= 39)
                         ? "Any"
                         : store.formatter.temperatureRange(min: band.min, max: band.max)

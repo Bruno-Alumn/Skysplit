@@ -789,17 +789,22 @@ data class SyncPreferences(
     val customOutdoorDaylightMode: String? = null,
     val radarCityPins: Boolean? = null,
 ) {
-    fun sanitized(): SyncPreferences = copy(
-        radarSpeed = if (radarSpeed >= 2) 2 else 1,
-        alertRainThresholdMm = alertRainThresholdMm.takeIf { it.isFinite() }?.coerceIn(0.5, 25.0) ?: 3.0,
-        alertTempSpreadC = alertTempSpreadC.takeIf { it.isFinite() }?.coerceIn(1.5, 15.0) ?: 5.0,
-        quietHoursStartHour = ((quietHoursStartHour % 24) + 24) % 24,
-        quietHoursEndHour = ((quietHoursEndHour % 24) + 24) % 24,
-        customOutdoorMaxWindKmh = customOutdoorMaxWindKmh?.takeIf { it.isFinite() },
-        customOutdoorMaxCloudPct = customOutdoorMaxCloudPct?.takeIf { it.isFinite() },
-        customOutdoorMinTempC = customOutdoorMinTempC?.takeIf { it.isFinite() },
-        customOutdoorMaxTempC = customOutdoorMaxTempC?.takeIf { it.isFinite() },
-    )
+    fun sanitized(): SyncPreferences {
+        val safeMin = customOutdoorMinTempC?.takeIf { it.isFinite() }?.coerceIn(-20.0, 35.0)
+        val rawMax = customOutdoorMaxTempC?.takeIf { it.isFinite() }?.coerceIn(-18.0, 45.0)
+        val safeMax = if (safeMin != null && rawMax != null) maxOf(rawMax, safeMin + 2.0).coerceAtMost(45.0) else rawMax
+        return copy(
+            radarSpeed = if (radarSpeed >= 2) 2 else 1,
+            alertRainThresholdMm = alertRainThresholdMm.takeIf { it.isFinite() }?.coerceIn(0.5, 25.0) ?: 3.0,
+            alertTempSpreadC = alertTempSpreadC.takeIf { it.isFinite() }?.coerceIn(1.5, 15.0) ?: 5.0,
+            quietHoursStartHour = ((quietHoursStartHour % 24) + 24) % 24,
+            quietHoursEndHour = ((quietHoursEndHour % 24) + 24) % 24,
+            customOutdoorMaxWindKmh = customOutdoorMaxWindKmh?.takeIf { it.isFinite() }?.coerceIn(10.0, 60.0),
+            customOutdoorMaxCloudPct = customOutdoorMaxCloudPct?.takeIf { it.isFinite() }?.coerceIn(10.0, 100.0),
+            customOutdoorMinTempC = safeMin,
+            customOutdoorMaxTempC = safeMax,
+        )
+    }
 
     fun toOutdoorPreset(): OutdoorPreset = OutdoorPreset.fromWireId(outdoorPreset)
 

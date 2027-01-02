@@ -559,8 +559,9 @@ class _FakeSession:
         self.routes = routes
         self.calls: list[str] = []
 
-    def get(self, url: str, headers: dict[str, str] | None = None, timeout: Any = None) -> Any:
+    def get(self, url: str, headers: dict[str, str] | None = None, timeout: Any = None, allow_redirects: bool = True) -> Any:
         self.calls.append(url)
+        self.follows_redirects = allow_redirects
         handler = self.routes.get(url)
         if handler is None:
             # Prefix match fallback for Open-Meteo URLs in standalone tests.
@@ -875,6 +876,11 @@ class TestWmoAndPeerValidation(unittest.TestCase):
 
 
 class TestMeshApiAndFailover(unittest.IsolatedAsyncioTestCase):
+    def test_a_single_model_has_no_agreement(self) -> None:
+        payload = _mesh_weather_fixture()
+        payload["current"].update(activeModelCount=1, temperatureSpreadC=None, agreement="high")
+        self.assertIsNone(parse_mesh_weather_payload(payload).current.agreement)
+
     """Test Mesh JSON parsing, multi-peer failover, and coordinator resilience."""
 
     def test_parse_mesh_weather_fixture(self) -> None:
@@ -920,6 +926,7 @@ class TestMeshApiAndFailover(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(data.active_peer, peer2)
         self.assertEqual(data.city_name, "Madrid")
         self.assertEqual(len(session.calls), 2)
+        self.assertFalse(session.follows_redirects)
 
     async def test_cross_platform_failover_queries_by_coord_key(self) -> None:
         """Failover from Mac UUID peer to Android UUID peer succeeds via canonical coordKey."""
@@ -1111,6 +1118,30 @@ class TestMeshApiAndFailover(unittest.IsolatedAsyncioTestCase):
 
 
 class TestStandaloneConsensusMath(unittest.IsolatedAsyncioTestCase):
+    def test_met_norway_falls_back_when_the_next_hour_is_empty(self) -> None:
+        def hour(next_1_hours: dict[str, Any]) -> dict[str, Any]:
+            payload = {"properties": {"timeseries": [{
+                "time": "2026-12-26T10:00:00Z",
+                "data": {
+                    "instant": {"details": {"air_temperature": 5.0}},
+                    "next_1_hours": next_1_hours,
+                    "next_6_hours": {
+                        "summary": {"symbol_code": "rain"},
+                        "details": {"precipitation_amount": 6.0, "probability_of_precipitation": 70.0},
+                    },
+                },
+            }]}}
+            samples = _extract_met_norway_hourly(payload)["samples"]
+            return next(iter(samples.values()))
+
+        for empty in ({}, {"summary": {}, "details": {}}, {"summary": {"symbol_code": ""}, "details": None}):
+            sample = hour(empty)
+            self.assertEqual(sample["wmo_code"], metno_symbol_to_wmo("rain"))
+            self.assertEqual(sample["precipitation_mm"], 1.0)
+        own = hour({"summary": {"symbol_code": "clearsky_day"}, "details": {"precipitation_amount": 0.0}})
+        self.assertEqual(own["wmo_code"], 0)
+        self.assertEqual(own["precipitation_mm"], 0.0)
+
     """Test pure-Python Standalone Open-Meteo + MET Norway consensus math."""
 
     def _build_om_payload(

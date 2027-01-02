@@ -700,11 +700,12 @@ final class WeatherStore: ObservableObject {
         return ShareCardSnapshot.build(
             city: city,
             comparison: active,
-            summary: summary,
+            summary: (selectedDayIndex ?? 0) == 0 ? summary : nil,
             metric: metric,
             formatter: formatter,
             timeLabels: timeLabels,
             selectedDayTitle: dayTitle,
+            dayRain: selectedDay?.rain,
             biggestSplit: selectedDay == nil ? biggestSplit : nil,
             updatedAt: lastUpdated
         )
@@ -1327,15 +1328,27 @@ final class WeatherStore: ObservableObject {
     func setAEMETAPIKey(_ rawKey: String) {
         let cleaned = SyncAPIKeys.cleaned(rawKey) ?? ""
         guard cleaned != aemetAPIKey else { return }
+        // At launch the key only becomes known: what it brought before is still good.
+        let isReplaced = !aemetAPIKey.isEmpty
         aemetAPIKey = cleaned
-        guard let city, AEMET.isInSpain(city: city) else { return }
+        guard let city, AEMET.isInSpain(city: city) else {
+            if isReplaced { Task { [service] in await service.purgeAEMETCache() } }
+            return
+        }
         if cleaned.isEmpty {
             aemetTask?.cancel()
             forecasts[WeatherModel.aemet.id] = nil
             statuses[WeatherModel.aemet.id] = .needsKey
+            Task { [service] in await service.purgeAEMETCache() }
             rebuild()
         } else if comparison != nil {
-            refreshAEMETOnly(for: city, apiKey: cleaned, force: true)
+            refreshAEMETOnly(for: city, apiKey: cleaned, force: true, purgeCache: isReplaced)
+        } else if isReplaced {
+            Task { [weak self] in
+                await self?.service.purgeAEMETCache()
+                guard let self, self.aemetAPIKey == cleaned else { return }
+                self.refresh(force: true)
+            }
         } else {
             refresh(force: true)
         }
@@ -1740,12 +1753,16 @@ final class WeatherStore: ObservableObject {
         refreshOfficialWarnings(for: city, force: force)
     }
 
-    private func refreshAEMETOnly(for city: City, apiKey: String, force: Bool) {
+    private func refreshAEMETOnly(for city: City, apiKey: String, force: Bool, purgeCache: Bool = false) {
         aemetTask?.cancel()
         let cGen = cityGeneration
         statuses[WeatherModel.aemet.id] = .loading
         aemetTask = Task { [weak self] in
             guard let self else { return }
+            if purgeCache {
+                await self.service.purgeAEMETCache()
+            }
+            guard !Task.isCancelled else { return }
             guard let outcome = await self.service.fetchAEMET(for: city, apiKey: apiKey, force: force) else { return }
             guard !Task.isCancelled, self.cityGeneration == cGen, self.city?.id == city.id, self.aemetAPIKey == apiKey else { return }
             self.apply(outcome, to: .aemet)

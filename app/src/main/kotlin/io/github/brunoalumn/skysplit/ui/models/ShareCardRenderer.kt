@@ -166,11 +166,20 @@ object ShareCardRenderer {
         canvas.drawText(fittedCity.text, pad, 118f, inkPaint)
 
         val tzId = comparison.city.timeZoneId
+        val anchorHour = posterHour(comparison, selectedDayIndex)
+        val dayWindowLabel = dayLabel(comparison, selectedDayIndex)?.let { day ->
+            val time = anchorHour?.let { formatClockTime(it.epochMillis, tzId, use24Hour) }
+            if (time != null) "$day at $time" else day
+        }
         val updatedLabel = formatDayAndTime(comparison.lastUpdatedMillis, tzId, use24Hour)
         val weightedSuffix = if (comparison.isAccuracyWeighted) " · Accuracy-weighted" else ""
         softPaint.typeface = baseTypeface
         softPaint.textSize = 26f
-        val subtitleRaw = "${metric.label} · ${unitLabel(metric, settings)} · $updatedLabel$weightedSuffix"
+        val subtitleRaw = if (dayWindowLabel != null) {
+            "${metric.label} · ${unitLabel(metric, settings)} · $dayWindowLabel · $updatedLabel$weightedSuffix"
+        } else {
+            "${metric.label} · ${unitLabel(metric, settings)} · $updatedLabel$weightedSuffix"
+        }
         val fittedSubtitle = fitPosterText(
             rawText = subtitleRaw,
             maxWidthPx = WIDTH - pad * 2f,
@@ -187,7 +196,7 @@ object ShareCardRenderer {
         canvas.drawLine(pad, 200f, WIDTH - pad, 200f, linePaint)
 
         // Hero consensus number (auto-fitted left) + right-aligned agreement column (never overflows right margin)
-        val current = comparison.current
+        val current = anchorHour
         val rightEdge = WIDTH - pad
         var rightColumnLeft = rightEdge
         if (current != null) {
@@ -230,6 +239,7 @@ object ShareCardRenderer {
             comparison = comparison,
             metric = metric,
             settings = settings,
+            selectedDayIndex = selectedDayIndex,
         )
         val maxHeroWidth = (rightColumnLeft - pad - 24f).coerceAtLeast(220f)
         inkPaint.typeface = lightTypeface
@@ -311,6 +321,7 @@ object ShareCardRenderer {
             metric = metric,
             settings = settings,
             use24Hour = use24Hour,
+            selectedDayIndex = selectedDayIndex,
         )
         val fittedFooter = fitPosterText(
             rawText = footerRaw,
@@ -400,6 +411,24 @@ object ShareCardRenderer {
         return if (aboveHits > belowHits) belowBaseline else aboveBaseline
     }
 
+    /** The hour the big number is about: now, or noon of a day ahead. */
+    private fun posterHour(comparison: ComparisonData, selectedDayIndex: Int) =
+        if (selectedDayIndex <= 0 || selectedDayIndex !in comparison.days.indices) {
+            comparison.current
+        } else {
+            val hours = hourlyWindowForSelection(comparison, selectedDayIndex).points
+            // The last day may end before noon, and noon is not the 13th hour when the clock changes.
+            hours.firstOrNull { localHourOfDay(it.epochMillis, comparison.city.timeZoneId) == 12 } ?: hours.firstOrNull()
+        }
+
+    /** The name of a day ahead, and null for today. */
+    private fun dayLabel(comparison: ComparisonData, selectedDayIndex: Int): String? = when {
+        selectedDayIndex <= 0 || selectedDayIndex !in comparison.days.indices -> null
+        selectedDayIndex == 1 -> "Tomorrow"
+        else -> hourlyWindowForSelection(comparison, selectedDayIndex).points.firstOrNull()
+            ?.let { formatWeekday(it.epochMillis, comparison.city.timeZoneId, short = false) }
+    }
+
     /**
      * Formats the hero consensus figure for the Share Card header, rounding Temperature to an
      * integer degree (`8°` instead of `7.5°`) for 1:1 parity with macOS & iOS Share Cards.
@@ -408,8 +437,9 @@ object ShareCardRenderer {
         comparison: ComparisonData,
         metric: MetricKind,
         settings: AppSettings,
+        selectedDayIndex: Int = 0,
     ): String {
-        val current = comparison.current
+        val current = posterHour(comparison, selectedDayIndex)
         if (metric == MetricKind.TEMP) {
             val median = current?.temperatureC?.median?.takeIf { it.isFinite() } ?: return "--°"
             return formatTemperature(median, settings.tempUnit, decimals = 0)
@@ -473,18 +503,29 @@ object ShareCardRenderer {
         metric: MetricKind,
         settings: AppSettings,
         use24Hour: Boolean,
+        selectedDayIndex: Int = 0,
     ): String {
         val parts = ArrayList<String>(2)
+        val isFutureDay = selectedDayIndex > 0 && selectedDayIndex in comparison.days.indices
+        val targetHours = if (isFutureDay) {
+            hourlyWindowForSelection(comparison, selectedDayIndex).points
+        } else {
+            comparison.hourly.take(ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS)
+        }
+        val outlookScope = if (isFutureDay) {
+            dayLabel(comparison, selectedDayIndex) ?: "day"
+        } else {
+            "12 h"
+        }
 
-        val lookahead = minOf(comparison.hourly.size, ConsensusEngine.SUMMARY_RAIN_OUTLOOK_HOURS)
-        if (lookahead > 0 && comparison.models.isNotEmpty()) {
+        if (targetHours.isNotEmpty() && comparison.models.isNotEmpty()) {
             var rainyModels = 0
             var totalRainReporting = 0
             for (model in comparison.models) {
                 var hasRainData = false
                 var seesRain = false
-                for (h in 0 until lookahead) {
-                    val amt = comparison.hourly[h].modelValues[model]?.effectiveRainMm ?: continue
+                for (hour in targetHours) {
+                    val amt = hour.modelValues[model]?.effectiveRainMm ?: continue
                     hasRainData = true
                     if (ConsensusEngine.isRain(amt)) {
                         seesRain = true
@@ -499,20 +540,22 @@ object ShareCardRenderer {
             if (totalRainReporting > 0) {
                 val isRainExpected = rainyModels > 0 && rainyModels * 2 >= totalRainReporting
                 if (isRainExpected) {
-                    parts.add(Formatters.formatModelRainRatio(rainyModels, totalRainReporting, "rain (12 h)"))
+                    parts.add(Formatters.formatModelRainRatio(rainyModels, totalRainReporting, "rain ($outlookScope)"))
                 } else {
-                    parts.add("Dry outlook (12 h)")
+                    parts.add("Dry outlook ($outlookScope)")
                 }
             }
         }
 
-        val split = comparison.biggestSplit
-            ?.takeIf { it.metric == metric && it.spread.isFinite() }
-            ?: if (comparison.models.size >= 2) ConsensusEngine.biggestSplit(comparison, metric) else null
-        if (split != null && split.spread.isFinite()) {
-            val splitTime = formatDayAndTime(split.epochMillis, comparison.city.timeZoneId, use24Hour)
-            val splitDelta = formatSpread(split.spread, split.metric, settings)
-            parts.add("Biggest split $splitTime · $splitDelta")
+        if (!isFutureDay) {
+            val split = comparison.biggestSplit
+                ?.takeIf { it.metric == metric && it.spread.isFinite() }
+                ?: if (comparison.models.size >= 2) ConsensusEngine.biggestSplit(comparison, metric) else null
+            if (split != null && split.spread.isFinite()) {
+                val splitTime = formatDayAndTime(split.epochMillis, comparison.city.timeZoneId, use24Hour)
+                val splitDelta = formatSpread(split.spread, split.metric, settings)
+                parts.add("Biggest split $splitTime · $splitDelta")
+            }
         }
 
         if (parts.isNotEmpty()) {

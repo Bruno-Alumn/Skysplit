@@ -40,12 +40,17 @@ import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import io.github.brunoalumn.skysplit.data.store.SyncSecrets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,7 +60,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.BufferedInputStream
@@ -89,6 +93,7 @@ object SyncTcpTransport {
     const val DEFAULT_TIMEOUT_MILLIS: Int = 6_000
     const val CONNECTION_READ_TIMEOUT_MILLIS: Int = 20_000
     private const val DNS_OVERHEAD_MILLIS: Long = 2_000L
+    private const val TIMEOUT_STEP_MILLIS: Long = 50L
 
     /** Sends one `SKS1:` line and reads the single reply line from [host]:[port]. */
     suspend fun exchange(
@@ -116,8 +121,18 @@ object SyncTcpTransport {
         buildFrame: suspend (remoteSocketIp: String?) -> String,
     ): VerifiedExchangeResult = withContext(Dispatchers.IO) {
         val socket = Socket()
+        val budgetMillis = timeoutMillis.toLong() + DNS_OVERHEAD_MILLIS
+        val deadlineNanos = System.nanoTime() + budgetMillis * 1_000_000L
         try {
-            withTimeout(timeoutMillis.toLong() + DNS_OVERHEAD_MILLIS) {
+            withTimeout(budgetMillis) {
+                // Blocking socket calls don't notice a timeout or a cancellation, unless the socket closes under them.
+                val closer = launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        closeQuietly(socket)
+                    }
+                }
                 socket.tcpNoDelay = true
                 socket.soTimeout = timeoutMillis
                 socket.connect(InetSocketAddress(host, port), timeoutMillis)
@@ -136,23 +151,46 @@ object SyncTcpTransport {
                 output.write(frameBytes)
                 output.flush()
 
-                val reply = readFrameLine(BufferedInputStream(socket.getInputStream()))
+                val reply = readFrameLine(BufferedInputStream(socket.getInputStream()), socket, deadlineNanos)
                     ?: throw IOException("No reply from peer")
+                closer.cancel()
                 VerifiedExchangeResult(replyFrame = reply, remoteSocketIp = remoteIp)
             }
-        } catch (te: kotlinx.coroutines.TimeoutCancellationException) {
+        } catch (te: TimeoutCancellationException) {
             throw SocketTimeoutException("Sync connection timed out")
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (System.nanoTime() >= deadlineNanos) throw SocketTimeoutException("Sync connection timed out")
+            throw e
         } finally {
-            try {
-                socket.close()
-            } catch (_: Exception) {
-            }
+            closeQuietly(socket)
         }
     }
 
-    internal fun readFrameLine(input: BufferedInputStream): String? {
+    private fun closeQuietly(socket: Socket) {
+        try {
+            socket.close()
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun readFrameLine(
+        input: BufferedInputStream,
+        socket: Socket? = null,
+        deadlineNanos: Long? = null,
+    ): String? {
         val buffer = ByteArrayOutputStream(256)
+        var socketTimeoutMillis = Long.MAX_VALUE
         while (true) {
+            if (deadlineNanos != null) {
+                val remainingMillis = (deadlineNanos - System.nanoTime()) / 1_000_000L
+                if (remainingMillis <= 0) throw SocketTimeoutException("Sync frame deadline exceeded")
+                // Not for every byte: each change is a system call, and a frame can have half a million bytes.
+                if (socket != null && socketTimeoutMillis - remainingMillis >= TIMEOUT_STEP_MILLIS) {
+                    socket.soTimeout = remainingMillis.toInt()
+                    socketTimeoutMillis = remainingMillis
+                }
+            }
             val byte = input.read()
             if (byte == -1) {
                 if (buffer.size() == 0) return null
@@ -210,6 +248,7 @@ class SyncTcpServer(
     private val onFrame: suspend (frame: String, remoteHost: String?) -> String?,
 ) {
     private val connectionLimit = Semaphore(MAX_CONCURRENT_CONNECTIONS)
+    private val activeSockets: MutableSet<Socket> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
 
@@ -236,10 +275,22 @@ class SyncTcpServer(
                         } catch (_: IOException) {
                             break
                         }
-                        launch(Dispatchers.IO) {
-                            connectionLimit.withPermit {
-                                handleClient(client)
+                        if (!connectionLimit.tryAcquire()) {
+                            try {
+                                client.close()
+                            } catch (_: Exception) {
                             }
+                            continue
+                        }
+                        activeSockets.add(client)
+                        // Also runs when stop() cancels the job before it starts.
+                        launch(Dispatchers.IO) { handleClient(client) }.invokeOnCompletion {
+                            activeSockets.remove(client)
+                            try {
+                                client.close()
+                            } catch (_: Exception) {
+                            }
+                            connectionLimit.release()
                         }
                     }
                 } finally {
@@ -274,6 +325,14 @@ class SyncTcpServer(
             socket?.close()
         } catch (_: Exception) {
         }
+        val toClose = activeSockets.toList()
+        activeSockets.clear()
+        for (client in toClose) {
+            try {
+                client.close()
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private suspend fun handleClient(client: Socket) {
@@ -291,7 +350,7 @@ class SyncTcpServer(
                 client.soTimeout = remainingMs.coerceAtLeast(1)
 
                 val line = try {
-                    SyncTcpTransport.readFrameLine(input)
+                    SyncTcpTransport.readFrameLine(input, client, deadlineNanos)
                 } catch (_: IOException) {
                     null
                 } catch (_: SyncCryptoException) {

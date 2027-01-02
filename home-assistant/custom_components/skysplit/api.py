@@ -664,7 +664,11 @@ def parse_mesh_weather_payload(
         condition=condition,
         is_day=is_day,
         temperature_spread_c=temp_spread,
-        agreement=_normalize_agreement(current_obj.get("agreement"), temp_spread),
+        agreement=(
+            _normalize_agreement(current_obj.get("agreement"), temp_spread)
+            if (active_model_count >= 2 or temp_spread is not None)
+            else None
+        ),
         active_model_count=max(0, active_model_count),
         models=models,
     )
@@ -990,23 +994,21 @@ def _extract_met_norway_hourly(payload: dict[str, Any]) -> dict[str, Any]:
         next_1h = data.get("next_1_hours") if isinstance(data.get("next_1_hours"), dict) else {}
         next_6h = data.get("next_6_hours") if isinstance(data.get("next_6_hours"), dict) else {}
         next_12h = data.get("next_12_hours") if isinstance(data.get("next_12_hours"), dict) else {}
-        precip = None
-        precip_prob = None
-        if isinstance(next_1h.get("details"), dict):
-            precip = _safe_float(next_1h["details"].get("precipitation_amount"))
-            precip_prob = _safe_float(next_1h["details"].get("probability_of_precipitation"))
-        elif isinstance(next_6h.get("details"), dict):
-            p6 = _safe_float(next_6h["details"].get("precipitation_amount"))
+        n1_details = next_1h.get("details") if isinstance(next_1h.get("details"), dict) else {}
+        n6_details = next_6h.get("details") if isinstance(next_6h.get("details"), dict) else {}
+        precip = _safe_float(n1_details.get("precipitation_amount"))
+        if precip is None:
+            p6 = _safe_float(n6_details.get("precipitation_amount"))
             precip = round(p6 / 6.0, 2) if p6 is not None else None
-            precip_prob = _safe_float(next_6h["details"].get("probability_of_precipitation"))
+        precip_prob = _safe_float(n1_details.get("probability_of_precipitation"))
+        if precip_prob is None:
+            precip_prob = _safe_float(n6_details.get("probability_of_precipitation"))
 
-        symbol_code = None
-        if isinstance(next_1h.get("summary"), dict):
-            symbol_code = _safe_str(next_1h["summary"].get("symbol_code"))
-        elif isinstance(next_6h.get("summary"), dict):
-            symbol_code = _safe_str(next_6h["summary"].get("symbol_code"))
-        elif isinstance(next_12h.get("summary"), dict):
-            symbol_code = _safe_str(next_12h["summary"].get("symbol_code"))
+        symbol_code = (
+            (_safe_str(next_1h["summary"].get("symbol_code")) if isinstance(next_1h.get("summary"), dict) else None)
+            or (_safe_str(next_6h["summary"].get("symbol_code")) if isinstance(next_6h.get("summary"), dict) else None)
+            or (_safe_str(next_12h["summary"].get("symbol_code")) if isinstance(next_12h.get("summary"), dict) else None)
+        )
 
         samples[hour_epoch] = {
             "temperature_c": _safe_float(instant.get("air_temperature")),
@@ -1568,6 +1570,7 @@ class SkysplitApiClient:
                 url,
                 headers=req_headers,
                 timeout=self._timeout,
+                allow_redirects=False,
             ) as resp:
                 status = resp.status
                 if status == 404:

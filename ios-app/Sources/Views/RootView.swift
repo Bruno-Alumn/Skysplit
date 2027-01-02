@@ -163,7 +163,8 @@ struct RootView: View {
                     demoScrollTarget: initialDemoScrollTarget,
                     demoExpandAdvisories: initialDemoExpandAdvisories,
                     onOpenAEMETSettings: { openSettings(destination: .tailscaleSync, scrollTarget: "aemet") },
-                    onOpenCities: { showCitiesSheet = true }
+                    onOpenCities: { showCitiesSheet = true },
+                    onEditOutdoorLimits: { openSettings() }
                 )
             }
             .tabItem {
@@ -355,7 +356,8 @@ struct RootView: View {
                             demoScrollTarget: initialDemoScrollTarget,
                             demoExpandAdvisories: initialDemoExpandAdvisories,
                             onOpenAEMETSettings: { openSettings(destination: .tailscaleSync, scrollTarget: "aemet") },
-                            onOpenCities: { showCitiesSheet = true }
+                            onOpenCities: { showCitiesSheet = true },
+                            onEditOutdoorLimits: { openSettings() }
                         )
                     case .radar:
                         RadarView(store: store, radar: store.radar, isRegularWidth: detailIsRegular)

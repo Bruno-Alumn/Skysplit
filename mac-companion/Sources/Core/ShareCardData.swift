@@ -57,6 +57,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
             && scale.upper > freezingReferenceValue + 0.1
     }
 
+    /// - Parameter dayRain: rain of the selected day. The hours of the chart also include the midnight that ends it.
     static func build(
         city: City,
         comparison: Comparison,
@@ -65,6 +66,7 @@ struct ShareCardSnapshot: Equatable, Sendable {
         formatter: UnitFormatter,
         timeLabels: TimeLabels,
         selectedDayTitle: String? = nil,
+        dayRain: RainAgreement? = nil,
         biggestSplit: PeakDivergence? = nil,
         updatedAt: Date? = nil
     ) -> ShareCardSnapshot {
@@ -138,7 +140,14 @@ struct ShareCardSnapshot: Equatable, Sendable {
         let rainMinSpan: Double? = (metric == .rain && formatter.precipitation == .inches) ? 0.1 : nil
         let scale = ChartScale(values: allValues, metric: metric, minSpan: rainMinSpan)
 
-        let nowConsensus = comparison.consensus.first
+        // The big number of a day ahead is about noon, or about its first hour when the forecast ends before noon.
+        let isFutureFocusedDay = summary == nil && selectedDayTitle != nil && selectedDayTitle != "Today"
+        // Noon is not always the 13th hour: the clock may change that day.
+        let noonIndex = (0..<hourCount).first { timeLabels.hourOfDay(comparison.grid.time(at: $0)) == 12 }
+        let anchorIndex = isFutureFocusedDay ? (noonIndex ?? 0) : 0
+        let nowConsensus = comparison.consensus.indices.contains(anchorIndex)
+            ? comparison.consensus[anchorIndex]
+            : comparison.consensus.first
         let activeEnvelope = metric == .temperature
             ? (summary?.temperature ?? nowConsensus?[.temperature])
             : (nowConsensus?[metric] ?? summary?.temperature ?? nowConsensus?[.temperature])
@@ -171,16 +180,19 @@ struct ShareCardSnapshot: Equatable, Sendable {
             return nil
         }()
 
-        let windowLabel = selectedDayTitle ?? "Next \(hourCount) h"
+        var windowLabel = selectedDayTitle ?? "Next \(hourCount) h"
+        if isFutureFocusedDay, hourCount > 0 {
+            windowLabel += " at \(timeLabels.time(comparison.grid.time(at: anchorIndex)))"
+        }
         let updatedLabel = updatedAt.map { timeLabels.dayTime($0) } ?? timeLabels.dayTime(comparison.grid.start)
         let subtitle = "\(metricName(metric)) · \(formatter.unitLabel(for: metric)) · \(windowLabel) · \(updatedLabel)"
 
         let axisTicks = buildAxisTicks(grid: comparison.grid, timeLabels: timeLabels, selectedDayTitle: selectedDayTitle)
 
         let modelRows: [ShareCardModelRow] = models.prefix(8).map { model in
-            let raw = comparison.samples[model.id]?.first?.flatMap { $0 }.flatMap {
-                ConsensusEngine.sanitizedMetricValue($0, metric: metric)
-            }
+            let modelSamples = comparison.samples[model.id] ?? []
+            let sample = modelSamples.indices.contains(anchorIndex) ? modelSamples[anchorIndex] : modelSamples.first ?? nil
+            let raw = sample.flatMap { ConsensusEngine.sanitizedMetricValue($0, metric: metric) }
             let formatted = raw.map { formatter.detailed($0, metric: metric) } ?? "–"
             return ShareCardModelRow(model: model, valueText: formatted)
         }
@@ -188,6 +200,8 @@ struct ShareCardSnapshot: Equatable, Sendable {
         let hasAEMET = models.contains { $0.source == .aemet }
         let footerText = buildFooter(
             summary: summary,
+            dayRain: dayRain,
+            selectedDayTitle: selectedDayTitle,
             biggestSplit: biggestSplit,
             modelCount: models.count,
             hasAEMET: hasAEMET,
@@ -266,6 +280,8 @@ struct ShareCardSnapshot: Equatable, Sendable {
 
     private static func buildFooter(
         summary: ConsensusSummary?,
+        dayRain: RainAgreement?,
+        selectedDayTitle: String?,
         biggestSplit: PeakDivergence?,
         modelCount: Int,
         hasAEMET: Bool,
@@ -279,6 +295,13 @@ struct ShareCardSnapshot: Equatable, Sendable {
                 parts.append("\(UnitFormatter.modelRatio(outlook.rainyModels, of: outlook.totalModels)) \(verb) rain (12 h)")
             } else {
                 parts.append("Dry outlook (12 h)")
+            }
+        } else if let outlook = dayRain, let scope = selectedDayTitle {
+            if outlook.rainyModels > 0 && outlook.rainyModels * 2 >= outlook.totalModels {
+                let verb = outlook.totalModels == 1 ? "sees" : "see"
+                parts.append("\(UnitFormatter.modelRatio(outlook.rainyModels, of: outlook.totalModels)) \(verb) rain (\(scope))")
+            } else {
+                parts.append("Dry outlook (\(scope))")
             }
         }
         if let split = biggestSplit {

@@ -46,6 +46,7 @@ import io.github.brunoalumn.skysplit.core.model.WeatherModel
 import io.github.brunoalumn.skysplit.data.ForecastFetcher
 import io.github.brunoalumn.skysplit.data.ForecastSwrMerger
 import io.github.brunoalumn.skysplit.data.SwrMergeResult
+import io.github.brunoalumn.skysplit.data.location.LocationProvider
 import io.github.brunoalumn.skysplit.data.network.AemetClient
 import io.github.brunoalumn.skysplit.data.network.ForecastClient
 import io.github.brunoalumn.skysplit.data.store.AppStore
@@ -1134,16 +1135,12 @@ class SkysplitBackgroundWorker(
             currentLocationCity = persisted.currentLocationCity,
             activeCityId = persisted.activeCityId,
             isUsingCurrentLocation = persisted.isUsingCurrentLocation,
-        )
+        ) ?: LocationProvider.defaultCityForTimeZone() // What the app shows until a city is chosen.
         val trackedCities = buildList {
-            if (activeCity != null) add(activeCity)
+            add(activeCity)
             for (city in persisted.savedCities) {
                 if (none { it.id == city.id }) add(city)
             }
-        }
-
-        if (trackedCities.isEmpty() && !persisted.settings.divergenceAlertsEnabled && !hasPlacedWidgets) {
-            return Result.success()
         }
 
         // 1. Verify matured accuracy snapshots with bounded network calls per background run.
@@ -1184,14 +1181,14 @@ class SkysplitBackgroundWorker(
 
         // Enforce bounded disk storage across forecast, AQ, warnings, and accuracy files.
         val retainedCityIds = buildSet {
-            activeCity?.id?.let(::add)
+            add(activeCity.id)
             persisted.currentLocationCity?.id?.let(::add)
             persisted.savedCities.forEach { add(it.id) }
         }
         store.pruneCacheFiles(
             retainedCityIds = retainedCityIds,
             nowMillis = nowMillis,
-            protectedCityId = activeCity?.id,
+            protectedCityId = activeCity.id,
         )
 
         // 2. Active-city forecast refresh (for alerts outside quiet hours OR to keep placed widgets fresh).
@@ -1199,17 +1196,17 @@ class SkysplitBackgroundWorker(
         val alertCheckNowMillis = System.currentTimeMillis()
         val canAlertNow = SkysplitBackgroundPolicy.shouldRunBackgroundAlertCheck(
             settings = persisted.settings,
-            hasActiveCity = activeCity != null,
+            hasActiveCity = true,
             canPostNotifications = canPostNotifications(applicationContext),
             nowMillis = alertCheckNowMillis,
             timeZone = TimeZone.getDefault(),
         )
         val shouldFetchForecast = SkysplitBackgroundPolicy.shouldFetchActiveCityForecast(
             shouldCheckAlerts = canAlertNow,
-            hasActiveCity = activeCity != null,
+            hasActiveCity = true,
             hasPlacedWidgets = hasPlacedWidgets,
         )
-        if (shouldFetchForecast && activeCity != null && !isStopped) {
+        if (shouldFetchForecast && !isStopped) {
             try {
                 // Reuse fresh on-disk forecast cache (< 15 min) only if it has usable enabled models.
                 val freshCache = store.readForecastCache(

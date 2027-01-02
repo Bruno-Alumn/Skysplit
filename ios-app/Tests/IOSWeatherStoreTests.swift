@@ -190,11 +190,55 @@ final class IOSWeatherStoreTests: XCTestCase {
         XCTAssertFalse(store.refreshFailed)
     }
 
+    func testAnInsightLeavesTheSelectedDay() async {
+        FakeServer.answer = .never
+        let store = await open(age: 5 * hour)
+        await waitUntil("saved forecasts show") { store.comparison != nil && store.days.count > 1 }
+        store.toggleDaySelection(at: 1)
+        XCTAssertNotEqual(store.activeChartComparison?.grid, store.comparison?.grid)
+        store.showHour(30)
+        XCTAssertNil(store.selectedDayIndex)
+        XCTAssertEqual(store.activeChartComparison?.grid, store.comparison?.grid)
+        XCTAssertEqual(store.scrubber.scrubbedHour, 30)
+    }
+
     func testForecastsOlderThanSixHoursAreNotShown() async {
         let store = await open(age: 7 * hour)
         await finishRefresh(store)
         XCTAssertNil(store.comparison)
         XCTAssertEqual(store.failure, .offline)
+    }
+
+    func testKeyKnownAtLaunchKeepsTheSavedForecasts() async {
+        let store = await open(age: 60, isLaunch: true)
+        await finishRefresh(store)
+        let cache = ForecastCache(directory: folder.appendingPathComponent("forecasts"))
+        let key = ForecastCache.key(modelID: WeatherModel.aemet.id, latitude: madrid.latitude, longitude: madrid.longitude)
+        let point = ForecastPoint(time: Date(), temperature: 9, precipitation: 0)
+        await cache.store(ModelForecast(modelID: WeatherModel.aemet.id, fetchedAt: Date(), points: [point]), for: key)
+        let file = folder.appendingPathComponent("forecasts").appendingPathComponent(key + ".json")
+
+        store.updateAEMETKey("first")
+        await wait(0.3)
+        XCTAssertFalse(store.isRefreshing, "The other models have nothing to do with the key")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+
+        store.updateAEMETKey("second")
+        await waitUntil("forecasts of the replaced key are gone") { !FileManager.default.fileExists(atPath: file.path) }
+
+        store.updateAEMETKey(nil)
+        XCTAssertEqual(store.statuses[WeatherModel.aemet.id], .needsKey)
+        XCTAssertNotNil(store.comparison)
+    }
+
+    func testAnotherCityStartsWithoutTheAccuracyOfTheLast() async {
+        let store = await open(age: 60, isLaunch: true)
+        await finishRefresh(store)
+        var oslo = madrid
+        (oslo.id, oslo.name, oslo.latitude, oslo.longitude) = (1, "Oslo", 59.91, 10.75)
+        store.select(oslo)
+        XCTAssertTrue(store.accuracy.models.isEmpty)
+        XCTAssertTrue(store.advisories.isEmpty)
     }
 
     func testRefusalKeepsTheLastForecast() async {

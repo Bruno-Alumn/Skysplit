@@ -5,6 +5,7 @@ import UIKit
 /// Atmosphere metrics, interactive 48-hour barometric pressure trend, interactive Daylight solar arc,
 /// Moon phase, and Air Quality & Pollen — all live-synced with `store.scrubber`.
 struct AtmosphereSolarView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private enum ScrubAxis {
         case horizontal
         case vertical
@@ -266,8 +267,12 @@ struct AtmosphereSolarView: View {
                 )
                 Button {
                     guard hasPressureHistory else { return }
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    if reduceMotion {
                         showPressureChart.toggle()
+                    } else {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showPressureChart.toggle()
+                        }
                     }
                 } label: {
                     VStack(alignment: .leading, spacing: 2) {

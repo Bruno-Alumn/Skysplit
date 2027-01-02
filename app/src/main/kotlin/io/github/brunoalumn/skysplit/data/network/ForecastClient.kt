@@ -267,23 +267,7 @@ class ForecastClient(
                     }
                 }
                 if (primaryResults.isNotEmpty()) {
-                    if (qualifiers.isNotEmpty()) {
-                        val allMatched = primaryResults.filter { city ->
-                            val hay = Formatters.foldForComparison(
-                                "${city.region} ${city.country} ${city.countryCode}",
-                            )
-                            qualifiers.all { it in hay }
-                        }
-                        if (allMatched.isNotEmpty()) return@withContext allMatched
-                        val anyMatched = primaryResults.filter { city ->
-                            val hay = Formatters.foldForComparison(
-                                "${city.region} ${city.country} ${city.countryCode}",
-                            )
-                            qualifiers.any { it in hay }
-                        }
-                        if (anyMatched.isNotEmpty()) return@withContext anyMatched
-                    }
-                    return@withContext primaryResults
+                    return@withContext filterByQualifiers(primaryResults, qualifiers)
                 }
             }
         }
@@ -546,6 +530,25 @@ class ForecastClient(
     }
 
     companion object {
+        /**
+         * The cities that match all folded qualifiers ("Portland, Oregon, US"), or else any of them, or else all cities.
+         * Two letters are a country code, the start of a word ("WA", "OH") or its first and last letter ("KY", "GA"):
+         * "es" is not in "United States".
+         */
+        internal fun filterByQualifiers(cities: List<City>, qualifiers: List<String>): List<City> {
+            if (qualifiers.isEmpty()) return cities
+            fun matches(city: City, qualifier: String): Boolean {
+                val place = Formatters.foldForComparison("${city.region} ${city.country} ${city.countryCode}")
+                if (qualifier.length != 2) return qualifier in place
+                return place.split(' ', '-', '/', ',').any { word ->
+                    word.startsWith(qualifier) || (word.startsWith(qualifier[0]) && word.endsWith(qualifier[1]))
+                }
+            }
+            return cities.filter { city -> qualifiers.all { matches(city, it) } }
+                .ifEmpty { cities.filter { city -> qualifiers.any { matches(city, it) } } }
+                .ifEmpty { cities }
+        }
+
         const val CAPTIVE_PORTAL_ERROR: String = "Network sign-in required"
         internal const val DEFAULT_MAX_RESPONSE_BYTES: Long = 4L * 1024L * 1024L
         internal const val MAX_MANIFEST_RESPONSE_BYTES: Long = 1L * 1024L * 1024L

@@ -1112,6 +1112,22 @@ class ConsensusWidgetTest {
     }
 
     @Test
+    fun `widget shows the starter city of the time zone until one is chosen`(@TempDir tempDir: File) = runTest {
+        val store = AppStore(File(tempDir, "starter_store"))
+        val starter = io.github.brunoalumn.skysplit.data.location.LocationProvider.defaultCityForTimeZone()
+        store.writeForecastCache(
+            cityId = starter.id,
+            forecasts = listOf(buildForecast(WeatherModel.GFS, fetchedAtMillis = dayStartUtc, tempAt = { 22.0 })),
+            fetchedAtMillis = dayStartUtc,
+        )
+        val data = ConsensusWidgetProvider.loadCachedWidgetData(store, nowMillis = dayStartUtc + 60_000L)
+        assertEquals(starter, data.city)
+        assertNotNull(data.comparison)
+        // A guess is not a choice: it isn't saved, or synced to other devices.
+        assertTrue(store.readSettings().savedCities.isEmpty())
+    }
+
+    @Test
     fun `loadCachedWidgetData recovers from deleted city corrupt cache all-errored models zero fetchedAt and stale 24h snapshots`(
         @TempDir tempDir: File,
     ) = runTest {

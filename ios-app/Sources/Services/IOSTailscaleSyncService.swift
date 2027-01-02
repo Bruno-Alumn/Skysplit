@@ -445,6 +445,10 @@ final class IOSTailscaleSyncService: ObservableObject {
                 peerLabel: peerLabel
             )
             let finishedAt = Date()
+            guard isEnabled else {
+                activity.removeValue(forKey: peer.id)
+                return
+            }
             lastSynced[peer.id] = finishedAt
             preferences.syncLastSynced = lastSynced
             activity[peer.id] = .synced(finishedAt)
@@ -452,12 +456,20 @@ final class IOSTailscaleSyncService: ObservableObject {
                 isLocalNetworkDenied = false
             }
         } catch is CancellationError {
+            guard isEnabled else {
+                activity.removeValue(forKey: peer.id)
+                return
+            }
             if let previousActivity {
                 activity[peer.id] = previousActivity
             } else {
                 activity.removeValue(forKey: peer.id)
             }
         } catch let err as SyncTransportError {
+            guard isEnabled else {
+                activity.removeValue(forKey: peer.id)
+                return
+            }
             if case let .unreachable(detail) = err, Self.isLocalNetworkPermissionMessage(detail) {
                 isLocalNetworkDenied = true
                 activity[peer.id] = .failed("Local Network access denied")
@@ -465,8 +477,16 @@ final class IOSTailscaleSyncService: ObservableObject {
                 activity[peer.id] = .failed(transportMessage(err))
             }
         } catch let err as SyncCryptoError {
+            guard isEnabled else {
+                activity.removeValue(forKey: peer.id)
+                return
+            }
             activity[peer.id] = .failed(cryptoMessage(err))
         } catch {
+            guard isEnabled else {
+                activity.removeValue(forKey: peer.id)
+                return
+            }
             activity[peer.id] = .failed("Could not reach peer")
         }
     }
@@ -508,6 +528,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         listener = .off
         homeAssistantListener = .off
         isLocalNetworkDenied = false
+        activity.removeAll()
         store.setAccuracyMeshEnabled(false)
     }
 
@@ -686,6 +707,7 @@ final class IOSTailscaleSyncService: ObservableObject {
         peerLabel: String?
     ) async -> (bundle: SyncBundle, accuracyChanged: Bool) {
         let localBundle = await outgoingBundleWithAccuracy(now: now, withKeys: withKeys)
+        guard isEnabled else { return (localBundle, false) }
         let safeRemote = withKeys ? remote : remote.withoutAPIKeys()
         let merged = SyncBundle.merge(local: localBundle, remote: safeRemote, now: now)
 

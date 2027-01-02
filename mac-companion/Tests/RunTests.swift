@@ -2203,6 +2203,61 @@ enum RunTests {
             expectEqual(await cache.forecast(for: key, maxAge: 6 * 3600, now: later), forecast)
             // A clock that went back doesn't make a forecast fresh.
             expectEqual(await cache.forecast(for: key, now: noon.addingTimeInterval(-60)), nil)
+            // But it is still there for when the network is not, unless the clock went far back.
+            expectEqual(await cache.forecast(for: key, maxAge: 6 * 3600, now: noon.addingTimeInterval(-60)), forecast)
+            expectEqual(await cache.forecast(for: key, maxAge: 6 * 3600, now: noon.addingTimeInterval(-3600)), nil)
+            expectEqual(await cache.forecast(for: key, now: noon), forecast)
+        }
+
+        await asyncTest("a refused or replaced key takes its forecasts along, from memory and disk") {
+            let folder = directory.appendingPathComponent("keys")
+            let cache = ForecastCache(directory: folder)
+            var aemet = forecast
+            aemet.modelID = WeatherModel.aemet.id
+            let places = [40.4, 41.4].map { ForecastCache.key(modelID: WeatherModel.aemet.id, latitude: $0, longitude: 2) }
+            for place in places { await cache.store(aemet, for: place) }
+            await cache.store(forecast, for: key)
+            await cache.remove(for: places[0])
+            expectEqual(await cache.forecast(for: places[0], now: noon), nil)
+            expectEqual(await ForecastCache(directory: folder).forecast(for: places[0], now: noon), nil)
+            expectEqual(await cache.forecast(for: places[1], now: noon), aemet)
+            await cache.removeModel(id: WeatherModel.aemet.id)
+            expectEqual(await cache.forecast(for: places[1], now: noon), nil)
+            expectEqual(await ForecastCache(directory: folder).forecast(for: places[1], now: noon), nil)
+            expectEqual(await cache.forecast(for: key, now: noon), forecast)
+        }
+
+        await asyncTest("an answer in time counts, and work that ignores cancellation holds nothing up") {
+            expectEqual(await firstAnswer(within: 5) { 7 }, 7)
+            let start = Date()
+            let late = await firstAnswer(within: 0.1) {
+                await withCheckedContinuation { done in
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { done.resume(returning: 7) }
+                }
+            }
+            expectEqual(late, nil)
+            expect(Date().timeIntervalSince(start) < 2)
+        }
+
+        test("synced preferences are brought within the limits of every app") {
+            func limited(_ change: (inout SyncPreferences) -> Void) -> SyncPreferences {
+                var preferences = SyncPreferences(
+                    updatedAt: 1, outdoorPreset: "CUSTOM", radarWindOverlay: false, radarSpeed: 1,
+                    divergenceAlerts: false, divergenceStrict: false
+                )
+                change(&preferences)
+                return preferences.sanitized()
+            }
+            expectEqual(limited { $0.radarSpeed = 0 }.radarSpeed, 1)
+            expectEqual(limited { $0.radarSpeed = 9 }.radarSpeed, 2)
+            expectEqual(limited { $0.alertRainThresholdMm = 40 }.alertRainThresholdMm, 25)
+            expectEqual(limited { $0.alertTempSpreadC = 1 }.alertTempSpreadC, 1.5)
+            expectEqual(limited { $0.customOutdoorMaxWindKmh = 1e300 }.customOutdoorMaxWindKmh, 60)
+            expectEqual(limited { $0.customOutdoorMaxCloudPct = 0 }.customOutdoorMaxCloudPct, 10)
+            let crossed = limited { ($0.customOutdoorMinTempC, $0.customOutdoorMaxTempC) = (30, 10) }
+            expectEqual(crossed.customOutdoorMinTempC, 30)
+            expectEqual(crossed.customOutdoorMaxTempC, 32)
+            expectEqual(limited { _ in }.customOutdoorMaxTempC, nil)
         }
 
         await asyncTest("forecasts survive a restart") {
@@ -5692,6 +5747,41 @@ enum RunTests {
             expectEqual(windCard.heroTempText, "12 mph")
             expect(windCard.gustsMedian[0] != nil)
             expect((windCard.gustsMedian[0] ?? 0) > (windCard.envelopeMedian[0] ?? 0))
+            // A day ahead is about that day only: its noon, its rain without the midnight that ends the chart, and no
+            // numbers of today.
+            let wholeDay = Comparison(
+                grid: TimeGrid(start: noon.addingTimeInterval(12 * 3600), size: 25),
+                modelIDs: [WeatherModel.ecmwf.id, WeatherModel.gfs.id],
+                samples: [
+                    WeatherModel.ecmwf.id: (0..<25).map { sample(Double($0), wind: 5, gusts: 9, rain: $0 == 20 ? 2 : 0) },
+                    WeatherModel.gfs.id: (0..<25).map { sample(Double($0) + 2, wind: 5, gusts: 9, rain: $0 == 24 ? 3 : 0) },
+                ]
+            )
+            let dayCard = ShareCardSnapshot.build(
+                city: lisbon, comparison: wholeDay, summary: nil, metric: .temperature, formatter: formatter,
+                timeLabels: labels, selectedDayTitle: "Tomorrow",
+                dayRain: DailyOutlook.days(in: wholeDay, timeZone: utc).first?.rain, biggestSplit: nil, updatedAt: noon
+            )
+            expectEqual(dayCard.heroTempText, "13°")
+            expectEqual(dayCard.modelRows.map(\.valueText), ["12.0°", "14.0°"])
+            expect(dayCard.subtitle.contains("Tomorrow at 12:00"), dayCard.subtitle)
+            expect(dayCard.footerText.contains("1/2 models see rain (Tomorrow)"), dayCard.footerText)
+            // Noon is the 12th hour of the day the clock goes forward.
+            let paris = TimeZone(identifier: "Europe/Paris")!
+            var parisCalendar = Calendar(identifier: .gregorian)
+            parisCalendar.timeZone = paris
+            let springForward = Comparison(
+                grid: TimeGrid(start: parisCalendar.date(from: DateComponents(year: 2026, month: 3, day: 29))!, size: 24),
+                modelIDs: wholeDay.modelIDs,
+                samples: wholeDay.samples.mapValues { Array($0.prefix(24)) }
+            )
+            let springCard = ShareCardSnapshot.build(
+                city: lisbon, comparison: springForward, summary: nil, metric: .temperature, formatter: formatter,
+                timeLabels: TimeLabels(timeZone: paris, locale: Locale(identifier: "en_US_POSIX"), uses24Hours: true),
+                selectedDayTitle: "Tomorrow", updatedAt: noon
+            )
+            expectEqual(springCard.heroTempText, "12°")
+            expect(springCard.subtitle.contains("Tomorrow at 12:00"), springCard.subtitle)
             expectEqual(ShareCardSnapshot.fileName(for: "  Zürich / Altstadt  "), "skysplit-zurich-altstadt-forecast.png")
             expectEqual(ShareCardSnapshot.fileName(for: "   "), "skysplit-forecast.png")
         }
@@ -7145,6 +7235,18 @@ enum RunTests {
             expectEqual(AccuracyExporter.escapeCSVField("@SUM(A1:A2)"), "'@SUM(A1:A2)")
             expectEqual(AccuracyExporter.escapeCSVField("  =HYPERLINK(\"http://evil\")"), "\"'  =HYPERLINK(\"\"http://evil\"\")\"")
             expectEqual(AccuracyExporter.escapeCSVField("\t=1+2"), "'\t=1+2")
+            expectEqual(AccuracyExporter.escapeCSVField(" \tfoo"), "' \tfoo")
+            expectEqual(AccuracyExporter.escapeCSVField(" foo\tbar"), " foo\tbar")
+
+            // One row for a model that is there under both of its IDs, with its name.
+            let twice = AccuracyHistory(buckets: [WeatherModel.ecmwf.id, "ecmwf_ifs"].map {
+                AccuracyBucket(modelID: $0, day: 20_000, leadHours: 6, sampleCount: 2, temperatureCount: 2, temperatureErrorSum: 1)
+            })
+            let place = City(id: 2, name: "Oslo", latitude: 59, longitude: 10, timeZoneID: "UTC")
+            let rows = AccuracyExporter.exportCSV(city: place, report: AccuracyReport(), history: twice)
+                .split(whereSeparator: \.isNewline).filter { $0.hasPrefix("daily_bucket") }
+            expectEqual(rows.count, 1)
+            expect(rows.first?.contains("ecmwf_ifs,\(WeatherModel.ecmwf.name),") == true, "\(rows)")
             // Plain negative numbers (e.g. temperature/wind bias) stay numeric in numeric columns, while text columns neutralize them!
             expectEqual(AccuracyExporter.escapeCSVField("-0.850", allowSignedNumber: true), "-0.850")
             expectEqual(AccuracyExporter.escapeCSVField("-12", allowSignedNumber: true), "-12")
@@ -8837,6 +8939,13 @@ enum RunTests {
             expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, sanJoseCA], qualifier: "California"), [sanJoseCA])
             expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, sanJoseCA], qualifier: "CR"), [sanJoseCR])
             expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, sanJoseCA], qualifier: "Nonexistent"), [sanJoseCR, sanJoseCA])
+            // Two letters are a code or a word, not a part of "United States". One known qualifier is better than none.
+            expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCA, sanJoseCR], qualifier: "ES"), [sanJoseCA, sanJoseCR])
+            expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, sanJoseCA], qualifier: "California, USA"), [sanJoseCA])
+            for (region, code) in [("Washington", "WA"), ("Illinois", "IL"), ("Ohio", "OH"), ("Kentucky", "KY"), ("Connecticut", "CT")] {
+                let state = City(id: 3, name: "San Jose", region: region, country: "United States", countryCode: "US", latitude: 40, longitude: -90, timeZoneID: "America/Chicago")
+                expectEqual(ForecastAPI.filterGeocodingResults([sanJoseCR, state], qualifier: code), [state])
+            }
         }
 
         test("Saved-city disambiguation, safe reordering, and glance pruning prevent deleted/future resurrection") {
@@ -11549,11 +11658,16 @@ enum RunTests {
                 "GET /api/v1/weather?city=New%00York HTTP/1.1\r\n\r\n",
                 "GET /api/v1/health\u{0000} HTTP/1.1\r\n\r\n",
                 "GET /api/v1/weather\\secret HTTP/1.1\r\n\r\n",
+                "GET /api/v1/health HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n",
+                "GET /api/v1/health HTTP/1.1\r\nHost: a\r\ncontent-length: 5\r\n\r\n",
             ]
             for raw in badRequests {
                 let resp = HomeAssistantAPI.handleRawRequest(Data(raw.utf8), remoteHost: "127.0.0.1", snapshot: snapshot)
                 expect(resp.statusCode == 400, "expected 400 for: \(raw.debugDescription)")
             }
+
+            let emptyBody = Data("GET /api/v1/health HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\n\r\n".utf8)
+            expectEqual(HomeAssistantAPI.handleRawRequest(emptyBody, remoteHost: "127.0.0.1", snapshot: snapshot).statusCode, 200)
 
             // '+' in query decodes to space (New+York -> New York) and X-Content-Type-Options: nosniff header emitted
             let plusResp = HomeAssistantAPI.handleRawRequest(Data("GET /api/v1/weather?city=New+York HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".utf8), remoteHost: "127.0.0.1", snapshot: snapshot)

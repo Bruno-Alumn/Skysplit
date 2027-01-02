@@ -822,6 +822,7 @@ private struct TopLeftHudBar: View {
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(Theme.warning(scheme))
                             .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 0))
+                            .environment(\.layoutDirection, .leftToRight) // North-east is to the right in every language.
                         Text("Cells → \(track.compassDirection) · \(speed)")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(.primary)
@@ -871,6 +872,7 @@ private struct WindBadge: View {
                 Image(systemName: "location.north.fill")
                     .font(.system(size: 9, weight: .bold))
                     .rotationEffect(.degrees(direction.isFinite ? direction + 180 : 0))
+                    .environment(\.layoutDirection, .leftToRight) // North-east is to the right in every language.
                 Text("\(speed) \(WindStream.compassPoint(direction))")
             }
         }

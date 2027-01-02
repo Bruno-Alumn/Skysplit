@@ -1,6 +1,28 @@
 // SPDX-License-Identifier: LGPL-3.0-only
 import Foundation
 
+/// The answer of `work`, or nil when it takes longer than `seconds`. Doesn't wait for work that ignores cancellation,
+/// as a task group would.
+func firstAnswer<T: Sendable>(within seconds: TimeInterval, _ work: @escaping @Sendable () async -> T) async -> T? {
+    let answers = AsyncStream<T?> { continuation in
+        let worker = Task {
+            continuation.yield(await work())
+            continuation.finish()
+        }
+        let timer = Task {
+            guard (try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))) != nil else { return }
+            continuation.yield(nil)
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in
+            worker.cancel()
+            timer.cancel()
+        }
+    }
+    for await answer in answers { return answer }
+    return nil
+}
+
 /// How answers and failures change the forecasts on screen. Shared by the Mac and iOS apps.
 enum RefreshRules {
     /// An old forecast is better than none when the network is down. Up to a point.

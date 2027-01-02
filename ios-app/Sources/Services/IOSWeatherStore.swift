@@ -223,9 +223,11 @@ final class IOSWeatherStore: ObservableObject {
     @Published private(set) var aemetAPIKey: String?
     private var currentHistory = AccuracyHistory()
     private var refreshTask: Task<Void, Never>?
+    private var aemetTask: Task<Void, Never>?
     private var pendingRebuildTask: Task<Void, Never>?
     private var airQualityTask: Task<Void, Never>?
     private var warningsTask: Task<Void, Never>?
+    private var hasLoadedWarnings = false
     private var accuracyTask: Task<Void, Never>?
     private var cityGlancesTask: Task<Void, Never>?
     private var networkMonitor: NWPathMonitor?
@@ -743,8 +745,20 @@ final class IOSWeatherStore: ObservableObject {
             } ?? true)
         if stale && !isRefreshing && (!isOffline || isWaiting) {
             refresh(force: false)
-        } else if returningFromBackground && tab == .radar {
-            refreshCityGlances()
+        } else if !isRefreshing {
+            // Going to the background may also have cancelled what loads next to the forecasts.
+            if !hasCityAccuracy {
+                loadCachedAccuracy(for: city)
+            }
+            if showAirQuality && airQuality == nil && !isOffline {
+                refreshAirQuality(for: city, force: false)
+            }
+            if !hasLoadedWarnings && !isOffline && ForecastAPI.officialWarningsEndpoint(for: city) != nil {
+                refreshOfficialWarnings(for: city, force: false)
+            }
+            if returningFromBackground && tab == .radar {
+                refreshCityGlances()
+            }
         }
         if tab == .radar {
             radar.resumeFromInactive(for: city, isDemo: false)
@@ -872,6 +886,8 @@ final class IOSWeatherStore: ObservableObject {
         networkRecoveryTask?.cancel()
         networkRecoveryTask = nil
         cancelRefresh()
+        aemetTask?.cancel()
+        aemetTask = nil
         airQualityTask?.cancel()
         airQualityTask = nil
         warningsTask?.cancel()
@@ -915,6 +931,8 @@ final class IOSWeatherStore: ObservableObject {
             if isDemoMode {
                 seedDemoWeather(for: newCity)
             } else {
+                aemetTask?.cancel()
+                aemetTask = nil
                 forecasts = [:]
                 statuses = [:]
                 refreshFailed = false
@@ -924,6 +942,11 @@ final class IOSWeatherStore: ObservableObject {
                 daylight = []
                 airQuality = nil
                 officialWarnings = []
+                hasLoadedWarnings = false
+                advisories = []
+                accuracy = AccuracyReport()
+                accuracyTrend = AccuracyTrend()
+                currentHistory = AccuracyHistory()
                 hasCityAccuracy = false
                 refresh(force: false)
             }
@@ -1054,6 +1077,12 @@ final class IOSWeatherStore: ObservableObject {
         }
     }
 
+    /// Shows an hour of the next 48 on the chart. Insights and advisories are about those, not about a selected day.
+    func showHour(_ hour: Int) {
+        selectedDayIndex = nil
+        scrubber.scrubbedHour = hour
+    }
+
     // MARK: - Refreshing
 
     func refresh(force: Bool = true) {
@@ -1101,24 +1130,11 @@ final class IOSWeatherStore: ObservableObject {
             }
             var hasChanges = false
             await self.forecastService.fetchAll(for: targetCity, aemetAPIKey: cleanAEMET, force: force) { [weak self] model, outcome in
-                guard let self, !Task.isCancelled, self.city?.id == targetCity.id else { return }
-                switch outcome {
-                case let .loaded(forecast, isStale):
-                    self.forecasts[model.id] = forecast
-                    self.statuses[model.id] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
+                guard let self, !Task.isCancelled, self.city?.id == targetCity.id,
+                      RefreshRules.accepts(model, requestKey: cleanAEMET, currentKey: self.aemetAPIKey ?? "") else { return }
+                if self.apply(outcome, to: model) {
                     hasChanges = true
                     self.scheduleCoalescedRebuild()
-                case let .failed(err):
-                    let existing = self.forecasts[model.id]
-                    if let existing, RefreshRules.keeps(existing, afterFinalFailure: err.isFinal, now: Date()) {
-                        self.statuses[model.id] = .loaded(fetchedAt: existing.fetchedAt, isStale: true)
-                    } else {
-                        self.statuses[model.id] = .failed(err)
-                        if self.forecasts.removeValue(forKey: model.id) != nil {
-                            hasChanges = true
-                            self.scheduleCoalescedRebuild()
-                        }
-                    }
                 }
             }
             guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
@@ -1148,6 +1164,24 @@ final class IOSWeatherStore: ObservableObject {
             refreshAirQuality(for: targetCity, force: force)
         }
         refreshOfficialWarnings(for: targetCity, force: force)
+    }
+
+    /// Returns whether the forecasts changed.
+    private func apply(_ outcome: ModelOutcome, to model: WeatherModel) -> Bool {
+        switch outcome {
+        case let .loaded(forecast, isStale):
+            forecasts[model.id] = forecast
+            statuses[model.id] = .loaded(fetchedAt: forecast.fetchedAt, isStale: isStale)
+            return true
+        case let .failed(failure):
+            if let existing = forecasts[model.id],
+               RefreshRules.keeps(existing, afterFinalFailure: failure.isFinal, now: Date()) {
+                statuses[model.id] = .loaded(fetchedAt: existing.fetchedAt, isStale: true)
+                return false
+            }
+            statuses[model.id] = .failed(failure)
+            return forecasts.removeValue(forKey: model.id) != nil
+        }
     }
 
     /// Shows what is on disk while the network answers, which can take a minute on a bad connection.
@@ -1212,11 +1246,18 @@ final class IOSWeatherStore: ObservableObject {
 
     private func refreshOfficialWarnings(for targetCity: City, force: Bool) {
         warningsTask?.cancel()
+        guard ForecastAPI.officialWarningsEndpoint(for: targetCity) != nil else {
+            officialWarnings = []
+            hasLoadedWarnings = true
+            refreshSevereAdvisories()
+            return
+        }
         warningsTask = Task { [weak self] in
             guard let self else { return }
             let entry = await self.forecastService.fetchOfficialWarningsCache(for: targetCity, force: force)
             guard !Task.isCancelled, self.city?.id == targetCity.id else { return }
             self.officialWarnings = entry?.warnings ?? []
+            self.hasLoadedWarnings = entry != nil
             self.refreshSevereAdvisories()
         }
     }
@@ -1411,9 +1452,48 @@ final class IOSWeatherStore: ObservableObject {
         let trimmed = key?.trimmingCharacters(in: .whitespacesAndNewlines)
         let normalized = (trimmed?.isEmpty == false) ? trimmed : nil
         guard normalized != aemetAPIKey else { return }
+        // At launch the key only becomes known: what it brought before is still good.
+        let isReplaced = aemetAPIKey != nil
         aemetAPIKey = normalized
-        if let city, AEMET.isInSpain(city: city), !isDemoMode {
-            refresh(force: true)
+        guard hasStarted, !isDemoMode else { return }
+        guard let city, AEMET.isInSpain(city: city) else {
+            if isReplaced { Task { [forecastService] in await forecastService.purgeAEMETCache() } }
+            return
+        }
+        if let key = normalized {
+            if comparison != nil {
+                refreshAEMETOnly(for: city, apiKey: key, purgesCache: isReplaced)
+            } else {
+                Task { [weak self] in
+                    if isReplaced { await self?.forecastService.purgeAEMETCache() }
+                    guard let self, self.aemetAPIKey == key else { return }
+                    self.refresh(force: true)
+                }
+            }
+        } else {
+            aemetTask?.cancel()
+            aemetTask = nil
+            forecasts[WeatherModel.aemet.id] = nil
+            statuses[WeatherModel.aemet.id] = .needsKey
+            Task { [forecastService] in await forecastService.purgeAEMETCache() }
+            rebuild()
+        }
+    }
+
+    private func refreshAEMETOnly(for targetCity: City, apiKey: String, purgesCache: Bool) {
+        aemetTask?.cancel()
+        statuses[WeatherModel.aemet.id] = .loading
+        aemetTask = Task { [weak self] in
+            guard let self else { return }
+            if purgesCache { await self.forecastService.purgeAEMETCache() }
+            guard !Task.isCancelled else { return }
+            guard let outcome = await self.forecastService.fetchAEMET(for: targetCity, apiKey: apiKey, force: true) else {
+                return
+            }
+            guard !Task.isCancelled, self.city?.id == targetCity.id, self.aemetAPIKey == apiKey else { return }
+            if self.apply(outcome, to: .aemet) { self.rebuild() }
+            self.updateAccuracy(for: targetCity)
+            self.refreshCityGlances()
         }
     }
 
@@ -1650,11 +1730,12 @@ final class IOSWeatherStore: ObservableObject {
         return ShareCardSnapshot.build(
             city: city,
             comparison: active,
-            summary: summary,
+            summary: (selectedDayIndex ?? 0) == 0 ? summary : nil,
             metric: metric,
             formatter: formatter,
             timeLabels: timeLabels,
             selectedDayTitle: dayTitle,
+            dayRain: selectedDay?.rain,
             biggestSplit: selectedDay == nil ? biggestSplit : nil,
             updatedAt: lastUpdated
         )

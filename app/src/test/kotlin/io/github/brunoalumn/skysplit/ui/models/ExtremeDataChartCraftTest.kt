@@ -911,6 +911,42 @@ class ExtremeDataChartCraftTest {
             assertEquals("18 km/h", ShareCardRenderer.formatPosterHeroValue(dryComp, MetricKind.WIND, AppSettings(windUnit = WindUnit.KMH)))
             assertEquals("--°", ShareCardRenderer.formatPosterHeroValue(dryComp.copy(hourly = emptyList()), MetricKind.TEMP, AppSettings()))
 
+            // A day ahead is about that day only: its noon and its rain, without the split of another day
+            val midnight = startEpoch - 4 * hourMs
+            val dayAhead = dryComp.copy(
+                hourly = dryHours.mapIndexed { i, dry ->
+                    val hour = dry.copy(epochMillis = midnight + i * hourMs)
+                    if (i != 36) hour else hour.copy(temperatureC = MetricEnvelope(21.0, 20.0, 22.0, 2.0, count = 4))
+                },
+                days = listOf(0, 24).mapIndexed { index, first ->
+                    io.github.brunoalumn.skysplit.core.model.DailyOutlookDay(
+                        dayIndex = index,
+                        startMillis = midnight + first * hourMs,
+                        endMillis = midnight + (first + 24) * hourMs,
+                        firstHourIndex = first,
+                        lastHourIndex = first + 23,
+                    )
+                },
+            )
+            assertEquals("21°", ShareCardRenderer.formatPosterHeroValue(dayAhead, MetricKind.TEMP, AppSettings(), selectedDayIndex = 1))
+            assertEquals("8°", ShareCardRenderer.formatPosterHeroValue(dayAhead, MetricKind.TEMP, AppSettings(), selectedDayIndex = 0))
+            // Noon is the 12th hour of the day the clock goes forward
+            val parisMidnight = 1_774_738_800_000L
+            val springForward = dayAhead.copy(
+                city = dayAhead.city.copy(timeZoneId = "Europe/Paris"),
+                hourly = dayAhead.hourly.mapIndexed { i, hour ->
+                    hour.copy(
+                        epochMillis = parisMidnight + (i - 24) * hourMs,
+                        temperatureC = MetricEnvelope(i.toDouble(), i - 1.0, i + 1.0, 2.0, count = 4),
+                    )
+                },
+            )
+            assertEquals("35°", ShareCardRenderer.formatPosterHeroValue(springForward, MetricKind.TEMP, AppSettings(), selectedDayIndex = 1))
+            assertEquals(
+                "Dry outlook (Tomorrow)",
+                ShareCardRenderer.buildPosterFooter(dayAhead, MetricKind.TEMP, AppSettings(), use24Hour = true, selectedDayIndex = 1),
+            )
+
             // 2. Day-anchored X-axis ticks on 48h window (`Now`, `Mon 16`, `Tue 04`, `Tue 15`, `Wed 03`)
             val epochs48 = LongArray(48) { dryHours[it].epochMillis }
             val ticks24h = ShareCardRenderer.buildPosterAxisTicks(epochs48, selectedDayIndex = 0, timeZoneId = "UTC", use24Hour = true)

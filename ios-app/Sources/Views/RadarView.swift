@@ -499,12 +499,16 @@ struct RadarView: View {
                 payload: pin
             )
         }
+        let bottomClearance: Double = dynamicTypeSize.isAccessibilitySize ? 196 : 158
         let placed = radar.camera.placeCityPins(
             candidates,
             activeLocation: radar.cityPoint,
             viewportWidth: Double(canvasSize.width),
             viewportHeight: Double(canvasSize.height),
-            tileSize: Double(RadarTimeline.tileSize)
+            tileSize: Double(RadarTimeline.tileSize),
+            edgeInsetX: 74,
+            topInset: 112,
+            bottomInset: bottomClearance
         )
 
         ZStack(alignment: .topLeading) {
@@ -852,11 +856,12 @@ struct RadarView: View {
                                     Button { radar.zoomStep(1) } label: {
                                         Image(systemName: "plus")
                                             .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(.primary)
+                                            .foregroundStyle(radar.canZoomIn ? Color.primary : Color.secondary.opacity(0.45))
                                             .frame(width: 44, height: 44)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .disabled(!radar.canZoomIn)
                                     .accessibilityLabel("Zoom in radar")
 
                                     Rectangle()
@@ -866,11 +871,12 @@ struct RadarView: View {
                                     Button { radar.zoomStep(-1) } label: {
                                         Image(systemName: "minus")
                                             .font(.footnote.weight(.semibold))
-                                            .foregroundStyle(.primary)
+                                            .foregroundStyle(radar.canZoomOut ? Color.primary : Color.secondary.opacity(0.45))
                                             .frame(width: 44, height: 44)
                                             .contentShape(Rectangle())
                                     }
                                     .buttonStyle(.plain)
+                                    .disabled(!radar.canZoomOut)
                                     .accessibilityLabel("Zoom out radar")
                                 }
                                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -923,10 +929,12 @@ struct RadarView: View {
                     }
                     .padding(.bottom, 8)
 
-                    playbackHUD(strokeWidth: strokeWidth)
-                        .frame(maxWidth: isRegularWidth ? 620 : .infinity)
-                        .padding(.horizontal, isRegularWidth ? 20 : 12)
-                        .padding(.bottom, isRegularWidth ? 16 : 10)
+                    if hasTimeline {
+                        playbackHUD(strokeWidth: strokeWidth)
+                            .frame(maxWidth: isRegularWidth ? 620 : .infinity)
+                            .padding(.horizontal, isRegularWidth ? 20 : 12)
+                            .padding(.bottom, isRegularWidth ? 16 : 10)
+                    }
                 }
             }
         }
@@ -1072,16 +1080,23 @@ struct RadarView: View {
                             .fixedSize(horizontal: true, vertical: false)
                     }
 
-                    (
-                        Text(scaleTicks)
-                            .font(.system(size: tickSize, weight: .medium).monospacedDigit())
-                            .foregroundStyle(secondaryInk)
-                        + Text("\u{00A0}")
-                            .font(.system(size: tickSize, weight: .medium))
-                        + Text(rateUnit)
+                    HStack(spacing: 3) {
+                        ForEach(Array(RadarIntensityScale.stops.enumerated()), id: \.offset) { idx, stop in
+                            if idx > 0 {
+                                Text("·")
+                                    .font(.system(size: tickSize, weight: .medium))
+                                    .foregroundStyle(secondaryInk)
+                                    .accessibilityHidden(true)
+                            }
+                            Text(stop.rateLabel(for: store.precipitationUnit))
+                                .font(.system(size: tickSize, weight: .medium).monospacedDigit())
+                                .foregroundStyle(secondaryInk)
+                        }
+                        Text(rateUnit)
                             .font(.system(size: tickSize, weight: .semibold).monospacedDigit())
                             .foregroundStyle(contrast == .increased ? Color.primary : secondaryInk)
-                    )
+                            .padding(.leading, 1)
+                    }
                     .lineLimit(1)
                     .minimumScaleFactor(0.78)
                     .fixedSize(horizontal: true, vertical: false)
@@ -1107,6 +1122,7 @@ struct RadarView: View {
                             .font(.system(size: 10.5, weight: .bold))
                             .foregroundStyle(IOSTheme.accent(scheme, contrast: contrast))
                             .rotationEffect(.degrees(track.bearingToDegrees.isFinite ? track.bearingToDegrees : 45))
+                            .environment(\.layoutDirection, .leftToRight) // North-east is to the right in every language.
                             .accessibilityHidden(true)
                         Text("Moving \(track.compassDirection) · \(speed)")
                             .font(.caption2.weight(.semibold))
@@ -1142,6 +1158,7 @@ struct RadarView: View {
                 .font(.system(size: 10, weight: .bold))
                 .foregroundStyle(contrast == .increased ? Color.primary : Color.primary.opacity(0.78))
                 .rotationEffect(.degrees(wind.directionDegrees.isFinite ? wind.directionDegrees + 180 : 0))
+                .environment(\.layoutDirection, .leftToRight) // North-east is to the right in every language.
                 .accessibilityHidden(true)
             Text("\(speed) \(compass)")
                 .font(.caption2.weight(.semibold))
@@ -1400,6 +1417,7 @@ struct RadarView: View {
 // MARK: - Custom Precision Instrument Scrubber (>= 44pt Vertical Hit Area + Now-Aligned Axis Labels)
 
 private struct RadarInstrumentScrubber: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let timeline: RadarTimeline?
     let frameIndex: Int
     let timeLabels: TimeLabels
@@ -1610,7 +1628,7 @@ private struct RadarInstrumentScrubber: View {
                         .shadow(color: Color.black.opacity(scheme == .dark ? 0.45 : 0.24), radius: 2.5, y: 1)
                         .frame(width: thumbSize, height: thumbSize)
                         .position(x: thumbX, y: trackCenterY)
-                        .animation(.easeOut(duration: 0.12), value: isDragging)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isDragging)
                 }
             }
             .environment(\.layoutDirection, .leftToRight)

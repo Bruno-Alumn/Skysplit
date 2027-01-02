@@ -18,6 +18,7 @@ import io.github.brunoalumn.skysplit.core.model.AppSettings
 import io.github.brunoalumn.skysplit.core.model.City
 import io.github.brunoalumn.skysplit.core.model.ComparisonData
 import io.github.brunoalumn.skysplit.core.model.ThemeMode
+import io.github.brunoalumn.skysplit.data.location.LocationProvider
 import io.github.brunoalumn.skysplit.data.store.AppStore
 import io.github.brunoalumn.skysplit.data.store.PersistedAppState
 import kotlinx.coroutines.CancellationException
@@ -369,7 +370,8 @@ class ConsensusWidgetProvider : AppWidgetProvider() {
             nowMillis: Long = System.currentTimeMillis(),
         ): CachedWidgetData {
             val persisted = store.readSettings()
-            val city = resolveActiveCity(persisted)
+            // What the app shows until a city is chosen.
+            val city = resolveActiveCity(persisted) ?: LocationProvider.defaultCityForTimeZone()
 
             val comparison = if (city != null) {
                 val cached = store.readForecastCache(

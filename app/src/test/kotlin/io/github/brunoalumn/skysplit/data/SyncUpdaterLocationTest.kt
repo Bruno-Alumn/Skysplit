@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -298,6 +299,98 @@ class SyncUpdaterLocationTest {
             server.stop()
             serverScope.cancel()
         }
+    }
+
+    @Test
+    fun `a peer that trickles bytes or never answers is given up in time`() = runBlocking {
+        java.net.ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1")).use { slowPeer ->
+            val trickle = Thread {
+                runCatching {
+                    while (true) {
+                        val client = slowPeer.accept()
+                        Thread {
+                            runCatching {
+                                while (true) {
+                                    client.getOutputStream().write('A'.code)
+                                    Thread.sleep(50)
+                                }
+                            }
+                        }.apply { isDaemon = true }.start()
+                    }
+                }
+            }.apply { isDaemon = true }
+            trickle.start()
+
+            // Each byte comes in time, but the whole answer doesn't.
+            val start = System.nanoTime()
+            val failure = runCatching {
+                SyncTcpTransport.exchangeWithVerifiedPeer("127.0.0.1", slowPeer.localPort, timeoutMillis = 300) { "hello" }
+            }.exceptionOrNull()
+            assertTrue(failure is java.net.SocketTimeoutException, "$failure")
+            assertTrue((System.nanoTime() - start) / 1_000_000L < 6_000L)
+
+            // Leaving doesn't wait for the peer either.
+            val left = System.nanoTime()
+            val exchange = launch(Dispatchers.IO) {
+                SyncTcpTransport.exchangeWithVerifiedPeer("127.0.0.1", slowPeer.localPort, timeoutMillis = 30_000) { "hello" }
+            }
+            kotlinx.coroutines.delay(300)
+            exchange.cancel()
+            exchange.join()
+            assertTrue((System.nanoTime() - left) / 1_000_000L < 10_000L)
+        }
+    }
+
+    @Test
+    fun `TCP server refuses more connections than it can serve and closes the open ones when stopped`() = runBlocking {
+        val serverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val server = SyncTcpServer(port = 0, scope = serverScope) { _, _ -> null }
+        val sockets = ArrayList<java.net.Socket>()
+        fun isClosed(socket: java.net.Socket): Boolean = runCatching { socket.getInputStream().read() == -1 }
+            .getOrElse { it !is java.net.SocketTimeoutException }
+        try {
+            val port = server.start().getOrThrow()
+            repeat(17) { sockets += java.net.Socket("127.0.0.1", port).apply { soTimeout = 2_000 } }
+            assertTrue(isClosed(sockets.last()))
+            sockets.first().soTimeout = 200
+            assertFalse(isClosed(sockets.first()))
+            server.stop()
+            sockets.first().soTimeout = 2_000
+            assertTrue(isClosed(sockets.first()))
+            // A connection cut off by stop() does not keep its place, whenever that happens.
+            repeat(40) {
+                java.net.Socket("127.0.0.1", server.start().getOrThrow()).close()
+                server.stop()
+            }
+            val again = java.net.Socket("127.0.0.1", server.start().getOrThrow()).apply { soTimeout = 200 }
+            sockets += again
+            assertFalse(isClosed(again))
+        } finally {
+            server.stop()
+            sockets.forEach { it.close() }
+            serverScope.cancel()
+        }
+    }
+
+    @Test
+    fun `two-letter qualifiers are codes or words, and one known qualifier is better than none`() {
+        fun city(name: String, region: String, country: String, code: String) =
+            City(id = "$name-$code", name = name, region = region, country = country, countryCode = code, latitude = 1.0, longitude = 1.0, timeZoneId = "UTC")
+        val ohio = city("Toledo", "Ohio", "United States", "US")
+        val spain = city("Toledo", "Castilla-La Mancha", "Spain", "ES")
+        fun search(vararg qualifiers: String) =
+            io.github.brunoalumn.skysplit.data.network.ForecastClient.filterByQualifiers(listOf(ohio, spain), qualifiers.toList())
+        assertEquals(listOf(spain), search("es"))
+        assertEquals(listOf(ohio), search("ohio", "usa"))
+        assertEquals(listOf(ohio), search("oh"))
+        assertEquals(listOf(spain), search("la"))
+        val kentucky = city("Toledo", "Kentucky", "United States", "US")
+        assertEquals(
+            listOf(kentucky),
+            io.github.brunoalumn.skysplit.data.network.ForecastClient.filterByQualifiers(listOf(spain, kentucky), listOf("ky")),
+        )
+        assertEquals(listOf(ohio, spain), search("in"))
+        assertEquals(listOf(ohio, spain), search())
     }
 
     @Test

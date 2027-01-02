@@ -4,6 +4,20 @@
 - [Changelog for v4.x](docs/CHANGELOG_4.x.md)
 
 
+# Skysplit 2.16.15
+
+**Android, Mac, iOS/iPadOS & Home Assistant — Honest Share Cards, Custom Outdoor Limits on iPhone, Steadier Widgets & Sync**
+- **Android, Mac, iPhone & iPad:** the share card of a day ahead shows that day's noon, agreement and rain, and says so, instead of mixing in the numbers of right now
+- **iPhone & iPad:** the outdoor window stays visible when there is none and says why, jumps the chart to its first hour when tapped (also while another day is selected, like the biggest split and advisories), and the **Custom** preset can be edited in Settings
+- **iPhone & iPad:** opening the app in Spain with an AEMET key no longer downloads every model again, switching cities no longer shows the accuracy and advisories of the last one, and warnings and air quality that were interrupted by leaving the app load when you return
+- **iPhone & iPad:** radar zoom buttons dim at their limits, city pins keep clear of the controls, a loading radar shows one message instead of two, the rain scale and the wind and storm arrows are correct in right-to-left languages, and more animations respect Reduce Motion. With Increase Contrast, VoiceOver says the name of each switch
+- **Android:** widgets and background alerts work with the suggested city before one is saved, and its accuracy history is no longer deleted. Opening a rain notification loads the radar after Android closed the app
+- **Android:** a slow or stuck device on the network can no longer hold up sync
+- **Mac, iPhone & iPad:** forecasts of a refused or replaced AEMET key are removed, a small clock correction no longer hides saved forecasts while offline, and a slow place name lookup no longer delays the forecast
+- **Android, Mac, iPhone & iPad:** searching for "Toledo, ES" no longer matches "United States", and sync keeps alert and outdoor limits the same on all devices
+- **Home Assistant:** "mainly clear" is now sunny or clear-night everywhere, one model alone no longer counts as agreement, and MET Norway hours without a symbol use the next one. Redirects are not followed: enter the final address of a peer that is behind a proxy
+
+
 # Skysplit 2.16.14
 
 **Android, Mac, iOS/iPadOS & Home Assistant — Updater & Sync Reliability, ECMWF Step Accuracy, Parser Hardening & RTL/Accessibility Polish**

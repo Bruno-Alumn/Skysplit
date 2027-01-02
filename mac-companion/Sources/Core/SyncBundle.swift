@@ -468,17 +468,20 @@ struct SyncPreferences: Codable, Equatable, Sendable {
 
     func sanitized() -> SyncPreferences {
         var copy = self
-        copy.radarSpeed = min(max(radarSpeed, 0), 2)
-        copy.alertRainThresholdMm = alertRainThresholdMm.flatMap { $0.isFinite ? min(max($0, 0.5), 50.0) : nil }
-        copy.alertTempSpreadC = alertTempSpreadC.flatMap { $0.isFinite ? min(max($0, 1.0), 25.0) : nil }
+        copy.radarSpeed = radarSpeed >= 2 ? 2 : 1
+        copy.alertRainThresholdMm = alertRainThresholdMm.flatMap { $0.isFinite ? min(max($0, 0.5), 25.0) : nil }
+        copy.alertTempSpreadC = alertTempSpreadC.flatMap { $0.isFinite ? min(max($0, 1.5), 15.0) : nil }
         copy.quietHoursStartHour = quietHoursStartHour.map { (($0 % 24) + 24) % 24 }
         copy.quietHoursEndHour = quietHoursEndHour.map { (($0 % 24) + 24) % 24 }
-        copy.customOutdoorMaxWindKmh = customOutdoorMaxWindKmh.flatMap { $0.isFinite ? min(max($0, 5.0), 120.0) : nil }
-        copy.customOutdoorMaxCloudPct = customOutdoorMaxCloudPct.flatMap { $0.isFinite ? min(max($0, 0.0), 100.0) : nil }
-        copy.customOutdoorMinTempC = customOutdoorMinTempC.flatMap { $0.isFinite ? min(max($0, -40.0), 50.0) : nil }
-        copy.customOutdoorMaxTempC = customOutdoorMaxTempC.flatMap { $0.isFinite ? min(max($0, -40.0), 55.0) : nil }
-        if let lo = copy.customOutdoorMinTempC, let hi = copy.customOutdoorMaxTempC, lo > hi {
-            copy.customOutdoorMaxTempC = lo
+        copy.customOutdoorMaxWindKmh = customOutdoorMaxWindKmh.flatMap { $0.isFinite ? min(max($0, 10.0), 60.0) : nil }
+        copy.customOutdoorMaxCloudPct = customOutdoorMaxCloudPct.flatMap { $0.isFinite ? min(max($0, 10.0), 100.0) : nil }
+        let safeMin = customOutdoorMinTempC.flatMap { $0.isFinite ? min(max($0, -20.0), 35.0) : nil }
+        let rawMax = customOutdoorMaxTempC.flatMap { $0.isFinite ? min(max($0, -18.0), 45.0) : nil }
+        copy.customOutdoorMinTempC = safeMin
+        if let lo = safeMin, let hi = rawMax {
+            copy.customOutdoorMaxTempC = min(max(hi, lo + 2.0), 45.0)
+        } else {
+            copy.customOutdoorMaxTempC = rawMax
         }
         return copy
     }

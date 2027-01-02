@@ -401,6 +401,7 @@ struct HairlineDivider: View {
 private struct HighContrastSwitchToggleStyle: ToggleStyle {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         let onFill = IOSTheme.accent(scheme, contrast: contrast)
@@ -409,40 +410,46 @@ private struct HighContrastSwitchToggleStyle: ToggleStyle {
             ? (scheme == .dark ? Color.white.opacity(0.80) : Color.black.opacity(0.55))
             : IOSTheme.controlBorder(scheme, contrast: contrast)
         let thumbBorder = scheme == .dark ? Color.black.opacity(0.45) : Color.black.opacity(0.38)
+        let toggleAction: () -> Void = {
+            if reduceMotion {
+                configuration.isOn.toggle()
+            } else {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    configuration.isOn.toggle()
+                }
+            }
+        }
 
         HStack(alignment: .center, spacing: 12) {
             configuration.label
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    configuration.isOn.toggle()
-                }
-            } label: {
-                ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                    Capsule()
-                        .fill(configuration.isOn ? onFill : offFill)
-                        .overlay(
-                            Capsule()
-                                .strokeBorder(trackBorder, lineWidth: 1.5)
-                        )
-                        .frame(width: 51, height: 31)
+            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
+                Capsule()
+                    .fill(configuration.isOn ? onFill : offFill)
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(trackBorder, lineWidth: 1.5)
+                    )
+                    .frame(width: 51, height: 31)
 
-                    Circle()
-                        .fill(Color.white)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(thumbBorder, lineWidth: 1.0)
-                        )
-                        .frame(width: 25, height: 25)
-                        .padding(3)
-                }
-                .frame(minWidth: 51, minHeight: 44)
-                .contentShape(Rectangle())
+                Circle()
+                    .fill(Color.white)
+                    .overlay(
+                        Circle()
+                            .strokeBorder(thumbBorder, lineWidth: 1.0)
+                    )
+                    .frame(width: 25, height: 25)
+                    .padding(3)
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(.isButton)
-            .accessibilityValue(configuration.isOn ? "On" : "Off")
+            .frame(minWidth: 51, minHeight: 44)
+            .accessibilityHidden(true)
         }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: toggleAction)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(configuration.isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+        .accessibilityAction(.default, toggleAction)
     }
 }
 
@@ -488,6 +495,7 @@ private struct ContrastBorderedCapsuleModifier: ViewModifier {
 /// single-row overflows at larger text sizes, and adapt to a uniform 2-column grid (half-width
 /// trailing slot for 5 items) at `AX3–AX5` so every option stays immediately visible and tappable.
 struct IOSSegmentedBar<Item: Hashable>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let items: [Item]
     @Binding var selection: Item
     var compact = false
@@ -666,8 +674,12 @@ struct IOSSegmentedBar<Item: Hashable>: View {
                     ForEach(row, id: \.self) { item in
                         let isSelected = selection == item
                         Button {
-                            withAnimation(.easeOut(duration: 0.16)) {
+                            if reduceMotion {
                                 selection = item
+                            } else {
+                                withAnimation(.easeOut(duration: 0.16)) {
+                                    selection = item
+                                }
                             }
                         } label: {
                             Text(title(item))
@@ -736,8 +748,12 @@ struct IOSSegmentedBar<Item: Hashable>: View {
         let rowContent = ForEach(items, id: \.self) { item in
             let isSelected = selection == item
             Button {
-                withAnimation(.easeOut(duration: 0.16)) {
+                if reduceMotion {
                     selection = item
+                } else {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        selection = item
+                    }
                 }
             } label: {
                 Text(title(item))
@@ -855,6 +871,7 @@ private struct BalancedSegmentedRowLayout: Layout {
 /// edge-fade mask along overflowing directions (so characters dissolve cleanly before touching the
 /// rounded track frame), while preserving crisp Light, Dark, and Increase Contrast borders.
 private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let selection: Item
     let isFirstSelected: Bool
     let trackRadius: CGFloat
@@ -902,8 +919,12 @@ private struct ScrollableSegmentedTrack<Item: Hashable, Content: View>: View {
                     }
                 }
                 .onChange(of: selection) { _, newValue in
-                    withAnimation(.easeOut(duration: 0.18)) {
+                    if reduceMotion {
                         proxy.scrollTo(newValue, anchor: .center)
+                    } else {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            proxy.scrollTo(newValue, anchor: .center)
+                        }
                     }
                 }
         }

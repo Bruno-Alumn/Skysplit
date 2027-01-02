@@ -6,6 +6,7 @@ import io.github.brunoalumn.skysplit.core.engine.AirQualityMetrics
 import io.github.brunoalumn.skysplit.core.engine.ConsensusEngine
 import io.github.brunoalumn.skysplit.core.engine.SevereWeatherEngine
 import io.github.brunoalumn.skysplit.core.engine.SolarCalculator
+import io.github.brunoalumn.skysplit.core.engine.Formatters
 import io.github.brunoalumn.skysplit.core.model.AccuracyMetric
 import io.github.brunoalumn.skysplit.core.model.AccuracySummary
 import io.github.brunoalumn.skysplit.core.model.AgreementLevel
@@ -192,7 +193,7 @@ data class HaCurrentWeatherDto(
     val condition: String? = null,
     val isDay: Boolean? = null,
     val temperatureSpreadC: Double? = null,
-    val agreement: String = "high",
+    val agreement: String? = null,
     val activeModelCount: Int = 0,
     val models: List<HaModelReadingDto> = emptyList(),
 )
@@ -530,7 +531,11 @@ object HomeAssistantApiRouter {
             condition = mapWmoToCondition(dominantWmo, isDay),
             isDay = isDay,
             temperatureSpreadC = currentHour?.temperatureC?.takeIf { it.count >= 2 }?.spread?.let(::roundOneDecimal),
-            agreement = (currentHour?.agreement ?: AgreementLevel.HIGH).name.lowercase(Locale.US),
+            agreement = if (currentHour != null && (currentHour.temperatureC?.count ?: 0) >= 2) {
+                currentHour.agreement.name.lowercase(Locale.US)
+            } else {
+                null
+            },
             activeModelCount = perModelReadings.size,
             models = perModelReadings,
         )
@@ -711,8 +716,8 @@ object HomeAssistantApiRouter {
 
     internal fun mapWmoToCondition(wmoCode: Int?, isDay: Boolean): String? = when (wmoCode) {
         null -> null
-        0 -> if (isDay) "sunny" else "clear-night"
-        1, 2 -> "partlycloudy"
+        0, 1 -> if (isDay) "sunny" else "clear-night"
+        2 -> "partlycloudy"
         3 -> "cloudy"
         45, 48 -> "fog"
         51, 53, 55, 61, 63, 80, 81 -> "rainy"
@@ -814,6 +819,11 @@ object HomeAssistantApiRouter {
         }
         // 3. Case-insensitive exact city name match
         snapshot.cities.firstOrNull { it.city.name.equals(cityQuery, ignoreCase = true) }?.let { return it }
+        // 4. Diacritic-folded city name match (e.g. `?city=Zurich` matches `Zürich`)
+        val foldedQuery = Formatters.foldForComparison(cityQuery)
+        if (foldedQuery.isNotEmpty()) {
+            snapshot.cities.firstOrNull { Formatters.foldForComparison(it.city.name) == foldedQuery }?.let { return it }
+        }
         return null
     }
 

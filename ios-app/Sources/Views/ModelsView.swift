@@ -15,6 +15,7 @@ struct ModelsView: View {
     var demoExpandAdvisories: Bool = false
     var onOpenAEMETSettings: () -> Void = {}
     var onOpenCities: () -> Void = {}
+    var onEditOutdoorLimits: () -> Void = {}
 
     @Environment(\.colorScheme) private var scheme
     @Environment(\.effectiveContrast) private var contrast
@@ -92,7 +93,7 @@ struct ModelsView: View {
                                 timeLabels: store.timeLabels,
                                 initialExpanded: demoExpandAdvisories,
                                 onJumpToHour: { hour in
-                                    store.scrubber.scrubbedHour = hour
+                                    store.showHour(hour)
                                 }
                             )
                         }
@@ -321,7 +322,7 @@ struct ModelsView: View {
 
     @ViewBuilder
     private var insightsStrip: some View {
-        let hasWindow = store.outdoorWindow != nil
+        let hasWindow = store.comparison != nil
         let hasSplit: Bool = {
             guard let split = store.biggestSplit else { return false }
             return WeatherModel.named(split.highestModelID) != nil && WeatherModel.named(split.lowestModelID) != nil
@@ -332,11 +333,9 @@ struct ModelsView: View {
                 HairlineDivider()
                 if useHorizontalInsights && hasWindow && hasSplit {
                     HStack(alignment: .center, spacing: 0) {
-                        if let window = store.outdoorWindow {
-                            outdoorWindowRow(window)
-                                .padding(.trailing, 16)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+                        outdoorWindowRow(store.outdoorWindow)
+                            .padding(.trailing, 16)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         Rectangle()
                             .fill(IOSTheme.hairline(scheme, contrast: contrast))
                             .frame(width: contrast == .increased ? 1 : 0.5)
@@ -351,8 +350,8 @@ struct ModelsView: View {
                     }
                 } else {
                     VStack(spacing: 0) {
-                        if let window = store.outdoorWindow {
-                            outdoorWindowRow(window)
+                        if hasWindow {
+                            outdoorWindowRow(store.outdoorWindow)
                         }
                         if hasWindow && hasSplit {
                             HairlineDivider()
@@ -393,7 +392,7 @@ struct ModelsView: View {
         let iconSpacing = insightIconSpacing
         let scopeSize = insightScopeFontSize
         return Button {
-            store.scrubber.scrubbedHour = split.index
+            store.showHour(split.index)
         } label: {
             HStack(alignment: isAX ? .firstTextBaseline : .center, spacing: iconSpacing) {
                 Image(systemName: "arrow.triangle.branch")
@@ -465,7 +464,7 @@ struct ModelsView: View {
         .accessibilityHint("Double-tap to jump chart to this hour.")
     }
 
-    private func outdoorWindowRow(_ window: OutdoorWindow) -> some View {
+    private func outdoorWindowRow(_ window: OutdoorWindow?) -> some View {
         let secondaryInk = IOSTheme.secondaryInk(scheme, contrast: contrast)
         let iconSize = insightIconFontSize
         let iconSlotWidth = insightIconSlotWidth
@@ -478,6 +477,10 @@ struct ModelsView: View {
                 } label: {
                     Label(preset.label, systemImage: preset == store.outdoorPreset ? "checkmark" : preset.symbolName)
                 }
+            }
+            if store.outdoorPreset == .custom {
+                Divider()
+                Button("Edit Custom Limits…", systemImage: "slider.horizontal.3", action: onEditOutdoorLimits)
             }
         } label: {
             HStack(spacing: 4) {
@@ -510,30 +513,52 @@ struct ModelsView: View {
         .accessibilityLabel("Outdoor activity preset, \(store.outdoorPreset.label)")
         .accessibilityHint("Double-tap to choose a different outdoor preset.")
 
-        let icon = Image(systemName: window.preset.symbolName)
+        let icon = Image(systemName: store.outdoorPreset.symbolName)
             .font(.system(size: iconSize, weight: .medium))
-            .foregroundStyle(IOSTheme.color(for: window.confidence, scheme: scheme))
+            .foregroundStyle(window.map { IOSTheme.color(for: $0.confidence, scheme: scheme) } ?? secondaryInk)
             .frame(minWidth: iconSlotWidth, alignment: .center)
             .accessibilityHidden(true)
 
-        let titleText = Text(window.preset.windowTitle)
+        let titleText = Text(store.outdoorPreset.windowTitle)
             .font(.caption.weight(.medium))
             .foregroundStyle(secondaryInk)
-        let rangeText = Text(store.timeLabels.range(from: window.start, to: window.end).nonBreakingWeatherUnits)
+        let rangeLabel = window.map { store.timeLabels.range(from: $0.start, to: $0.end).nonBreakingWeatherUnits }
+            ?? "None in \(IOSWeatherStore.horizonHours)\u{00A0}h"
+        let rangeText = Text(rangeLabel)
             .font(.subheadline.weight(.semibold))
             .monospacedDigit()
             .foregroundStyle(.primary)
 
-        let stackedRow = VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: iconSpacing) {
-                icon
-                VStack(alignment: .leading, spacing: 2) {
-                    titleText
-                        .fixedSize(horizontal: false, vertical: true)
-                    rangeText
-                        .fixedSize(horizontal: false, vertical: true)
+        func readout(fits: Bool) -> some View {
+            Button {
+                if let window { store.showHour(window.hours.lowerBound) }
+            } label: {
+                HStack(alignment: fits ? .center : .firstTextBaseline, spacing: iconSpacing) {
+                    icon
+                    VStack(alignment: .leading, spacing: 2) {
+                        titleText
+                        rangeText
+                        if window == nil {
+                            Text(store.outdoorPreset.noWindowReason)
+                                .font(.caption)
+                                .foregroundStyle(secondaryInk)
+                        }
+                    }
+                    .lineLimit(fits ? 1 : nil)
+                    .fixedSize(horizontal: fits, vertical: true)
                 }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .allowsHitTesting(window != nil)
+            .accessibilityElement(children: .combine)
+            .accessibilityRemoveTraits(window == nil ? .isButton : [])
+            .accessibilityHint(window == nil ? "" : "Double-tap to jump chart to this hour.")
+        }
+
+        let stackedRow = VStack(alignment: .leading, spacing: 2) {
+            readout(fits: false)
             ViewThatFits(in: .horizontal) {
                 presetMenu
                     .padding(.leading, presetIndent)
@@ -547,15 +572,7 @@ struct ModelsView: View {
             } else {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .center, spacing: iconSpacing) {
-                        icon
-                        VStack(alignment: .leading, spacing: 2) {
-                            titleText
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                            rangeText
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
+                        readout(fits: true)
                         Spacer(minLength: 8)
                         presetMenu
                     }
@@ -574,12 +591,37 @@ struct ModelsView: View {
         VStack(spacing: 12) {
             ProgressView()
                 .controlSize(.regular)
-            Text("Fetching \(store.applicableModels.count) models…")
+            Text("Asking \(UnitFormatter.plural(store.applicableModels.filter { store.isModelEnabled($0.id) }.count, "model"))…")
                 .font(.subheadline)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, minHeight: 300)
+    }
+
+    @ViewBuilder
+    private var noCityButtons: some View {
+        Button {
+            onOpenCities()
+        } label: {
+            Text("Choose City")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(minHeight: 36)
+        }
+        .buttonStyle(.borderedProminent)
+        .tint(IOSTheme.accent(scheme, contrast: contrast))
+        Button {
+            store.requestCurrentLocation()
+        } label: {
+            Text("Use Current Location")
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(minHeight: 36)
+        }
+        .buttonStyle(.bordered)
+        .tint(IOSTheme.accent(scheme, contrast: contrast))
+        .contrastBorderedControl()
     }
 
     private var emptyOrErrorState: some View {
@@ -620,16 +662,10 @@ struct ModelsView: View {
 
             Group {
                 if isNoCity {
-                    Button {
-                        onOpenCities()
-                    } label: {
-                        Text("Choose City")
-                            .font(.subheadline.weight(.semibold))
-                            .padding(.horizontal, 10)
-                            .frame(minHeight: 36)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { noCityButtons }
+                        VStack(alignment: .leading, spacing: 10) { noCityButtons }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(IOSTheme.accent(scheme, contrast: contrast))
                 } else {
                     Button {
                         store.refresh(force: true)
@@ -861,7 +897,10 @@ private struct ModelsHeroHeaderView: View {
                     )
 
                     if let nowcast = store.rainNowcast {
-                        let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
+                        let countdown = ConsensusEngine.formatNowcastCountdown(
+                            minutes: nowcast.minutesUntilStart,
+                            approximate: nowcast.source == .models
+                        )
                         let lead = "\(nowcast.intensityTier.label) rain \(countdown)".nonBreakingWeatherUnits
                         let models = "\(nowcast.rainyModels)/\(nowcast.totalModels) models"
                         ViewThatFits(in: .horizontal) {
@@ -1093,7 +1132,10 @@ private struct ModelsHeroHeaderView: View {
             parts.append("weighted by local accuracy")
         }
         if let nowcast = store.rainNowcast {
-            let countdown = ConsensusEngine.formatNowcastCountdown(minutes: nowcast.minutesUntilStart)
+            let countdown = ConsensusEngine.formatNowcastCountdown(
+                            minutes: nowcast.minutesUntilStart,
+                            approximate: nowcast.source == .models
+                        )
             parts.append("\(nowcast.intensityTier.label) rain \(countdown), \(nowcast.rainyModels) of \(nowcast.totalModels) models")
         } else if let rain = summary.rainOutlook, rain.rainyModels > 0 {
             parts.append(UnitFormatter.modelsSeeRain(rain.rainyModels, of: rain.totalModels) + " in the next 12 hours")

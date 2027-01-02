@@ -104,6 +104,7 @@ enum AccuracyExporter {
         return "skysplit-accuracy-\(name)-\(formatUTCDate(exportedAt)).\(format.fileExtension)"
     }
 
+    /// The buckets have the IDs of the export, which are the same in all apps.
     private static func sanitizedMergedBuckets(_ buckets: [AccuracyBucket]) -> [AccuracyBucket] {
         var merged: [AccuracyBucket] = []
         var indices: [String: Int] = [:]
@@ -118,8 +119,9 @@ enum AccuracyExporter {
             let rainCount = max(bucket.rainCount, 0)
             let rainHits = min(max(bucket.rainHits, 0), rainCount)
             let rainFalseAlarms = min(max(bucket.rainFalseAlarms, 0), max(rainCount - rainHits, 0))
+            let wireID = canonicalWireID(bucket.modelID)
             let clean = AccuracyBucket(
-                modelID: bucket.modelID,
+                modelID: wireID,
                 day: bucket.day,
                 leadHours: bucket.leadHours,
                 sampleCount: safeSamples,
@@ -133,7 +135,7 @@ enum AccuracyExporter {
                 windBiasSum: windBias,
                 rainFalseAlarms: rainFalseAlarms
             )
-            let key = "\(clean.modelID)|\(clean.day)|\(clean.leadHours)"
+            let key = "\(wireID)|\(clean.day)|\(clean.leadHours)"
             if let existing = indices[key] {
                 merged[existing] = merged[existing] + clean
             } else {
@@ -207,9 +209,8 @@ enum AccuracyExporter {
         let sortedBuckets = sanitizedMergedBuckets(history.buckets)
 
         for bucket in sortedBuckets {
-            let catalog = WeatherModel.named(bucket.modelID)
-            let wireID = canonicalWireID(bucket.modelID)
-            let displayName = catalog?.name ?? bucket.modelID
+            let wireID = bucket.modelID
+            let displayName = WeatherModel.catalog.first { canonicalWireID($0.id) == wireID }?.name ?? wireID
             let tempMae = bucket.temperatureCount > 0 ? bucket.temperatureErrorSum / Double(bucket.temperatureCount) : nil
             let tempBias = bucket.temperatureCount > 0 ? bucket.temperatureBiasSum / Double(bucket.temperatureCount) : nil
             let windMae = bucket.windCount > 0 ? bucket.windErrorSum / Double(bucket.windCount) : nil
@@ -287,7 +288,7 @@ enum AccuracyExporter {
             .map { bucket in
                 AccuracyExportBucket(
                     utcDate: formatUTCDay(bucket.day),
-                    modelId: canonicalWireID(bucket.modelID),
+                    modelId: bucket.modelID,
                     leadHours: bucket.leadHours,
                     sampleCount: bucket.sampleCount,
                     temperatureCount: bucket.temperatureCount,
@@ -350,18 +351,21 @@ enum AccuracyExporter {
 
     private static func neutralizeFormula(_ value: String, allowSignedNumber: Bool) -> String {
         let scalars = value.unicodeScalars
-        guard let first = scalars.first else { return value }
+        guard !scalars.isEmpty else { return value }
         if allowSignedNumber && isSignedDecimalNumber(value) {
             return value
         }
-        if first == "\t" || first == "\r" || first == "\n" {
-            return "'" + value
-        }
-        guard let firstMeaningful = scalars.first(where: { !isIgnorableLeadingScalar($0) }) else {
+        for scalar in scalars {
+            if scalar == "\t" || scalar == "\r" || scalar == "\n" || scalar.value == 0x000B || scalar.value == 0x000C {
+                return "'" + value
+            }
+            if isIgnorableLeadingScalar(scalar) {
+                continue
+            }
+            if scalar == "=" || scalar == "+" || scalar == "-" || scalar == "@" {
+                return "'" + value
+            }
             return value
-        }
-        if firstMeaningful == "=" || firstMeaningful == "+" || firstMeaningful == "-" || firstMeaningful == "@" {
-            return "'" + value
         }
         return value
     }

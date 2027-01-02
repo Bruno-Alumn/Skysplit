@@ -63,11 +63,7 @@ actor ForecastCache {
         }
         guard let forecast = airQualityMemory[key] else { return nil }
         let age = now.timeIntervalSince(forecast.fetchedAt)
-        if age < 0 {
-            airQualityMemory.removeValue(forKey: key)
-            return nil
-        }
-        return age < maxAge ? forecast : nil
+        return Self.isReadable(age: age, maxAge: maxAge, freshFor: Self.airQualityFreshFor) ? forecast : nil
     }
 
     func storeAirQuality(_ forecast: AirQualityForecast, for key: String) {
@@ -100,11 +96,7 @@ actor ForecastCache {
         }
         guard let cached = warningsMemory[key] else { return nil }
         let age = now.timeIntervalSince(cached.fetchedAt)
-        if age < 0 {
-            warningsMemory.removeValue(forKey: key)
-            return nil
-        }
-        return age < maxAge ? cached : nil
+        return Self.isReadable(age: age, maxAge: maxAge, freshFor: Self.officialWarningsFreshFor) ? cached : nil
     }
 
     func storeOfficialWarnings(_ cache: OfficialWarningsCache, for key: String) {
@@ -124,11 +116,34 @@ actor ForecastCache {
         }
         guard let forecast = memory[key] else { return nil }
         let age = now.timeIntervalSince(forecast.fetchedAt)
-        if age < 0 {
-            memory.removeValue(forKey: key)
-            return nil
+        return Self.isReadable(age: age, maxAge: maxAge, freshFor: Self.freshFor) ? forecast : nil
+    }
+
+    /// What was stored a little after now, because the clock was corrected since, is not fresh but still good enough when
+    /// the network is not there. From further in the future it is not used, but kept: the clock may be wrong right now.
+    private static func isReadable(age: TimeInterval, maxAge: TimeInterval, freshFor: TimeInterval) -> Bool {
+        if age < 0 { return maxAge > freshFor && age >= -RefreshRules.clockSkew }
+        return age < maxAge
+    }
+
+    func remove(for key: String) {
+        memory.removeValue(forKey: key)
+        airQualityMemory.removeValue(forKey: key)
+        warningsMemory.removeValue(forKey: key)
+        if let file = file(for: key) {
+            try? FileManager.default.removeItem(at: file)
         }
-        return age < maxAge ? forecast : nil
+    }
+
+    func removeModel(id modelID: String) {
+        guard !modelID.isEmpty else { return }
+        let prefix = "\(modelID)_"
+        memory = memory.filter { !$0.key.hasPrefix(prefix) }
+        guard let directory else { return }
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "json" && file.deletingPathExtension().lastPathComponent.hasPrefix(prefix) {
+            try? FileManager.default.removeItem(at: file)
+        }
     }
 
     func store(_ forecast: ModelForecast, for key: String) {
@@ -193,7 +208,7 @@ actor ForecastCache {
     func removeAll(olderThan maxAge: TimeInterval, now: Date = Date()) {
         func isExpired(_ fetchedAt: Date) -> Bool {
             let age = now.timeIntervalSince(fetchedAt)
-            return age < 0 || age >= maxAge
+            return age < -RefreshRules.clockSkew || age >= maxAge
         }
 
         memory = memory.filter { !isExpired($0.value.fetchedAt) }

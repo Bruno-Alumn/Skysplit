@@ -371,6 +371,27 @@ struct CustomOutdoorThresholds: Codable, Equatable, Sendable {
     static let defaultMinTempC = 5.0
     static let defaultMaxTempC = 30.0
 
+    /// What the editors offer.
+    static let windLimitsKmh: [Double] = [15, 20, 25, 35, 50]
+    static let cloudLimitsPct: [Double] = [20, 40, 60, 80, 100]
+    static let tempBands: [(min: Double, max: Double)] = [(-5, 15), (5, 25), (5, 30), (12, 28), (-15, 40)]
+
+    /// The limits on offer that are closest to these, which may come from another device.
+    var nearestWindLimit: Double {
+        Self.windLimitsKmh.min { abs($0 - maxWindKmh) < abs($1 - maxWindKmh) } ?? Self.defaultMaxWindKmh
+    }
+
+    var nearestCloudLimit: Double {
+        Self.cloudLimitsPct.min { abs($0 - maxCloudPct) < abs($1 - maxCloudPct) } ?? Self.defaultMaxCloudPct
+    }
+
+    var nearestTempBand: Int {
+        func gap(_ index: Int) -> Double {
+            abs(Self.tempBands[index].min - minTempC) + abs(Self.tempBands[index].max - maxTempC)
+        }
+        return Self.tempBands.indices.min { gap($0) < gap($1) } ?? 2
+    }
+
     var maxWindKmh: Double = defaultMaxWindKmh
     var maxCloudPct: Double = defaultMaxCloudPct
     var minTempC: Double = defaultMinTempC
@@ -415,6 +436,15 @@ enum OutdoorPreset: String, Codable, CaseIterable, Sendable {
         case .stargazing: return "Stargaze"
         case .waterWind: return "Water / Wind"
         case .custom: return "Custom"
+        }
+    }
+
+    /// Why there is no window.
+    var noWindowReason: String {
+        switch self {
+        case .stargazing: return "Too cloudy, wet or uncertain"
+        case .custom: return "No 2\u{00A0}h match for limits"
+        default: return "Too wet, windy or uncertain"
         }
     }
 

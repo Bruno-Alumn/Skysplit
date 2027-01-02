@@ -242,12 +242,17 @@ final class ForecastService: Sendable {
                 await aemetMunicipalities.recordRateLimit(retryAfter: nil)
             }
             let failure = Self.failure(for: error)
-            if !failure.isFinal,
-               let old = await cache.forecast(for: cacheKey, maxAge: Self.staleFor) {
+            if failure.isFinal {
+                await cache.remove(for: cacheKey)
+            } else if let old = await cache.forecast(for: cacheKey, maxAge: Self.staleFor) {
                 return .loaded(old, isStale: true)
             }
             return .failed(failure)
         }
+    }
+
+    func purgeAEMETCache() async {
+        await cache.removeModel(id: WeatherModel.aemet.id)
     }
 
     private func resolveAEMETMunicipality(for city: City, apiKey: String) async throws -> String {

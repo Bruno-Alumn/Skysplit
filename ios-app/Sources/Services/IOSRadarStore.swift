@@ -355,6 +355,8 @@ final class IOSRadarStore: ObservableObject {
     /// Asks again for the tiles on screen that failed.
     private var missingTilesTask: Task<Void, Never>?
     private var tileTasks: [String: Task<Void, Never>] = [:]
+    private var tileRequestTokens: [String: UInt64] = [:]
+    private var nextTileToken: UInt64 = 0
     private var pathMonitor: NWPathMonitor?
     private let pathQueue = DispatchQueue(label: "io.github.brunoalumn.skysplit.ios.radar.net", qos: .utility)
     private var networkRecovery = NetworkRecoveryTracker(debounceDelay: 1.0, cooldown: 10.0)
@@ -583,11 +585,20 @@ final class IOSRadarStore: ObservableObject {
         visibleTileAddresses().contains { failedBackoff.isActive($0, now: now) || !memoryTiles.contains($0) }
     }
 
+    var canZoomIn: Bool {
+        camera.zoom < RadarCamera.maxZoom
+    }
+
+    var canZoomOut: Bool {
+        camera.zoom > RadarCamera.minZoom
+    }
+
     private func cancelInFlightTiles() {
         missingTilesTask?.cancel()
         missingTilesTask = nil
         tileTasks.values.forEach { $0.cancel() }
         tileTasks.removeAll()
+        tileRequestTokens.removeAll()
         inFlight.removeAll()
     }
 
@@ -597,6 +608,7 @@ final class IOSRadarStore: ObservableObject {
             if preserveBaseMap && MapTiles.isMap(address) { continue }
             task.cancel()
             tileTasks.removeValue(forKey: address)
+            tileRequestTokens.removeValue(forKey: address)
             inFlight.remove(address)
         }
     }
@@ -948,11 +960,14 @@ final class IOSRadarStore: ObservableObject {
                 continue
             }
             inFlight.insert(address)
+            nextTileToken &+= 1
+            let token = nextTileToken
+            tileRequestTokens[address] = token
             let task = Task { [weak self] in
                 guard let self else { return }
                 do {
                     let decoded = try await self.loader.tile(address)
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.tileRequestTokens[address] == token else { return }
                     self.memoryTiles.insert(
                         decoded,
                         for: address,
@@ -961,28 +976,30 @@ final class IOSRadarStore: ObservableObject {
                     )
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
+                    self.tileRequestTokens.removeValue(forKey: address)
                     self.tileRevision &+= 1
                     if self.isActive && !self.isDemoMode {
                         self.prefetchVisibleTiles()
                     }
                 } catch IOSRadarTileError.expiredFrame {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled, self.tileRequestTokens[address] == token else { return }
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
+                    self.tileRequestTokens.removeValue(forKey: address)
                     self.failedBackoff.record(address, now: Date(), cooldown: 300)
                     self.hasExpiredFrameError = true
                     self.handleExpiredManifest(now: self.clock())
                     // The tiles of the map may still be waiting for their turn.
                     self.prefetchVisibleTiles()
                 } catch {
+                    guard !Task.isCancelled, self.tileRequestTokens[address] == token else { return }
                     self.inFlight.remove(address)
                     self.tileTasks.removeValue(forKey: address)
-                    if !Task.isCancelled {
-                        let wait = retryWait(after: error, delay: self.tileRetryDelay)
-                        self.failedBackoff.record(address, now: Date(), cooldown: wait, isTemporary: isTemporaryFailure(error))
-                        if self.isActive && !self.isDemoMode {
-                            self.prefetchVisibleTiles()
-                        }
+                    self.tileRequestTokens.removeValue(forKey: address)
+                    let wait = retryWait(after: error, delay: self.tileRetryDelay)
+                    self.failedBackoff.record(address, now: Date(), cooldown: wait, isTemporary: isTemporaryFailure(error))
+                    if self.isActive && !self.isDemoMode {
+                        self.prefetchVisibleTiles()
                     }
                 }
             }

@@ -80,7 +80,7 @@ final class IOSLocationService: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private struct ResolvedPlace {
+    private struct ResolvedPlace: Sendable {
         var name: String?
         var region: String?
         var country: String?
@@ -102,7 +102,12 @@ final class IOSLocationService: NSObject, CLLocationManagerDelegate {
         )))
     }
 
+    /// The name can wait for the next time: the weather shouldn't.
     private func reverseGeocode(_ location: CLLocation) async -> ResolvedPlace {
+        await firstAnswer(within: 4) { await Self.performReverseGeocode(location) } ?? ResolvedPlace()
+    }
+
+    private nonisolated static func performReverseGeocode(_ location: CLLocation) async -> ResolvedPlace {
         #if compiler(>=6.2) && canImport(MapKit)
         if #available(iOS 26.0, *) {
             if let request = MKReverseGeocodingRequest(location: location),
@@ -127,7 +132,7 @@ final class IOSLocationService: NSObject, CLLocationManagerDelegate {
     }
 
     @available(iOS, introduced: 17.0, deprecated: 26.0, message: "Fallback for iOS 17–25")
-    private func legacyReverseGeocode(_ location: CLLocation) async -> ResolvedPlace {
+    private nonisolated static func legacyReverseGeocode(_ location: CLLocation) async -> ResolvedPlace {
         let place = try? await CLGeocoder().reverseGeocodeLocation(location).first
         return ResolvedPlace(
             name: place?.locality ?? place?.subLocality ?? place?.subAdministrativeArea ?? place?.administrativeArea,

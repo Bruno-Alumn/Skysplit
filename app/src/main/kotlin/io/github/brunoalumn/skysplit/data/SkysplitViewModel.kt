@@ -990,6 +990,18 @@ class SkysplitViewModel(
             val nowMillis = System.currentTimeMillis()
             val deepLink = pendingDeepLink
             val initialCity = resolveInitialCity(persisted, deepLinkCityId = deepLink?.cityId)
+            // The starter city of the time zone is not one the user chose, so opening it from a widget changes no settings.
+            val isDeepLinkedCity = deepLink?.cityId == initialCity.id &&
+                (initialCity.isCurrentLocation || persisted.savedCities.any { it.id == initialCity.id })
+            val usesCurrentLocation = initialCity.isCurrentLocation && (persisted.isUsingCurrentLocation || isDeepLinkedCity)
+            if (isDeepLinkedCity) {
+                persisted = appStore.updateSettings { state ->
+                    state.copy(
+                        activeCityId = if (initialCity.isCurrentLocation) state.activeCityId else initialCity.id,
+                        isUsingCurrentLocation = usesCurrentLocation,
+                    )
+                }
+            }
             val initialGen = citySwitchGuard.advance(initialCity.id)
 
             // Parallel disk reads cut cold-start hydration latency in half when cache + accuracy both exist.
@@ -1072,7 +1084,7 @@ class SkysplitViewModel(
                     currentLocationCity = persisted.currentLocationCity,
                     savedCities = persisted.savedCities,
                     cityGlances = if (initialGlance != null) mapOf(initialCity.id to initialGlance) else emptyMap(),
-                    isUsingCurrentLocation = persisted.isUsingCurrentLocation && initialCity.isCurrentLocation,
+                    isUsingCurrentLocation = usesCurrentLocation,
                     settings = persisted.settings,
                     comparisonData = initialComparison,
                     isRefreshing = initialComparison == null && needs != ForecastFetcher.Needs.NOTHING,
@@ -1123,14 +1135,8 @@ class SkysplitViewModel(
                     pending.targetTab?.let(::selectTab)
                 }
             } else {
-                // Restore side effects for state preserved across process death (Radar manifest, City search, Diagnostics).
+                // Restore sheet side effects for state preserved across process death (City search, Diagnostics).
                 val restoredState = _uiState.value
-                if (restoredState.activeTab == SkysplitTab.RADAR &&
-                    restoredState.radarState.frames.isEmpty() &&
-                    !restoredState.radarState.isLoading
-                ) {
-                    refreshRadar()
-                }
                 if (restoredState.activeSheet == ActiveSheet.CITY &&
                     ForecastEndpoints.sanitizeGeocodingQuery(restoredState.citySearchQuery).length >= 2
                 ) {
@@ -1140,8 +1146,18 @@ class SkysplitViewModel(
                 }
             }
 
+            // Unconditionally trigger Radar manifest load if hydrated on the Radar tab with no frames
+            // (covers both process-death restoration and cold-start Radar notification deep links).
+            val postDeepLinkState = _uiState.value
+            if (postDeepLinkState.activeTab == SkysplitTab.RADAR &&
+                postDeepLinkState.radarState.frames.isEmpty() &&
+                !postDeepLinkState.radarState.isLoading
+            ) {
+                refreshRadar()
+            }
+
             // If user uses current location and already granted permission, check fast-path location.
-            if (persisted.isUsingCurrentLocation && _uiState.value.isUsingCurrentLocation && locationProvider.hasLocationPermission()) {
+            if (usesCurrentLocation && _uiState.value.isUsingCurrentLocation && locationProvider.hasLocationPermission()) {
                 resolveAndApplyCurrentLocation(dismissSheet = false)
             }
 

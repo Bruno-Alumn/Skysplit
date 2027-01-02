@@ -216,6 +216,9 @@ struct SkysplitIOSApp: App {
         )
 
         let prefs = isDemo ? Preferences(defaults: MemoryDefaults()) : Preferences()
+        if isDemo, let idx = args.firstIndex(of: "-demo-outdoor-preset"), idx + 1 < args.count {
+            prefs.outdoorPreset = OutdoorPreset.fromWireId(args[idx + 1])
+        }
         let weatherStore = IOSWeatherStore(
             preferences: prefs,
             isDemo: isDemo,
@@ -261,8 +264,8 @@ struct SkysplitIOSApp: App {
             )
                 .environment(\.increaseContrastOverride, initialDemoIncreaseContrast)
                 .onAppear {
-                    store.start(initialTab: initialTab)
                     sync.start()
+                    store.start(initialTab: initialTab)
                 }
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {

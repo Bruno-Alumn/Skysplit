@@ -104,19 +104,30 @@ enum ForecastAPI {
             .filter { !$0.isEmpty }
         guard !tokens.isEmpty else { return cities }
 
-        let matched = cities.filter { city in
+        func matchesToken(_ city: City, token: String) -> Bool {
             let haystack = City.normalizedText(
                 [city.region, city.country, city.countryCode].compactMap { $0 }.joined(separator: " ")
             )
             guard !haystack.isEmpty else { return false }
-            return tokens.allSatisfy { token in
-                if token.count == 2, let code = city.countryCode?.lowercased(), code == token {
+            if token.count == 2 {
+                if let code = city.countryCode?.lowercased(), code == token {
                     return true
                 }
-                return haystack.contains(token)
+                let words = haystack.split { $0 == " " || $0 == "-" || $0 == "/" || $0 == "," }
+                // "CA", "WA" and "OH" start the name of their state, "KY" and "GA" are the first and the last letter.
+                return words.contains { $0.hasPrefix(token) || ($0.first == token.first && $0.last == token.last) }
             }
+            return haystack.contains(token)
         }
-        return matched.isEmpty ? cities : matched
+
+        let allMatched = cities.filter { city in
+            tokens.allSatisfy { matchesToken(city, token: $0) }
+        }
+        if !allMatched.isEmpty { return allMatched }
+        let anyMatched = cities.filter { city in
+            tokens.contains { matchesToken(city, token: $0) }
+        }
+        return anyMatched.isEmpty ? cities : anyMatched
     }
 
     static func openMeteoURL(modelID: String, latitude: Double, longitude: Double) -> URL {

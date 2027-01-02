@@ -3,6 +3,7 @@ import SwiftUI
 
 /// 24-hour Rain Timeline + 7-Day Days Ahead outlook with inline expandable multi-model sparklines.
 struct DaysAheadAndRainView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var store: IOSWeatherStore
 
     @Environment(\.colorScheme) private var scheme
@@ -332,8 +333,12 @@ struct DaysAheadAndRainView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         Button {
-                            withAnimation(.easeOut(duration: 0.18)) {
+                            if reduceMotion {
                                 store.expandedDayIndex = isExpanded ? nil : index
+                            } else {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    store.expandedDayIndex = isExpanded ? nil : index
+                                }
                             }
                         } label: {
                             dayRowContent(

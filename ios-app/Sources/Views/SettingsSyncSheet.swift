@@ -119,6 +119,7 @@ struct SettingsSyncSheet: View {
                     Text(preset.label).tag(preset)
                 }
             }
+            if store.outdoorPreset == .custom { customOutdoorPickers }
             Toggle("Show Air Quality & Pollen", isOn: $store.showAirQuality)
                 .tint(IOSTheme.accent(scheme, contrast: contrast))
                 .contrastAwareToggleStyle()
@@ -127,6 +128,45 @@ struct SettingsSyncSheet: View {
                 .contrastAwareToggleStyle()
         }
         .listRowSeparatorTint(contrast == .increased ? IOSTheme.hairline(scheme, contrast: contrast) : nil)
+    }
+
+    /// The same limits as in the Mac and Android apps.
+    @ViewBuilder
+    private var customOutdoorPickers: some View {
+        let limits = store.customOutdoorThresholds
+        Picker("Sky", selection: $store.customOutdoorThresholds.daylightMode) {
+            ForEach(OutdoorDaylightMode.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+        Picker("Max Wind", selection: Binding(
+            get: { limits.nearestWindLimit },
+            set: { store.customOutdoorThresholds.maxWindKmh = $0 }
+        )) {
+            ForEach(CustomOutdoorThresholds.windLimitsKmh, id: \.self) { kmh in
+                Text("\(UnitFormatter.fixed(store.formatter.wind.convert(kmh / 3.6), 0))\u{00A0}\(store.windUnit.symbol)").tag(kmh)
+            }
+        }
+        Picker("Max Clouds", selection: Binding(
+            get: { limits.nearestCloudLimit },
+            set: { store.customOutdoorThresholds.maxCloudPct = $0 }
+        )) {
+            ForEach(CustomOutdoorThresholds.cloudLimitsPct, id: \.self) { percent in
+                Text(percent >= 100 ? "Any" : "\(Int(percent))%").tag(percent)
+            }
+        }
+        Picker("Temperature Range", selection: Binding(
+            get: { limits.nearestTempBand },
+            set: { index in
+                var next = limits
+                next.minTempC = CustomOutdoorThresholds.tempBands[index].min
+                next.maxTempC = CustomOutdoorThresholds.tempBands[index].max
+                store.customOutdoorThresholds = next
+            }
+        )) {
+            ForEach(CustomOutdoorThresholds.tempBands.indices, id: \.self) { index in
+                let band = CustomOutdoorThresholds.tempBands[index]
+                Text(band.max >= 40 ? "Any" : store.formatter.temperatureRange(min: band.min, max: band.max)).tag(index)
+            }
+        }
     }
 
     // MARK: - Sync & Integrations (Clean NavigationLinks + Unified Status Style)

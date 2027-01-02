@@ -8,7 +8,7 @@ import Foundation
 /// Skysplit for Android and `home-assistant/custom_components/skysplit`.
 enum HomeAssistantAPI {
     /// For builds without an `Info.plist`. Apps have their own version.
-    static let fallbackVersion = "2.16.14"
+    static let fallbackVersion = "2.16.15"
     static let defaultPort: UInt16 = 47836
     static let schemaVersion = 1
     static let serviceName = "skysplit"
@@ -103,9 +103,9 @@ enum HomeAssistantAPI {
     ) -> String {
         if let code = wmoCode {
             switch code {
-            case 0:
+            case 0, 1:
                 return isDay ? "sunny" : "clear-night"
-            case 1, 2:
+            case 2:
                 return "partlycloudy"
             case 3:
                 return "cloudy"
@@ -238,9 +238,23 @@ enum HomeAssistantAPI {
               let firstLine = String(data: firstLineSlice, encoding: .utf8) else {
             return .badRequest
         }
-        // Ensure entire header block is valid UTF-8.
-        guard String(data: headerData, encoding: .utf8) != nil else {
+        // Ensure entire header block is valid UTF-8 and reject request-smuggling body headers on GET/HEAD.
+        guard let headerText = String(data: headerData, encoding: .utf8) else {
             return .badRequest
+        }
+        let headerLines = headerText.split(whereSeparator: \.isNewline) // "\r\n" is one Character.
+        for rawHeader in headerLines.dropFirst() {
+            guard let colon = rawHeader.firstIndex(of: ":") else { continue }
+            let name = rawHeader[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let value = rawHeader[rawHeader.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if name == "transfer-encoding" {
+                return .badRequest
+            }
+            if name == "content-length" {
+                guard let len = Int(value), len == 0 else {
+                    return .badRequest
+                }
+            }
         }
         let parts = firstLine.split(separator: " ", omittingEmptySubsequences: false)
         guard parts.count == 3 else { return .badRequest }
@@ -526,7 +540,7 @@ struct HACurrentWeather: Codable, Equatable, Sendable {
     let isDay: Bool?
     let condition: String?
     let temperatureSpreadC: Double?
-    let agreement: String
+    let agreement: String?
     let activeModelCount: Int
     let models: [HAModelSnapshot]
 }
@@ -920,7 +934,7 @@ struct HomeAssistantSnapshot: Sendable {
                 cloudCoverPct: currentConsensus[.clouds]?.median
             ),
             temperatureSpreadC: currentConsensus[.temperature].flatMap { $0.count >= 2 ? HomeAssistantAPI.finite($0.spread, decimals: 2) : nil },
-            agreement: (currentConsensus.confidence ?? .medium).rawValueString,
+            agreement: currentConsensus.confidence?.rawValueString,
             activeModelCount: comparison.modelIDs.count,
             models: modelSnapshots
         )
